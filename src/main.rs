@@ -18,7 +18,7 @@ use amoeba::routing::apps_admin::{
 };
 use amoeba::routing::auth::{login, revoke};
 use amoeba::routing::proxy::{proxy_handler, proxy_handler_root};
-use amoeba::routing::resource_metadata;
+use amoeba::routing::{hub, oauth, resource_metadata};
 use amoeba::state::AppState;
 use axum::{
     Router, middleware,
@@ -169,6 +169,11 @@ async fn main() {
             "/apps/:name/tokens/:jti",
             axum::routing::delete(revoke_service_token),
         )
+        .route("/oauth/connections", get(oauth::list_connections))
+        .route(
+            "/oauth/connections/:id",
+            axum::routing::delete(oauth::revoke_connection),
+        )
         .route_layer(middleware::from_fn(require_admin_role))
         .route_layer(middleware::from_fn_with_state(
             app_state.clone(),
@@ -193,12 +198,43 @@ async fn main() {
     // token is required at all depends on the target service's "public" flag,
     // which isn't known until the service catalog has been consulted.
     // MCP clients find who issues tokens for a service here (RFC 9728).
-    let servers = if config.auth.authorization_servers.is_empty() {
+    let mut servers: Vec<String> = if config.auth.authorization_servers.is_empty() {
         config.auth.issuer.iter().cloned().collect()
     } else {
         config.auth.authorization_servers.clone()
     };
+
+    // Amoeba's own authorization server, so ChatGPT or Claude can sign a
+    // person in with one URL.
+    if config.oauth.enabled {
+        let secret = config
+            .auth
+            .resolve_jwt_secret()
+            .expect("checked when the engine was built");
+        match amoeba::oauth::OAuthServer::new(&config.oauth, &secret, Some(app_state.config_dir()))
+        {
+            Ok(server) => {
+                info!("🔐 OAuth authorization server on at {}", server.issuer());
+                if !servers.iter().any(|s| s == server.issuer()) {
+                    servers.insert(0, server.issuer().to_string());
+                }
+                let _ = app_state.oauth.set(Arc::new(server));
+            }
+            Err(e) => {
+                error!("configuration error: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     let _ = app_state.authorization_servers.set(servers);
+
+    let oauth_routes = Router::new()
+        .route(
+            "/authorize",
+            get(oauth::authorize).post(oauth::authorize_submit),
+        )
+        .route("/token", post(oauth::token))
+        .route("/register", post(oauth::register));
 
     let app = Router::new()
         .route(
@@ -209,6 +245,14 @@ async fn main() {
             "/.well-known/oauth-protected-resource/v1/:service_name/*subpath",
             get(resource_metadata::metadata),
         )
+        .route(oauth::METADATA_PATH, get(oauth::metadata))
+        // The zero-idle tool hub: search every app's tools, wake one to call.
+        .route(hub::HUB_PATH, post(hub::handle).get(hub::get_not_allowed))
+        .route(
+            "/.well-known/oauth-protected-resource/mcp/hub",
+            get(hub::metadata),
+        )
+        .nest("/oauth", oauth_routes)
         .route("/v1/:service_name/", any(proxy_handler_root))
         .route("/v1/:service_name/*subpath", any(proxy_handler))
         .nest("/admin", admin_routes)
@@ -317,6 +361,19 @@ fn load_settings() -> Result<AmoebaConfig, String> {
             users_file: DEFAULT_USERS_FILE.to_string(),
             revocation_file: DEFAULT_REVOCATION_FILE.to_string(),
             authorization_servers: Vec::new(),
+        },
+        // AMOEBA_OAUTH_PUBLIC_URL turns on the OAuth server without a config file.
+        oauth: match std::env::var("AMOEBA_OAUTH_PUBLIC_URL") {
+            Ok(url) if !url.trim().is_empty() => {
+                let oauth = amoeba::config::settings::OAuthSettings {
+                    enabled: true,
+                    public_url: Some(url),
+                    ..Default::default()
+                };
+                oauth.validated_public_url()?;
+                oauth
+            }
+            _ => Default::default(),
         },
     })
 }

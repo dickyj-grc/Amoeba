@@ -22,6 +22,103 @@ pub struct AmoebaConfig {
     pub server: ServerSettings,
     #[serde(default)]
     pub auth: AuthSettings,
+    /// Amoeba's own OAuth authorization server, so MCP clients such as
+    /// ChatGPT and Claude can sign a person in ([`crate::oauth`]).
+    #[serde(default)]
+    pub oauth: OAuthSettings,
+}
+
+/// `[oauth]` in `config.toml`. Off by default; local JWT mode only.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    /// The fixed address clients reach Amoeba at, e.g.
+    /// "https://gw.example.com". Redirects and token audiences are built from
+    /// it, never from `X-Forwarded-Host`, which a caller can set.
+    pub public_url: Option<String>,
+    #[serde(default = "default_access_token_ttl")]
+    pub access_token_ttl_seconds: u64,
+    #[serde(default = "default_refresh_token_ttl")]
+    pub refresh_token_ttl_days: u64,
+    /// Hosts whose Client ID Metadata Documents are accepted. Ignored when
+    /// `allow_any_client` is true.
+    #[serde(default = "default_client_hosts")]
+    pub allowed_client_hosts: Vec<String>,
+    /// Accept a client ID metadata document from any public HTTPS host.
+    #[serde(default)]
+    pub allow_any_client: bool,
+    /// `POST /oauth/register` (RFC 7591). Deprecated by the MCP spec in
+    /// favour of client ID metadata documents; only for older clients.
+    #[serde(default)]
+    pub dynamic_client_registration: bool,
+}
+
+impl Default for OAuthSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            public_url: None,
+            access_token_ttl_seconds: default_access_token_ttl(),
+            refresh_token_ttl_days: default_refresh_token_ttl(),
+            allowed_client_hosts: default_client_hosts(),
+            allow_any_client: false,
+            dynamic_client_registration: false,
+        }
+    }
+}
+
+fn default_access_token_ttl() -> u64 {
+    3600
+}
+
+fn default_refresh_token_ttl() -> u64 {
+    30
+}
+
+/// Where OpenAI's and Anthropic's MCP clients publish their client ID
+/// metadata documents.
+fn default_client_hosts() -> Vec<String> {
+    [
+        "chatgpt.com",
+        "openai.com",
+        "claude.ai",
+        "claude.com",
+        "anthropic.com",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+impl OAuthSettings {
+    /// Checks the settings and returns `public_url` without a trailing slash.
+    pub fn validated_public_url(&self) -> Result<String, String> {
+        let raw = self
+            .public_url
+            .as_deref()
+            .filter(|u| !u.trim().is_empty())
+            .ok_or("oauth.public_url is required when oauth.enabled = true")?;
+        let url = reqwest::Url::parse(raw.trim())
+            .map_err(|e| format!("oauth.public_url '{raw}' is not a valid URL: {e}"))?;
+        let host = url.host_str().unwrap_or_default();
+        let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+        if url.scheme() != "https" && !(url.scheme() == "http" && local) {
+            return Err(format!(
+                "oauth.public_url '{raw}' must use https (http is allowed only for localhost)"
+            ));
+        }
+        if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+            return Err(format!(
+                "oauth.public_url '{raw}' must be an origin only, like https://gw.example.com"
+            ));
+        }
+        if self.access_token_ttl_seconds == 0 || self.refresh_token_ttl_days == 0 {
+            return Err("oauth token lifetimes must be greater than zero".to_string());
+        }
+        Ok(url.as_str().trim_end_matches('/').to_string())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -135,6 +232,18 @@ impl AmoebaConfig {
                     "auth.mode '{other}' is not supported: expected \"{AUTH_MODE_LOCAL_JWT}\" or \"{AUTH_MODE_JWKS}\""
                 ));
             }
+        }
+        if self.oauth.enabled {
+            // With an outside identity provider, that provider is the
+            // authorization server; Amoeba keeps today's behaviour.
+            if self.auth.mode != AUTH_MODE_LOCAL_JWT {
+                return Err(
+                    "oauth.enabled = true needs auth.mode = \"local_jwt\"; in JWKS mode point \
+                     auth.authorization_servers at your identity provider instead"
+                        .to_string(),
+                );
+            }
+            self.oauth.validated_public_url()?;
         }
         Ok(())
     }
@@ -329,6 +438,64 @@ mod tests {
 
         auth.jwt_secret = Some("env:AMOEBA_TEST_JWT_SECRET_MISSING".into());
         assert!(auth.resolve_jwt_secret().is_err());
+    }
+
+    #[test]
+    fn oauth_is_off_by_default_and_needs_a_public_url() {
+        let config: AmoebaConfig = toml::from_str(&local_jwt_toml("")).unwrap();
+        assert!(!config.oauth.enabled);
+        assert!(!config.oauth.allowed_client_hosts.is_empty());
+
+        let config: AmoebaConfig = toml::from_str(&format!(
+            "{}\n[oauth]\nenabled = true\n",
+            local_jwt_toml("")
+        ))
+        .unwrap();
+        assert!(config.validate().is_err());
+
+        let config: AmoebaConfig = toml::from_str(&format!(
+            "{}\n[oauth]\nenabled = true\npublic_url = \"https://gw.example.com/\"\n",
+            local_jwt_toml("")
+        ))
+        .unwrap();
+        config.validate().unwrap();
+        assert_eq!(
+            config.oauth.validated_public_url().unwrap(),
+            "https://gw.example.com"
+        );
+    }
+
+    #[test]
+    fn oauth_public_url_must_be_an_https_origin() {
+        let check = |url: &str| {
+            OAuthSettings {
+                enabled: true,
+                public_url: Some(url.into()),
+                ..Default::default()
+            }
+            .validated_public_url()
+        };
+        assert!(check("http://gw.example.com").is_err());
+        assert!(check("https://gw.example.com/amoeba").is_err());
+        assert!(check("https://gw.example.com/?x=1").is_err());
+        assert!(check("http://localhost:8080").is_ok());
+    }
+
+    #[test]
+    fn oauth_needs_local_jwt_mode() {
+        let config: AmoebaConfig = toml::from_str(
+            r#"
+            [auth]
+            mode = "jwks"
+            jwks_url = "https://auth.example.com/jwks.json"
+
+            [oauth]
+            enabled = true
+            public_url = "https://gw.example.com"
+            "#,
+        )
+        .unwrap();
+        assert!(config.validate().is_err());
     }
 
     #[test]

@@ -5,5 +5,7 @@ pub mod capacity;
 pub mod config;
 pub mod lifecycle;
 pub mod metering;
+pub mod net;
+pub mod oauth;
 pub mod routing;
 pub mod state;

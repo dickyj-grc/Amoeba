@@ -5,6 +5,7 @@ import {
   IssuedToken,
   LibraryEntry,
   LoginResponse,
+  OAuthConnectionsResponse,
   ServiceItem,
   ServiceTokenResponse,
   ToolsStatus,
@@ -181,6 +182,17 @@ class AmoebaApiClient {
       `/admin/apps/${encodeURIComponent(name)}/tokens/${encodeURIComponent(jti)}`,
       { method: 'DELETE' },
     );
+  }
+
+  public async listConnections(user?: string): Promise<OAuthConnectionsResponse> {
+    const query = user ? `?user=${encodeURIComponent(user)}` : '';
+    return this.request<OAuthConnectionsResponse>(`/admin/oauth/connections${query}`);
+  }
+
+  public async revokeConnection(id: string): Promise<void> {
+    await this.request<null>(`/admin/oauth/connections/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
   }
 
   public async testEndpoint(path: string, method: string = 'GET', body?: string): Promise<{ status: number; data: any; durationMs: number }> {

@@ -29,6 +29,11 @@ pub fn spawn_reaper_thread(state: Arc<AppState>) {
                 let last = runtime.last_accessed_unix.load(Ordering::Relaxed);
 
                 if should_stop(runtime.is_running(), active, last, now, cooldown) {
+                    // An MCP task still running (or a result not collected
+                    // yet) keeps the app up, or the result would be lost.
+                    if state.tasks.holds(name, now) {
+                        continue;
+                    }
                     info!(
                         service = %name,
                         idle_secs = %now.saturating_sub(last),

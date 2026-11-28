@@ -42,6 +42,11 @@ pub async fn unified_auth_middleware(
     next: Next,
 ) -> Result<Response, StatusCode> {
     let claims = verify_request_token(&state.jwt_engine, req.headers()).await?;
+    // An OAuth access token belongs to one service; it never opens the
+    // admin API or the console.
+    if claims.resource.is_some() {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     req.extensions_mut().insert(claims);
     Ok(next.run(req).await)
 }

@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### One-URL sign-in for ChatGPT and Claude
+
+- **Built-in OAuth 2.1 authorization server** (`[oauth] enabled = true`, `public_url`; local JWT mode only, off by default). Adds `/.well-known/oauth-authorization-server`, `/oauth/authorize` (server-rendered sign-in and consent page), `/oauth/token` (authorization code with PKCE `S256`, rotating refresh tokens) and, opt-in, `/oauth/register`.
+- **Per-service access tokens:** `aud = <public_url>/v1/<service>/`; refused with 401 `invalid_token` on any other service and on the admin API.
+- **Client ID Metadata Documents**, restricted to `allowed_client_hosts` (OpenAI's and Anthropic's domains by default) unless `allow_any_client = true`.
+- **Connected apps** in the console and at `GET/DELETE /admin/oauth/connections`; deleting a user revokes their connections and tokens.
+- When OAuth is on, the protected resource metadata uses `public_url`, lists it as the authorization server and adds `scopes_supported`.
+
+### Task-aware scale-to-zero
+
+- **The reaper never stops an MCP app with a task in flight.** The gateway reads MCP task handles in responses as they pass (JSON and SSE, both the 2025-11-25 shape and the Tasks extension) and holds the app until the task finishes and its result is fetched, it is cancelled, or its TTL ends (capped by `AMOEBA_TASK_MAX_HOLD_SECONDS`, default 24 h). Open tasks are kept in `open_tasks.json`, so a gateway restart does not forget them.
+
+### Zero-idle tool hub
+
+- **`/mcp/hub`: one MCP server for every app.** `search_tools` searches the approved tool definitions of all MCP apps the caller may use and starts nothing; `call_tool` wakes only the app it calls, through the normal proxy path (roles, `tool:<name>` rules, pinned tools, rate limits, credential injection, usage log, task holding). Tool definitions are saved to `tool_index.json` whenever the gateway reads an app's tool list; apps installed before this release join the index on their next start or tool approval.
+- OAuth clients can sign in once for the hub (`resource = <public_url>/mcp/hub`); that token works only at the hub.
+
+### Security
+
+- **One SSRF-safe URL guard** (`src/net/url_guard.rs`) for fetching URLs someone else chose: HTTPS only, every resolved address public, the connection pinned to the checked address, no redirects or proxy, 5 s and 64 KB by default.
+- **Git source builds go through the guard.** A Git URL that resolves to a private address is refused, and git runs pinned to the checked address with redirects off. Allow an internal Git server with `AMOEBA_PRIVATE_HOSTS_ALLOWED=git.corp.local`.
+- **SECURITY.md** replaced GitHub's template with the real policy: supported versions, private reporting, response times, scope, and a deployment checklist.
+
 ## 0.1.6 — 2026-11-26
 
 ### Upgrade notes

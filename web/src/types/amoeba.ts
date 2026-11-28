@@ -99,6 +99,24 @@ export interface IssuedToken {
   expires_at: number;
 }
 
+/** An AI app a user connected through Amoeba's OAuth sign-in. */
+export interface OAuthConnection {
+  id: string;
+  user: string;
+  client_id: string;
+  client_name: string | null;
+  resource: string;
+  scope: string;
+  created_at: number;
+  last_used_at: number;
+  expires_at: number;
+}
+
+export interface OAuthConnectionsResponse {
+  enabled: boolean;
+  connections: OAuthConnection[];
+}
+
 export interface InspectRepoResponse {
   detected_framework: string;
   detected_port: number;

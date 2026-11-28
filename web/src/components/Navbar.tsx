@@ -1,10 +1,11 @@
 import React from 'react';
-import { Activity, LogOut, Plus, ShieldCheck, Terminal } from 'lucide-react';
+import { Activity, Link2, LogOut, Plus, ShieldCheck, Terminal } from 'lucide-react';
 
 interface NavbarProps {
   onOpenDeploy: () => void;
   onLogout: () => void;
   onOpenCli: () => void;
+  onOpenConnections: () => void;
   isAuthenticated: boolean;
 }
 
@@ -12,6 +13,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenDeploy,
   onLogout,
   onOpenCli,
+  onOpenConnections,
   isAuthenticated,
 }) => {
   return (
@@ -42,6 +44,15 @@ export const Navbar: React.FC<NavbarProps> = ({
               >
                 <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
                 <span>CLI & MCP</span>
+              </button>
+
+              <button
+                onClick={onOpenConnections}
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-md bg-secondary/80 hover:bg-secondary px-3 py-1.5 text-xs font-medium text-secondary-foreground transition-colors border border-border"
+                title="AI apps users connected through OAuth sign-in"
+              >
+                <Link2 className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>Connected apps</span>
               </button>
 
               <button

@@ -286,6 +286,7 @@ pub async fn fetch(
     .await;
 
     let mut tools = BTreeMap::new();
+    let mut definitions: Vec<Value> = Vec::new();
     let mut cursor: Option<String> = None;
     for page in 0..50 {
         let mut params = json!({});
@@ -305,6 +306,7 @@ pub async fn fetch(
         for tool in result["tools"].as_array().into_iter().flatten() {
             if let Some(tool_name) = tool["name"].as_str() {
                 tools.insert(tool_name.to_string(), fingerprint(tool));
+                definitions.push(tool.clone());
             }
         }
         cursor = result["nextCursor"].as_str().map(str::to_string);
@@ -312,6 +314,8 @@ pub async fn fetch(
             break;
         }
     }
+    // The hub searches these later without waking the app.
+    state.tool_index.update(name, &definitions);
     Ok(tools)
 }
 

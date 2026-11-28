@@ -289,6 +289,8 @@ pub async fn uninstall_app(
 
     // Remove the lifecycle state so the app no longer appears ready.
     state.remove_app_state(&app_name);
+    state.tasks.forget(&app_name);
+    state.tool_index.forget(&app_name);
 
     Ok(StatusCode::NO_CONTENT)
 }

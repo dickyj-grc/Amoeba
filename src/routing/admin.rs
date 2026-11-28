@@ -87,6 +87,8 @@ pub async fn delete_user(
     let mut store = UserStore::load(&state.users_file).map_err(to_http_error)?;
     store.delete_user(&username).map_err(to_http_error)?;
     store.save(&state.users_file).map_err(to_http_error)?;
+    // Their connected AI apps stop working now, not when tokens expire.
+    state.revoke_oauth_for_user(&username).await;
 
     Ok(StatusCode::NO_CONTENT)
 }

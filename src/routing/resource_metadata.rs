@@ -40,10 +40,14 @@ fn resource(origin: &str, service: &str, subpath: &str) -> String {
 }
 
 /// The 401 a service answers without a valid token, pointing at its metadata.
-pub fn unauthorized(headers: &HeaderMap, service: &str, subpath: &str) -> Response {
-    let origin = public_origin(headers);
+/// `origin` is [`AppState::public_origin`]; `error` is set for a token that
+/// was presented but is not good here (RFC 6750 `invalid_token`).
+pub fn unauthorized(origin: &str, service: &str, subpath: &str, error: Option<&str>) -> Response {
     let metadata = format!("{origin}{WELL_KNOWN_PREFIX}/v1/{service}/{subpath}");
-    let challenge = format!("Bearer resource_metadata=\"{metadata}\"");
+    let mut challenge = format!("Bearer resource_metadata=\"{metadata}\"");
+    if let Some(oauth_error) = error {
+        challenge.push_str(&format!(", error=\"{oauth_error}\""));
+    }
     let mut response = StatusCode::UNAUTHORIZED.into_response();
     if let Ok(value) = HeaderValue::from_str(&challenge) {
         response
@@ -70,12 +74,15 @@ pub async fn metadata(
     let Some(config) = state.catalog.load().services.get(&service).cloned() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let origin = public_origin(&headers);
+    let origin = state.public_origin(&headers);
     let mut body = json!({
         "resource": resource(&origin, &service, &subpath),
         "bearer_methods_supported": ["header"],
         "resource_name": service,
     });
+    if state.oauth.get().is_some() {
+        body["scopes_supported"] = json!([crate::oauth::SCOPE]);
+    }
     let servers = state
         .authorization_servers
         .get()
