@@ -224,6 +224,26 @@ impl GrantStore {
         Some(removed)
     }
 
+    /// Takes the unexpired access tokens of all of `user`'s grants, keeping
+    /// the grants, so a refresh issues new tokens (with current roles).
+    pub fn take_access_tokens_of_user(&self, user: &str) -> Vec<String> {
+        let now = now_secs();
+        let taken: Vec<String> = {
+            let mut grants = self.lock();
+            grants
+                .iter_mut()
+                .filter(|g| g.user == user)
+                .flat_map(|g| std::mem::take(&mut g.access_tokens))
+                .filter(|(_, exp)| *exp > now)
+                .map(|(jti, _)| jti)
+                .collect()
+        };
+        if !taken.is_empty() {
+            self.persist();
+        }
+        taken
+    }
+
     /// Removes every grant of `user`, e.g. when the user is deleted.
     pub fn revoke_user(&self, user: &str) -> Vec<Grant> {
         let removed: Vec<Grant> = {

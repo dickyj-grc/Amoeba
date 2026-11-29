@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Users in the console
+
+- **Users page:** add, edit, delete users and set passwords from the web console, with role suggestions from what your services grant and a warning for roles nothing grants (likely typos).
+- **"Can reach" per user:** the services, operations and MCP tools each user's roles unlock, by the same checks the proxy makes.
+- **`GET /admin/users`** (never returns password hashes).
+- **Safety rules on the gateway:** the last admin cannot be deleted or demoted; admins cannot delete or demote themselves (409).
+- **Upgrade note:** new passwords set through the API need at least 8 characters, usernames are limited to letters, digits, `.`, `_`, `-`, `@`, and roles may not contain commas or spaces (400). Existing users are unaffected; `amoeba-admin` is unchanged.
+- A new password disconnects the user's AI apps (OAuth); new roles end their current access tokens so the next refresh carries the new roles.
+
 ### One-URL sign-in for ChatGPT and Claude
 
 - **Built-in OAuth 2.1 authorization server** (`[oauth] enabled = true`, `public_url`; local JWT mode only, off by default). Adds `/.well-known/oauth-authorization-server`, `/oauth/authorize` (server-rendered sign-in and consent page), `/oauth/token` (authorization code with PKCE `S256`, rotating refresh tokens) and, opt-in, `/oauth/register`.

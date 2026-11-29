@@ -117,6 +117,38 @@ export interface OAuthConnectionsResponse {
   connections: OAuthConnection[];
 }
 
+/** What a user's roles unlock on one service. */
+export interface UserReach {
+  service: string;
+  operations: string[];
+  /** MCP apps: approved tools the user may call. */
+  tools?: string[];
+}
+
+export interface ManagedUser {
+  username: string;
+  roles: string[];
+  org_id: string;
+  is_admin: boolean;
+  can_reach: UserReach[];
+  connected_apps: number;
+}
+
+export interface UsersResponse {
+  /** "local" (users.json) or "external" (an identity provider). */
+  managed: 'local' | 'external';
+  users: ManagedUser[];
+  known_roles: string[];
+  min_password_length: number;
+}
+
+export interface UserInput {
+  username: string;
+  password: string;
+  roles: string[];
+  org_id: string;
+}
+
 export interface InspectRepoResponse {
   detected_framework: string;
   detected_port: number;
