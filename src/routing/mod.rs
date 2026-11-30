@@ -3,6 +3,8 @@
 pub mod admin;
 pub mod apps_admin;
 pub mod auth;
+pub mod hub;
+pub mod oauth;
 pub mod operation;
 pub mod proxy;
 pub mod ratelimit;

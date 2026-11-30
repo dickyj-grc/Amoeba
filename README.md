@@ -211,8 +211,11 @@ Amoeba is designed for environments where you want control without operational o
 | Gateway-only access: a network per app, a signed caller identity (`x-amoeba-identity`) apps can verify | Shipped |
 | Sandbox for AI-built apps: read-only root, no capabilities, non-root, no egress, process and memory limits | Shipped |
 | MCP: per-tool permissions, pinned tool lists, OAuth Protected Resource Metadata | Shipped |
+| Built-in OAuth server: add one URL to ChatGPT or Claude, sign in, done; per-service tokens, connected-apps view | Shipped |
 | Rate limits on sign-ins and per caller per service | Shipped |
 | Scale-to-zero for single containers and compose stacks, capacity budgets | Shipped |
+| Zero-idle tool hub (`/mcp/hub`): search every app's tools without starting any; only `call_tool` wakes an app | Shipped |
+| Task-aware scale-to-zero: an MCP app with a task in flight is never stopped, so idle costs nothing and no task is dropped | Shipped |
 | Streaming responses (SSE, Streamable HTTP for MCP) | Shipped |
 | WebSockets, e.g. Playwright or Puppeteer driving a hosted browser over CDP | Shipped |
 | App packages, web console deploys, source builds, `amoeba-mcp` | Shipped |
@@ -669,6 +672,25 @@ pub async fn unified_auth_middleware(
 
 ---
 
+### 3.3 One-URL sign-in for ChatGPT and Claude (built-in OAuth server)
+
+Without an identity team, you don't need Keycloak or Auth0 for this. Turn on Amoeba's own OAuth 2.1 server in `config.toml`:
+
+```toml
+[oauth]
+enabled = true
+public_url = "https://gw.example.com"
+```
+
+Then add `https://gw.example.com/v1/finance-db/mcp` as a connector in ChatGPT (developer mode) or Claude. The app finds Amoeba from the 401, sends the person to Amoeba's consent page ("Claude wants to use finance-db as you"), and gets a token that works on that one service only. Roles and `tool:<name>` permissions still decide which tools it may call.
+
+- Clients identify themselves with a Client ID Metadata Document; by default only OpenAI's and Anthropic's domains are accepted (`allowed_client_hosts`, or `allow_any_client = true`). Fetches are SSRF-guarded.
+- PKCE `S256` is required; codes last 60 s and work once; refresh tokens rotate, and reusing one revokes the whole connection.
+- The console's **Connected apps** dialog lists every connection per user with a Revoke button; deleting a user ends theirs.
+- Dynamic Client Registration (`dynamic_client_registration = true`) is off by default.
+
+Without a config file, `AMOEBA_OAUTH_PUBLIC_URL=https://gw.example.com` turns it on with the defaults.
+
 ## 4. Operation Mapping & Role Security
 
 Requests are evaluated prior to waking or scaling containers.
@@ -877,15 +899,18 @@ Once at least one admin exists, everyone else can be managed over HTTP instead o
 
 | Method | Path | Body | Result |
 | --- | --- | --- | --- |
-| `POST` | `/admin/users` | `{"username", "password", "roles", "org_id"}` | `201 Created`, or `409 Conflict` if the username exists |
-| `PATCH` | `/admin/users/:username` | any of `{"password", "roles", "org_id"}` | `200 OK`, `404` if unknown, `400` if body is empty |
-| `DELETE` | `/admin/users/:username` | — | `204 No Content`, or `404` if unknown |
+| `GET` | `/admin/users` | — | `200` with every user (never a password hash), what each can reach, and known roles |
+| `POST` | `/admin/users` | `{"username", "password", "roles", "org_id"}` | `201 Created`, `409 Conflict` if the username exists, `400` for a weak password (under 8 characters), bad username or a role with a comma |
+| `PATCH` | `/admin/users/:username` | any of `{"password", "roles", "org_id"}` | `200 OK`, `404` if unknown, `400` if body is empty, `409` if it would remove the last admin or your own admin role |
+| `DELETE` | `/admin/users/:username` | — | `204 No Content`, `404` if unknown, `409` for yourself or the last admin |
+
+The web console's **Users** page uses these routes. A new password ends the user's connected AI apps (OAuth); new roles end their current access tokens so the next refresh carries the new roles. With `auth.mode = "jwks"` users are managed in your identity provider and these routes answer `409`.
 
 ```bash
 curl -X POST https://compute.yourdomain.com/admin/users \
   -H "Authorization: Bearer $ADMIN_JWT" \
   -H "Content-Type: application/json" \
-  -d '{"username": "new_analyst", "password": "hunter2", "roles": ["analyst"], "org_id": "org_client_alpha"}'
+  -d '{"username": "new_analyst", "password": "a-long-password", "roles": ["analyst"], "org_id": "org_client_alpha"}'
 ```
 
 A request without a valid token gets `401`; a valid token without the `admin` role gets `403` — the same per-service pattern used for proxied requests (section 4), just with a fixed required role instead of a per-service permission map.

@@ -432,18 +432,25 @@ pub async fn build_image(
     };
     let ctx = temp.path().join("src");
 
-    let clone = |url: &str, r: Option<&str>| git_clone_args(url, r, &ctx);
+    // The URL comes from whoever deploys, possibly an AI agent, so it goes
+    // through the SSRF guard: public address only, pinned, no redirects.
+    let guarded = |url: String, r: Option<String>| {
+        let ctx = ctx.clone();
+        async move {
+            let mut args = crate::net::url_guard::git_pinning_args(&url)
+                .await
+                .map_err(|e| format!("git URL refused: {e}"))?;
+            args.extend(git_clone_args(&url, r.as_deref(), &ctx));
+            Ok::<Vec<String>, String>(args)
+        }
+    };
     let builder = match request {
         BuildRequest::Git { url, r#ref } => {
-            if let Err(e) = run(
-                "git",
-                &clone(url, r#ref.as_deref()),
-                temp.path(),
-                CLONE_TIMEOUT,
-                log,
-            )
-            .await
-            {
+            let args = match guarded(url.clone(), r#ref.clone()).await {
+                Ok(args) => args,
+                Err(e) => return Err(log.fail(e)),
+            };
+            if let Err(e) = run("git", &args, temp.path(), CLONE_TIMEOUT, log).await {
                 return Err(log.fail(format!("clone failed: {e}")));
             }
             match choose_builder(ctx.join("Dockerfile").is_file(), nixpacks_available().await) {
@@ -458,7 +465,10 @@ pub async fn build_image(
         } => {
             match context_url {
                 Some(url) => {
-                    let args = clone(url, context_ref.as_deref());
+                    let args = match guarded(url.clone(), context_ref.clone()).await {
+                        Ok(args) => args,
+                        Err(e) => return Err(log.fail(e)),
+                    };
                     if let Err(e) = run("git", &args, temp.path(), CLONE_TIMEOUT, log).await {
                         return Err(log.fail(format!("clone failed: {e}")));
                     }

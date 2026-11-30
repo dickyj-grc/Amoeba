@@ -29,6 +29,14 @@ pub struct Claims {
     /// The app acting for the caller, on a delegated token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// The one service (`<public_url>/v1/<service>/`) an OAuth access token
+    /// is for, from its `aud`. Set only by [`crate::oauth::verify_access_token`];
+    /// such a token works on that service and nowhere else.
+    #[serde(skip)]
+    pub resource: Option<String>,
+    /// The OAuth client the token was issued to.
+    #[serde(skip)]
+    pub client_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -51,12 +59,17 @@ pub struct JwtEngine {
 
 impl JwtEngine {
     pub async fn verify_token(&self, token: &str) -> Result<Claims, String> {
-        let delegated = decode_header(token)
-            .ok()
-            .and_then(|h| h.kid)
-            .is_some_and(|kid| kid == delegation::KID);
+        let kid = decode_header(token).ok().and_then(|h| h.kid);
+        let delegated = kid.as_deref() == Some(delegation::KID);
+        let oauth = kid.as_deref() == Some(crate::oauth::KID);
         let claims = match &self.mode {
             _ if delegated => delegation::verify(token)?,
+            AuthMode::LocalJwt { secret } if oauth => {
+                crate::oauth::verify_access_token(secret, token)?
+            }
+            AuthMode::Jwks { .. } if oauth => {
+                return Err("OAuth access tokens are only issued in local mode".to_string());
+            }
             AuthMode::LocalJwt { secret } => {
                 let key = DecodingKey::from_secret(secret);
                 decode::<Claims>(token, &key, &self.validation)

@@ -1,0 +1,403 @@
+//! The zero-idle tool hub: one MCP server at `/mcp/hub` in front of every
+//! MCP app on the gateway.
+//!
+//! It offers two tools. `search_tools` searches the approved tool
+//! definitions of all apps the caller may use ([`crate::apps::hub`]) and
+//! starts nothing. `call_tool` calls one tool on one app, and only then is
+//! that app woken. The call goes through [`proxy_handler`] like any request,
+//! so roles, `tool:<name>` permissions, pinned tools, rate limits, credential
+//! injection, the signed identity, task holding and the usage log all apply
+//! exactly as if the client had called the app directly.
+//!
+//! An agent connects one server instead of dozens, and idle apps cost
+//! nothing even while they are discoverable.
+
+use crate::apps::hub::{self, DEFAULT_LIMIT, MAX_LIMIT};
+use crate::auth::Claims;
+use crate::auth::middleware::verify_request_token;
+use crate::routing::proxy::proxy_handler;
+use crate::routing::ratelimit;
+use crate::routing::resource_metadata::WELL_KNOWN_PREFIX;
+use crate::state::AppState;
+use axum::{
+    Json,
+    body::Body,
+    extract::{ConnectInfo, Path, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use tracing::info;
+
+pub const HUB_PATH: &str = "/mcp/hub";
+const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
+const MAX_BODY: usize = 10 * 1024 * 1024;
+
+/// Set by the hub on the requests it sends through the proxy: the caller,
+/// already verified. Request extensions cannot come from the network, so a
+/// client cannot forge this.
+#[derive(Clone, Debug)]
+pub struct HubCall(pub Claims);
+
+fn hub_resource(state: &AppState, headers: &HeaderMap) -> String {
+    format!("{}{HUB_PATH}", state.public_origin(headers))
+}
+
+fn unauthorized(state: &AppState, headers: &HeaderMap, error: Option<&str>) -> Response {
+    let origin = state.public_origin(headers);
+    let mut challenge =
+        format!("Bearer resource_metadata=\"{origin}{WELL_KNOWN_PREFIX}{HUB_PATH}\"");
+    if let Some(e) = error {
+        challenge.push_str(&format!(", error=\"{e}\""));
+    }
+    let mut response = StatusCode::UNAUTHORIZED.into_response();
+    if let Ok(value) = HeaderValue::from_str(&challenge) {
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, value);
+    }
+    response
+}
+
+/// `GET /.well-known/oauth-protected-resource/mcp/hub` (RFC 9728).
+pub async fn metadata(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let mut body = json!({
+        "resource": hub_resource(&state, &headers),
+        "bearer_methods_supported": ["header"],
+        "resource_name": "Amoeba tool hub",
+    });
+    let servers = state
+        .authorization_servers
+        .get()
+        .cloned()
+        .unwrap_or_default();
+    if !servers.is_empty() {
+        body["authorization_servers"] = json!(servers);
+    }
+    if state.oauth.get().is_some() {
+        body["scopes_supported"] = json!([crate::oauth::SCOPE]);
+    }
+    Json(body).into_response()
+}
+
+/// `GET /mcp/hub`: the hub answers each request on its own POST and never
+/// opens a server-to-client stream.
+pub async fn get_not_allowed() -> Response {
+    (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response()
+}
+
+fn rpc_result(id: &Value, result: Value) -> Response {
+    Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response()
+}
+
+fn rpc_error(id: &Value, code: i64, message: &str) -> Response {
+    Json(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}))
+        .into_response()
+}
+
+fn tool_text(text: impl Into<String>, is_error: bool) -> Value {
+    json!({"content": [{"type": "text", "text": text.into()}], "isError": is_error})
+}
+
+fn hub_tools() -> Value {
+    json!([
+        {
+            "name": "search_tools",
+            "title": "Search tools",
+            "description": "Search the tools of every app on this Amoeba gateway that you may use. Starts nothing, so it is free and fast. Returns each match's service, tool name, description and input schema; call one with call_tool.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "What you want to do, e.g. 'find unpaid invoices' or 'open a web page'. Empty lists everything."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": DEFAULT_LIMIT}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "call_tool",
+            "title": "Call a tool",
+            "description": "Call one tool found with search_tools. The app is started if it is asleep, which can take a few seconds the first time. Your roles decide what you may call.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "service": {"type": "string", "description": "The service from search_tools."},
+                    "tool": {"type": "string", "description": "The tool name from search_tools."},
+                    "arguments": {"type": "object", "description": "Arguments matching the tool's input schema."}
+                },
+                "required": ["service", "tool"]
+            }
+        }
+    ])
+}
+
+/// `POST /mcp/hub`: a stateless MCP server over Streamable HTTP (JSON
+/// responses only).
+pub async fn handle(
+    State(state): State<Arc<AppState>>,
+    peer: Option<ConnectInfo<SocketAddr>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let claims = match verify_request_token(&state.jwt_engine, &headers).await {
+        Ok(claims) => claims,
+        Err(_) => return unauthorized(&state, &headers, None),
+    };
+    // An OAuth token works here only when it was issued for the hub.
+    if let Some(aud) = &claims.resource
+        && *aud != hub_resource(&state, &headers)
+    {
+        return unauthorized(&state, &headers, Some("invalid_token"));
+    }
+    if let Err(retry) = state.limits.allow_request(
+        &format!("hub|user:{}", claims.sub),
+        ratelimit::default_per_minute(),
+    ) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, retry.to_string())],
+        )
+            .into_response();
+    }
+
+    let Ok(message) = serde_json::from_slice::<Value>(&body) else {
+        return rpc_error(&Value::Null, -32700, "parse error");
+    };
+    if message.is_array() {
+        return rpc_error(&Value::Null, -32600, "batches are not supported");
+    }
+    let method = message
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let Some(id) = message.get("id").cloned() else {
+        // A notification, such as notifications/initialized.
+        return StatusCode::ACCEPTED.into_response();
+    };
+    let params = message.get("params").cloned().unwrap_or(json!({}));
+
+    match method {
+        "initialize" => {
+            let asked = params.get("protocolVersion").and_then(Value::as_str);
+            let version = asked
+                .filter(|v| PROTOCOL_VERSIONS.contains(v))
+                .unwrap_or(PROTOCOL_VERSIONS[0]);
+            rpc_result(
+                &id,
+                json!({
+                    "protocolVersion": version,
+                    "capabilities": {"tools": {"listChanged": false}},
+                    "serverInfo": {"name": "amoeba-hub", "title": "Amoeba tool hub", "version": env!("CARGO_PKG_VERSION")},
+                    "instructions": "Use search_tools to find a tool across all apps on this gateway, then call_tool to run it. Searching never starts an app."
+                }),
+            )
+        }
+        "ping" => rpc_result(&id, json!({})),
+        "tools/list" => rpc_result(&id, json!({"tools": hub_tools()})),
+        "tools/call" => {
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            match name {
+                "search_tools" => rpc_result(&id, search_tools(&state, &claims, &args)),
+                "call_tool" => rpc_result(&id, call_tool(&state, &claims, peer, &args).await),
+                _ => rpc_error(&id, -32602, &format!("unknown tool '{name}'")),
+            }
+        }
+        _ => rpc_error(&id, -32601, &format!("method '{method}' is not supported")),
+    }
+}
+
+fn search_tools(state: &AppState, claims: &Claims, args: &Value) -> Value {
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map_or(DEFAULT_LIMIT, |l| l as usize);
+    let awake: HashMap<String, bool> = state
+        .runtime_states
+        .load()
+        .iter()
+        .map(|(name, rt)| (name.clone(), rt.is_running() == Some(true)))
+        .collect();
+    let hits = hub::search(
+        &state.tool_index.snapshot(),
+        &state.catalog.load(),
+        claims,
+        &awake,
+        query,
+        limit,
+    );
+    let summary = if hits.is_empty() {
+        "No tools you may use match that.".to_string()
+    } else {
+        hits.iter()
+            .map(|h| format!("{} / {}: {}", h.service, h.tool, h.description))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    json!({
+        "content": [{"type": "text", "text": summary}],
+        "structuredContent": {"tools": hits},
+        "isError": false
+    })
+}
+
+/// One JSON-RPC exchange with an app through the proxy. Returns the reply
+/// for `rpc_id` and the session id the app gave, if any.
+async fn exchange(
+    state: &Arc<AppState>,
+    claims: &Claims,
+    peer: Option<ConnectInfo<SocketAddr>>,
+    service: &str,
+    subpath: &str,
+    session: Option<&str>,
+    message: Value,
+) -> Result<(Option<Value>, Option<String>), String> {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/{service}/{subpath}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json, text/event-stream");
+    if let Some(session) = session {
+        builder = builder.header("mcp-session-id", session);
+    }
+    let mut req = builder
+        .body(Body::from(message.to_string()))
+        .map_err(|e| e.to_string())?;
+    req.extensions_mut().insert(HubCall(claims.clone()));
+    let response = proxy_handler(
+        State(state.clone()),
+        Path((service.to_string(), subpath.to_string())),
+        peer,
+        req,
+    )
+    .await
+    .unwrap_or_else(|status| status.into_response());
+
+    let status = response.status();
+    let session = response
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    let reason = response
+        .headers()
+        .get("x-amoeba-rejection-reason")
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    let sse = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| t.starts_with("text/event-stream"));
+    let bytes = axum::body::to_bytes(response.into_body(), MAX_BODY)
+        .await
+        .map_err(|e| format!("reading the reply from '{service}' failed: {e}"))?;
+    if !status.is_success() {
+        let detail = String::from_utf8_lossy(&bytes).trim().to_string();
+        return Err(match (reason, detail.is_empty()) {
+            (Some(r), true) => format!("'{service}' refused the call ({status}, {r})"),
+            (Some(r), false) => format!("'{service}' refused the call ({status}, {r}): {detail}"),
+            (None, _) => format!("'{service}' answered {status}"),
+        });
+    }
+    let Some(rpc_id) = message.get("id").cloned() else {
+        return Ok((None, session));
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let messages: Vec<Value> = if sse {
+        text.lines()
+            .filter_map(|l| l.strip_prefix("data:"))
+            .filter_map(|d| serde_json::from_str(d.trim()).ok())
+            .collect()
+    } else {
+        serde_json::from_str(&text).into_iter().collect()
+    };
+    let reply = messages
+        .into_iter()
+        .find(|m| m.get("id") == Some(&rpc_id))
+        .ok_or_else(|| format!("'{service}' sent no answer"))?;
+    Ok((Some(reply), session))
+}
+
+async fn call_tool(
+    state: &Arc<AppState>,
+    claims: &Claims,
+    peer: Option<ConnectInfo<SocketAddr>>,
+    args: &Value,
+) -> Value {
+    let service = args
+        .get("service")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let tool = args.get("tool").and_then(Value::as_str).unwrap_or_default();
+    let arguments = args.get("arguments").cloned().unwrap_or(json!({}));
+    if service.is_empty() || tool.is_empty() {
+        return tool_text("call_tool needs 'service' and 'tool'.", true);
+    }
+    let Some(config) = state.catalog.load().services.get(service).cloned() else {
+        return tool_text(format!("There is no service '{service}'."), true);
+    };
+    let subpath = hub::mcp_subpath(&config);
+    info!(user = %claims.sub, service, tool, "🔎 hub call_tool");
+
+    // initialize → initialized → tools/call, as a client would; the first
+    // request wakes the app if it is asleep.
+    let init = json!({"jsonrpc": "2.0", "id": "hub-init", "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "amoeba-hub", "version": env!("CARGO_PKG_VERSION")}
+    }});
+    let session = match exchange(state, claims, peer, service, &subpath, None, init).await {
+        Ok((_, session)) => session,
+        Err(e) => return tool_text(e, true),
+    };
+    let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+    let _ = exchange(
+        state,
+        claims,
+        peer,
+        service,
+        &subpath,
+        session.as_deref(),
+        initialized,
+    )
+    .await;
+
+    let call = json!({"jsonrpc": "2.0", "id": "hub-call", "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments}});
+    match exchange(
+        state,
+        claims,
+        peer,
+        service,
+        &subpath,
+        session.as_deref(),
+        call,
+    )
+    .await
+    {
+        Ok((Some(reply), _)) => {
+            if let Some(result) = reply.get("result") {
+                result.clone()
+            } else {
+                let message = reply
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("the tool call failed");
+                tool_text(format!("{service} / {tool}: {message}"), true)
+            }
+        }
+        Ok((None, _)) => tool_text(format!("'{service}' sent no answer"), true),
+        Err(e) => tool_text(e, true),
+    }
+}

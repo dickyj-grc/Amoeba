@@ -39,6 +39,15 @@ pub struct AppState {
     /// Authorization servers named in each service's OAuth Protected
     /// Resource Metadata; set once at startup.
     pub authorization_servers: std::sync::OnceLock<Vec<String>>,
+    /// Amoeba's own OAuth authorization server, when `[oauth]` is enabled;
+    /// set once at startup.
+    pub oauth: std::sync::OnceLock<Arc<crate::oauth::OAuthServer>>,
+    /// MCP tasks still running per service, which keep the app awake
+    /// ([`crate::lifecycle::tasks`]); `open_tasks.json` next to the catalog.
+    pub tasks: Arc<crate::lifecycle::tasks::TaskTracker>,
+    /// Approved MCP tool definitions for the zero-idle hub's search
+    /// ([`crate::apps::hub`]); `tool_index.json` next to the catalog.
+    pub tool_index: crate::apps::hub::ToolIndex,
     /// When each pinned MCP app's tool list was last read.
     tool_checks: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     pub users_file: String,
@@ -110,6 +119,11 @@ impl AppState {
             http_client,
             limits: Default::default(),
             authorization_servers: Default::default(),
+            oauth: Default::default(),
+            tasks: Arc::new(crate::lifecycle::tasks::TaskTracker::persistent(
+                config_dir.join("open_tasks.json"),
+            )),
+            tool_index: crate::apps::hub::ToolIndex::persistent(config_dir.join("tool_index.json")),
             tool_checks: Default::default(),
             users_file: users_file.to_string(),
             catalog_path: config_path.to_string(),
@@ -198,6 +212,49 @@ impl AppState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(name);
+    }
+
+    /// Where the state files next to the catalog live.
+    pub fn config_dir(&self) -> &Path {
+        &self.config_dir
+    }
+
+    /// The gateway's public origin: the fixed `oauth.public_url` when OAuth
+    /// is on, else what the forwarding headers say.
+    pub fn public_origin(&self, headers: &axum::http::HeaderMap) -> String {
+        match self.oauth.get() {
+            Some(oauth) => oauth.issuer().to_string(),
+            None => crate::routing::resource_metadata::public_origin(headers),
+        }
+    }
+
+    /// Revokes everything a user's OAuth grants issued: refresh tokens at
+    /// once, and their unexpired access tokens through the revocation list.
+    pub async fn revoke_oauth_for_user(&self, user: &str) {
+        let Some(oauth) = self.oauth.get() else {
+            return;
+        };
+        for grant in oauth.grants.revoke_user(user) {
+            self.revoke_access_tokens(&grant.live_access_tokens()).await;
+        }
+    }
+
+    /// Ends a user's current OAuth access tokens but keeps their connected
+    /// apps, so the next refresh carries their new roles.
+    pub async fn revoke_oauth_access_tokens_for_user(&self, user: &str) {
+        let Some(oauth) = self.oauth.get() else {
+            return;
+        };
+        let jtis = oauth.grants.take_access_tokens_of_user(user);
+        self.revoke_access_tokens(&jtis).await;
+    }
+
+    pub async fn revoke_access_tokens(&self, jtis: &[String]) {
+        if let Some(store) = &self.revocation_store {
+            for jti in jtis {
+                store.revoke(jti.clone()).await;
+            }
+        }
     }
 
     /// Read the lifecycle state for a service, if one exists.

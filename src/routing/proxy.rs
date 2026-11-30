@@ -174,6 +174,24 @@ fn apply_caller_identity(
         .header("x-amoeba-roles", claims.roles.join(","))
 }
 
+/// Whether a token may be used on `service`: tokens without an audience
+/// (console, service and delegated tokens) as before; an OAuth access token
+/// only when its audience is exactly this service's resource.
+pub fn audience_matches(state: &AppState, claims: &Claims, service: &str) -> bool {
+    match (&claims.resource, state.oauth.get()) {
+        (None, _) => true,
+        (Some(aud), Some(oauth)) => *aud == oauth.resource_for(service),
+        (Some(_), None) => false,
+    }
+}
+
+fn is_mcp_service(service: &ServiceConfig) -> bool {
+    service
+        .interface
+        .as_ref()
+        .is_some_and(|i| i.r#type == crate::config::schema::InterfaceType::Mcp)
+}
+
 /// Header name the proxy uses for a secret injected per request.
 pub fn secret_header_name(key: &str) -> String {
     format!("x-amoeba-secret-{}", key.to_ascii_lowercase())
@@ -314,17 +332,41 @@ pub async fn proxy_handler(
     }
 
     // 2. Authenticate, unless this service opted out via "public": true
+    // The tool hub calls apps through this handler with its caller already
+    // verified (routing::hub); every check below still applies.
+    let hub_caller = req
+        .extensions()
+        .get::<crate::routing::hub::HubCall>()
+        .map(|h| h.0.clone());
     let claims: Option<Claims> = if service_cfg.public {
         None
+    } else if let Some(caller) = hub_caller {
+        Some(caller)
     } else {
         match verify_request_token(&state.jwt_engine, req.headers()).await {
+            // An OAuth access token works only on the service in its `aud`.
+            Ok(claims) if !audience_matches(&state, &claims, &service_name) => {
+                info!(
+                    user = %claims.sub,
+                    service = %service_name,
+                    audience = ?claims.resource,
+                    "⛔ OAuth token is for another service (401)"
+                );
+                return Ok(resource_metadata::unauthorized(
+                    &state.public_origin(req.headers()),
+                    &service_name,
+                    &subpath,
+                    Some("invalid_token"),
+                ));
+            }
             Ok(claims) => Some(claims),
             // Points MCP clients at where to get a token (RFC 9728).
             Err(StatusCode::UNAUTHORIZED) => {
                 return Ok(resource_metadata::unauthorized(
-                    req.headers(),
+                    &state.public_origin(req.headers()),
                     &service_name,
                     &subpath,
+                    None,
                 ));
             }
             Err(status) => return Err(status),
@@ -741,9 +783,26 @@ pub async fn proxy_handler(
             // `touch()` on each chunk advances the idle clock, so the reaper only
             // scales down silent streams, not active ones.
             let rt = runtime.clone();
-            let stream = res.bytes_stream().inspect(move |_| {
+            // MCP apps: note task handles in the responses, so the reaper
+            // keeps the app up while a task runs (lifecycle::tasks).
+            let mut tap = if is_mcp_service(service_cfg) {
+                crate::lifecycle::tasks::TaskTap::new(
+                    state.tasks.clone(),
+                    &service_name,
+                    res.headers()
+                        .get(axum::http::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok()),
+                    res.content_length(),
+                )
+            } else {
+                None
+            };
+            let stream = res.bytes_stream().inspect(move |chunk| {
                 let _ = &guard; // hold the guard for the lifetime of the stream
                 rt.touch();
+                if let (Some(tap), Ok(bytes)) = (tap.as_mut(), chunk) {
+                    tap.feed(bytes);
+                }
             });
             let body = Body::from_stream(stream);
 

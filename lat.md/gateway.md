@@ -109,7 +109,7 @@ Docker drops all capabilities, adds back only those listed, sets `no-new-privile
 
 A 401 from a service carries `WWW-Authenticate: Bearer resource_metadata="…"`, and the gateway serves OAuth Protected Resource Metadata (RFC 9728) per service, as the MCP authorization spec requires.
 
-[[src/routing/resource_metadata.rs#metadata]] answers `/.well-known/oauth-protected-resource/v1/<service>/<path>` with the `resource`, `bearer_methods_supported` and `authorization_servers` (config `auth.authorization_servers`, else `auth.issuer`). The origin follows `X-Forwarded-Proto`/`-Host` ([[src/routing/resource_metadata.rs#public_origin]]). Amoeba is not an authorization server itself; in local mode no servers are listed and clients use issued tokens.
+[[src/routing/resource_metadata.rs#metadata]] answers `/.well-known/oauth-protected-resource/v1/<service>/<path>` with the `resource`, `bearer_methods_supported` and `authorization_servers` (config `auth.authorization_servers`, else `auth.issuer`). The origin follows `X-Forwarded-Proto`/`-Host` ([[src/routing/resource_metadata.rs#public_origin]]) unless OAuth is on, when it is the fixed `oauth.public_url`. With `[oauth]` enabled Amoeba is its own authorization server ([[oauth]]); otherwise in local mode no servers are listed and clients use issued tokens.
 
 ## MCP tools
 
@@ -212,3 +212,27 @@ Each install reloads twice: the handler's reload, then the file watcher's. Both,
 When nothing answers on the service's port, the error says which port and, if the image suggests another, which one to use instead.
 
 [[src/apps/manager.rs#ports_from_image_config]] reads `EXPOSE`d ports and `--port N`/`--port=N`/`-p N` from the image's entrypoint and command, since many images (Lightpanda's among them) skip `EXPOSE`. [[src/apps/manager.rs#not_ready_message]] words the error; [[src/apps/manager.rs#spawn_readiness_probe]] sets it on the app after inspecting the image with `docker image inspect` or, on Apple containers, `container image inspect`. The proxy returns these reasons as the 503 body, not just the `x-amoeba-rejection-reason` header, so the console's Test dialog and curl show them.
+
+## Task-aware scale-to-zero
+
+The reaper never stops an MCP app while one of its tasks is running or a finished task's result is uncollected, so idle costs nothing and no task is dropped.
+
+With MCP Tasks a `tools/call` can return a task handle at once and keep working; between `tasks/get` polls no request is in flight. [[src/lifecycle/tasks.rs#TaskTap]] reads MCP responses (JSON or SSE) as they stream through [[src/routing/proxy.rs#proxy_handler]], unchanged, and [[src/lifecycle/tasks.rs#TaskTracker]] keeps open task ids per service in `open_tasks.json`, so a gateway restart remembers them. [[src/lifecycle/reaper.rs#spawn_reaper_thread]] skips a service the tracker holds. Both the 2025-11-25 core shape (`result.task`, `ttl`) and the Tasks extension (`resultType: "task"`, `ttlMs`) are read ([[src/lifecycle/tasks.rs#events_in]]).
+
+### Running tasks hold the app
+
+A `working` or `input_required` task holds the app until its TTL (capped by `AMOEBA_TASK_MAX_HOLD_SECONDS`, 24 h); a finished one up to ten minutes until `tasks/result` is fetched; a cancelled or delivered one lets go at once.
+
+## Zero-idle tool hub
+
+`/mcp/hub` is one MCP server in front of every MCP app: `search_tools` searches all approved tools without starting anything, and only `call_tool` wakes the app it calls.
+
+[[src/routing/hub.rs#handle]] serves it, stateless, JSON only. Search runs over [[src/apps/hub.rs#ToolIndex]], the tool definitions saved whenever the gateway reads an app's tool list anyway ([[src/apps/tools.rs#fetch]]), in `tool_index.json`. `call_tool` sends initialize and `tools/call` through [[src/routing/proxy.rs#proxy_handler]] with the caller attached as [[src/routing/hub.rs#HubCall]], so every proxy check, the usage log and task holding apply as for a direct call.
+
+### Search shows only callable tools
+
+A search lists only tools whose definition still matches its approved pin and that the caller's roles, `tool:<name>` rules and delegation allow ([[src/apps/hub.rs#may_call]]), with whether the app is awake.
+
+### One sign-in for every app
+
+An OAuth client can use `<public_url>/mcp/hub` as its resource: one consent covers the hub, and that token works only at the hub, never on an app directly.

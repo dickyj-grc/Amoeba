@@ -52,7 +52,7 @@ class TestAdminErrors:
         resp = requests.post(
             f"{base_url}/admin/users",
             headers=auth_header(admin_token),
-            json={"username": "analyst", "password": "x", "roles": ["viewer"], "org_id": "org_e2e"},
+            json={"username": "analyst", "password": "a-long-password", "roles": ["viewer"], "org_id": "org_e2e"},
             timeout=10,
         )
         assert resp.status_code == 409

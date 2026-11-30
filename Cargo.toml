@@ -49,6 +49,8 @@ ed25519-dalek = "2"
 # Fingerprints of MCP tool definitions, to pin them.
 sha2 = "0.10"
 schemars = "0.8"
+# Parsing hosts in the SSRF guard and comparing redirect URIs (already used by reqwest).
+url = "2"
 
 [dev-dependencies]
 tokio-tungstenite = "0.24"

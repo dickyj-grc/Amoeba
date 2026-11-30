@@ -49,6 +49,7 @@ pub fn issue(caller: &Claims, app: &str, services: &[String]) -> Result<String, 
         jti: caller.jti.clone(),
         svc: Some(services.to_vec()),
         via: Some(app.to_string()),
+        ..Default::default()
     };
     let header = Header {
         kid: Some(KID.to_string()),
