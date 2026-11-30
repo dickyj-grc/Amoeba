@@ -33,6 +33,8 @@ docker logs amoeba 2>&1 | grep password
 
 From the console, deploy an app from the **App library**, a Docker image, a Git repo or a Dockerfile. Stop everything with `docker compose -p amoeba down` (add `-v` to delete its data too). For TLS and a public hostname, see [Deployment](#5-deployment-docker-compose); to work on Amoeba itself, see [Run Locally](#run-locally).
 
+> **About the Docker socket.** The quick start mounts `/var/run/docker.sock` so Amoeba can start and stop your apps as sibling containers. Access to that socket is equivalent to root on the host, so treat the Amoeba container as a privileged component: run it on a host or VM dedicated to Amoeba and its apps, keep the console off the public internet unless it is behind TLS (see [Deployment](#5-deployment-docker-compose)), and consider rootless Docker. A Docker socket proxy can narrow the API Amoeba reaches, as long as it still allows containers, images and networks.
+
 ## Highlights
 
 ### Claude deploys the app it just wrote
@@ -71,7 +73,7 @@ These projects overlap with parts of Amoeba, and each is the better choice for s
 | **Runs the workloads** | Yes, Docker or Apple containers | Yes, MCP servers as containers | Yes, MCP servers on Docker or Kubernetes | No, proxies servers that already run | Starts and stops containers you define |
 | **Deploys any HTTP app, from an image, Git or Dockerfile** | Yes | No, MCP servers only | No, MCP servers only | No | No |
 | **Stops idle workloads** | Yes, per-service cooldown | Starts servers on demand | Not documented for hosted servers | No | Yes, its main job |
-| **Who may call what** | Roles per operation, per organization, on every request | OAuth to the services it calls; no per-caller roles | Per user and group, per server and tool | JWT and fine-grained RBAC | None; leave it to the proxy |
+| **Who may call what** | Roles per operation, per organization, on every request | OAuth to the services it calls; per-user access, policy and audit are in Docker's paid Enterprise Gateway | Per user and group, per server and tool | JWT and fine-grained RBAC | None; leave it to the proxy |
 | **Keeps backend credentials from callers** | Yes, injected at the gateway | Secrets mounted into the server container | Yes, managed credentials and OAuth | Yes, backend auth policies | No |
 | **Database access with per-role column masking** | Yes | No | No | No | No |
 | **AI deploys apps itself** | Yes, `amoeba-mcp` | Adds catalog servers on request | No | No | No |
@@ -237,6 +239,12 @@ The goal: AI agents and AI-built apps can use any internal system or external AP
 | **4. Egress: external upstreams** | A service that is just an HTTPS URL (Stripe, a CRM, another server), with no container. Amoeba checks the caller, injects the real API key, and logs the call, so AI-built apps can use any API without holding its key | Planned |
 
 Other databases (SQL Server, Oracle) would need their own work in phase 2.
+
+**Ideas being explored** (not scheduled; [open an issue](https://github.com/dickyj-grc/Amoeba/issues) if you need one):
+
+- **Pre-warming:** start a service ahead of known demand, on a schedule or a learned pattern, so the first call of the day does not wait for a cold boot.
+- **stdio MCP servers as HTTP:** run an MCP server that only speaks stdio behind Amoeba without a separate bridge, so any MCP server on GitHub can be hosted.
+- **Compose stacks from `amoeba-mcp`:** let `deploy_service` take a compose file, so an assistant can deploy a multi-container app in one call.
 
 ---
 
