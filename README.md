@@ -279,7 +279,7 @@ The script picks a mode for your machine:
 | **native** | macOS with Apple's [`container`](https://github.com/apple/container) CLI and a Rust toolchain | Amoeba runs as a native binary; each app is an Apple `container` micro-VM. No Docker Desktop VM, no x86 emulation. | `.dev/native/` |
 | **docker** | everywhere else | The orchestrator runs in Docker Compose and starts apps as Docker containers. | `config/` |
 
-Compose-based apps (such as the Obscura and hello-world examples) need Docker, so use `--docker` for those even on a Mac.
+Compose-based apps (such as the Obscura and streaming-echo examples) need Docker, so use `--docker` for those even on a Mac.
 
 | Command | Does |
 |---|---|
@@ -980,8 +980,11 @@ See `examples/app-packages/hello-world/` for a working example, `examples/app-pa
 
 ```text
 hello-world.amoeba.zip
-├── amoeba.yaml      # metadata, routing, permissions, form schema
-└── compose.yaml     # standard Docker Compose file
+└── amoeba.yaml      # metadata, image, routing, permissions, form schema
+
+obscura.amoeba.zip   # a multi-service app adds a compose file
+├── amoeba.yaml
+└── compose.yaml     # standard Docker Compose file (Docker only)
 ```
 
 ### 7.2 Install and uninstall via curl
@@ -991,7 +994,7 @@ hello-world.amoeba.zip
 curl -X POST http://localhost:8080/admin/apps \
   -H "Authorization: Bearer $ADMIN_JWT" \
   -F "package=@hello-world.amoeba.zip" \
-  -F 'values={"env":{"GREETING":"Hello!"}};type=application/json'
+  -F 'values={"env":{"ECHO_TEXT":"Hello!"}};type=application/json'
 
 # List installed apps
 curl http://localhost:8080/admin/apps \
@@ -1086,7 +1089,7 @@ Response:
 }
 ```
 
-Until the app is `ready`, the proxy rejects requests with `503 Service Unavailable` and `x-amoeba-rejection-reason: app-not-ready` (or `app-error`). This prevents the first API call from blocking on a slow registry download or a broken image, and gives the operator a clear signal when something is wrong.
+Until the app is `ready`, the proxy rejects requests with `503 Service Unavailable` and `x-amoeba-rejection-reason: app-not-ready` (or `app-error`). This prevents the first API call from blocking on a slow registry download or a broken image, and gives the operator a clear signal when something is wrong. A request at least 30 seconds after a failed start starts the app again, so a passing failure (a registry outage, a lost container network) does not keep it down.
 
 The proxy also supports **streaming responses** (SSE, MCP Streamable HTTP, and any chunked body). It does not buffer the response body; instead it forwards headers and streams chunks to the client while keeping `active_connections` open until the stream finishes or the client disconnects. A read (inactivity) timeout on the upstream client ensures silent streams can still scale to zero once they end.
 

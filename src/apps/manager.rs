@@ -174,10 +174,12 @@ impl AppManager {
         };
         // Checked again under the lock; this early check keeps a refused
         // install from overwriting the existing service's secrets.
-        check_name_free(
-            &app_name,
-            load_catalog(&self.catalog_path)?.services.get(&app_name),
-            values.replace,
+        let current = load_catalog(&self.catalog_path)?;
+        check_name_free(&app_name, current.services.get(&app_name), values.replace)?;
+        refuse_compose_on_apple_container(
+            &manifest,
+            &build_service_config(&manifest, &values, &self.stacks_dir()),
+            &current,
         )?;
         let stack_dir = self.stacks_dir().join(&app_name);
         let app_secrets_dir = self.secrets_dir().join(&app_name);
@@ -277,6 +279,10 @@ impl AppManager {
         let _guard = catalog_lock().lock().await;
 
         let mut catalog = load_catalog(&self.catalog_path)?;
+        // Decided before removal: an app's machine comes from the catalog.
+        let apple = catalog.services.get(app_name).is_some_and(|service| {
+            crate::config::watcher::service_uses_apple_container(service, &catalog)
+        });
         let service = catalog.services.remove(app_name).ok_or_else(|| {
             AppManagerError::Validation(format!("app '{app_name}' is not installed"))
         })?;
@@ -284,7 +290,7 @@ impl AppManager {
 
         // Best-effort container teardown outside the critical section is fine
         // because the catalog entry is already gone; routing stops immediately.
-        stop_service_containers(app_name, &service).await?;
+        stop_service_containers(app_name, &service, apple).await?;
 
         let stack_dir = self.stacks_dir().join(app_name);
         let app_secrets_dir = self.secrets_dir().join(app_name);
@@ -768,6 +774,29 @@ fn save_catalog(path: &Path, catalog: &ServiceCatalog) -> Result<(), AppManagerE
 }
 
 /// Ensures a default `local` machine exists so that single-machine apps validate.
+/// A compose app on an `apple-container` machine would start under Docker
+/// and route to its compose service name, which only Docker's network
+/// resolves, so it would fail later as "nothing answered on port N". Refuse
+/// it up front instead.
+// @lat: [[dev#Native mode on macOS#Compose apps are refused]]
+fn refuse_compose_on_apple_container(
+    manifest: &AppManifest,
+    service: &ServiceConfig,
+    catalog: &ServiceCatalog,
+) -> Result<(), AppManagerError> {
+    if manifest.is_compose()
+        && crate::config::watcher::service_uses_apple_container(service, catalog)
+    {
+        return Err(AppManagerError::Validation(format!(
+            "'{}' is a compose app, and this gateway runs apps with Apple containers, \
+             which cannot run compose apps; restart the gateway in Docker mode \
+             (scripts/dev.sh --docker) or package the app as a single image",
+            manifest.service_name()
+        )));
+    }
+    Ok(())
+}
+
 fn upsert_machine(catalog: &mut ServiceCatalog) {
     if catalog.machines.is_empty() {
         catalog.machines.insert(
@@ -927,9 +956,12 @@ fn resource_spec_to_container_resources(spec: &ResourceSpec) -> ContainerResourc
     }
 }
 
+/// `apple`: the app's machine runs Apple containers, so its container is
+/// removed with the `container` CLI and Docker is left alone.
 async fn stop_service_containers(
     app_name: &str,
     service: &ServiceConfig,
+    apple: bool,
 ) -> Result<(), AppManagerError> {
     if service.stack_spec.is_some() {
         let output = Command::new("docker")
@@ -940,7 +972,7 @@ async fn stop_service_containers(
             let stderr = String::from_utf8_lossy(&output.stderr);
             warn!(app = %app_name, "docker compose down failed: {stderr}");
         }
-    } else if service.container.is_some() {
+    } else if service.container.is_some() && !apple {
         for cmd in [["stop", app_name].as_slice(), &["rm", "-f", app_name]].iter() {
             let output = Command::new("docker").args(*cmd).output().await?;
             if !output.status.success() {
@@ -950,8 +982,7 @@ async fn stop_service_containers(
         }
     }
     // Apple containers (macOS native mode): the container and its network.
-    // Best effort; the CLI is absent elsewhere.
-    if service.container.is_some() && cfg!(target_os = "macos") {
+    if service.container.is_some() && apple {
         let _ = Command::new("container")
             .args(["delete", "--force", app_name])
             .output()
@@ -965,8 +996,8 @@ async fn stop_service_containers(
             .output()
             .await;
     }
-    // The app's own network, if it had one. Best effort: absent is fine.
-    if service.sandbox.is_some() {
+    // The app's own Docker network, if it had one. Best effort: absent is fine.
+    if service.sandbox.is_some() && !apple {
         let network = crate::lifecycle::sandbox::network_name(app_name);
         if let Some(gateway) = crate::lifecycle::sandbox::gateway_container() {
             let _ = Command::new("docker")
@@ -1314,6 +1345,17 @@ async fn image_ports(image: &str, apple: bool) -> Vec<u16> {
         .unwrap_or_default()
 }
 
+async fn apple_image_present(image: &str) -> bool {
+    Command::new("container")
+        .args(["image", "inspect", image])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|status| status.success())
+}
+
 async fn local_image_present(image: &str) -> bool {
     match Command::new("docker")
         .args(["image", "inspect", image])
@@ -1332,6 +1374,11 @@ async fn local_image_present(image: &str) -> bool {
 /// instead of Docker.
 async fn pull_images(service: &ServiceConfig, apple: bool) -> Result<(), AppManagerError> {
     if let (true, Some(container)) = (apple, &service.container) {
+        // An image built on this host (a source deploy) is only in the local
+        // store; pulling it asks Docker Hub and fails.
+        if !crate::apps::deploy::should_pull_image(apple_image_present(&container.image).await) {
+            return Ok(());
+        }
         let output = Command::new("container")
             .args(["image", "pull", &container.image])
             .stdin(Stdio::null())
@@ -1465,6 +1512,48 @@ schema:
         // catalog.
         let catalog = load_catalog(&catalog_path).unwrap();
         assert!(catalog.services["test-image"].placement.ip.is_none());
+    }
+
+    // @lat: [[dev#Native mode on macOS#Compose apps are refused]]
+    #[tokio::test]
+    async fn compose_app_on_apple_container_machine_is_refused() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let catalog_path = temp_dir.path().join("services.json");
+        std::fs::write(
+            &catalog_path,
+            r#"{"version":1,"machines":{"local":{"type":"vm","drivers":["apple-container"],"resources":{}}},"services":{}}"#,
+        )
+        .unwrap();
+        let manager = AppManager::new(&catalog_path);
+        let manifest = r#"
+api_version: v1
+name: test-compose
+version: 1.0.0
+app:
+  type: compose
+  compose_file: compose.yaml
+placement:
+  port: 8080
+permissions:
+  read: [admin]
+"#;
+
+        let err = manager
+            .install(
+                &package_zip_with_manifest(manifest),
+                InstallValues::default(),
+            )
+            .await
+            .unwrap_err();
+
+        let AppManagerError::Validation(message) = err else {
+            panic!("expected a validation error, got {err:?}");
+        };
+        assert!(message.contains("compose app"), "{message}");
+        assert!(message.contains("--docker"), "{message}");
+        // Refused before anything is written.
+        assert!(!temp_dir.path().join("stacks/test-compose").exists());
+        assert!(load_catalog(&catalog_path).unwrap().services.is_empty());
     }
 
     #[tokio::test]

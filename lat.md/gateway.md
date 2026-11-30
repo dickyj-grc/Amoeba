@@ -207,6 +207,12 @@ An install's lifecycle state must survive the catalog reloads it triggers, or th
 
 Each install reloads twice: the handler's reload, then the file watcher's. Both, and `set_app_state`, used to copy the state map, change it and store it, so the later writer dropped the other's change; a nightly e2e saw `streaming-echo` stuck that way. [[src/state.rs#AppState#apply_catalog]], `set_app_state` and `remove_app_state` now update with `ArcSwap::rcu`, which retries on a concurrent write.
 
+### Failed apps are retried
+
+A request to an app whose start failed at least 30 seconds earlier starts it again, so a passing failure does not keep the app down until the gateway restarts.
+
+Starts fail for reasons that pass: the host lost its route to Apple containers, a registry was down. [[src/apps/state.rs#AppLifecycleState#claim_retry]] moves the app back to `installed` (message `starting again after: <error>`), and the proxy spawns [[src/apps/manager.rs#spawn_readiness_probe]]. Only one request wins the claim, so concurrent calls start one probe. That request and any during the probe get 503 `app-not-ready`. The 30-second pause (`RETRY_FAILED_APP_AFTER_SECS` in `src/routing/proxy.rs`) keeps a broken app from being restarted on every call.
+
 ### Not ready names the port
 
 When nothing answers on the service's port, the error says which port and, if the image suggests another, which one to use instead.

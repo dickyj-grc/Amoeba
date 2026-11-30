@@ -1,18 +1,17 @@
 # Hello World Amoeba App Package
 
-This is a minimal example of an Amoeba App Package.
+This is a minimal example of an Amoeba App Package: a single published image (`hashicorp/http-echo`), so it runs under Docker and under Apple containers in native mode.
 
 ## Files
 
 - `amoeba.yaml` — app manifest, routing, permissions, and form schema
-- `compose.yaml` — standard Docker Compose file
 
 ## Build the package
 
 From this directory:
 
 ```bash
-zip -r hello-world.amoeba.zip amoeba.yaml compose.yaml
+zip -r hello-world.amoeba.zip amoeba.yaml
 ```
 
 ## Install via curl
@@ -23,7 +22,7 @@ With an admin JWT in `$ADMIN_JWT`:
 curl -X POST http://localhost:8080/admin/apps \
   -H "Authorization: Bearer $ADMIN_JWT" \
   -F "package=@hello-world.amoeba.zip" \
-  -F 'values={"env":{"GREETING":"Hello from curl!"}};type=application/json'
+  -F 'values={"env":{"ECHO_TEXT":"Hello from curl!"}};type=application/json'
 ```
 
 Then visit:

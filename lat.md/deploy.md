@@ -40,6 +40,17 @@ Everything a caller sends is checked before any command runs, because the values
 
 Git runs with `GIT_TERMINAL_PROMPT=0` so a private repo fails instead of hanging.
 
+### Apple container builds
+
+On a gateway whose machines all use `apple-container` (native mode on macOS), source builds use Apple's `container build`, so the image lands where Apple containers run from.
+
+[[src/config/watcher.rs#catalog_uses_apple_container]] picks the engine; [[src/apps/build.rs#choose_builder]] then builds a repository's Dockerfile with `container build` and refuses a repository without one, since nixpacks drives Docker. With `AMOEBA_REGISTRY` set the tag is pushed with `container image push`.
+
+- **Native architecture only:** `--platform linux/<host arch>`; an emulated build is many times slower.
+- **Builder size:** `AMOEBA_BUILD_CPUS` and `AMOEBA_BUILD_MEMORY` (e.g. `8G`), else every host CPU and half the host's memory ([[src/apps/build.rs#default_build_memory]]). The builder's own default is small. Sizes apply only when the builder VM starts; `container builder delete` resizes it.
+- **Warm cache:** the builder VM keeps running between builds, so its layer cache survives; an unchanged rebuild takes well under a second.
+- **No pull of a local build:** the readiness probe skips `container image pull` when `container image inspect` finds the tag, as the Docker path does; pulling a tag built only on this host fails at Docker Hub.
+
 ### Console flow
 
 The deploy form builds first for the Git and Dockerfile tabs, then installs the returned tag exactly like the Docker image tab.

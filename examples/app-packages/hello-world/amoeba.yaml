@@ -1,13 +1,15 @@
 api_version: v1
 name: hello-world
-version: 1.0.0
+version: 1.1.0
 description: A simple hello-world web app packaged for Amoeba.
 author: Amoeba Project
 
+# A single published image, so it runs under Docker and Apple containers
+# alike. ${PORT} is placement.port; http-echo reads its text from ECHO_TEXT.
 app:
-  type: compose
-  compose_file: compose.yaml
-  primary_service: web
+  type: image
+  image: hashicorp/http-echo:latest
+  command: ["-listen", ":${PORT}"]
 
 placement:
   port: 8080
@@ -22,7 +24,7 @@ resources:
 
 schema:
   env:
-    GREETING:
+    ECHO_TEXT:
       description: Greeting message shown by the app
       type: string
       default: Hello from Amoeba!

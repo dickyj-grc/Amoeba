@@ -48,16 +48,10 @@ const PACKAGES: &[(&str, PackageFiles)] = &[
     ),
     (
         "examples/app-packages/hello-world",
-        &[
-            (
-                "amoeba.yaml",
-                include_bytes!("../../examples/app-packages/hello-world/amoeba.yaml"),
-            ),
-            (
-                "compose.yaml",
-                include_bytes!("../../examples/app-packages/hello-world/compose.yaml"),
-            ),
-        ],
+        &[(
+            "amoeba.yaml",
+            include_bytes!("../../examples/app-packages/hello-world/amoeba.yaml"),
+        )],
     ),
     (
         "examples/app-packages/streaming-echo",

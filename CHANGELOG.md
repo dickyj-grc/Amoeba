@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Native mode on macOS
+
+- **hello-world runs in native mode.** It is now a single image (`hashicorp/http-echo`) instead of a compose app, so it deploys under Apple containers as well as Docker. **Upgrade note:** its setting is now `ECHO_TEXT` (was `GREETING`), and under Docker its container is named `hello-world` (was `amoeba-hello-world`).
+- **Git and Dockerfile deploys build with Apple's `container build`** in native mode, so the image is where Apple containers run from; before, they built with Docker and the deploy failed. Builds target the host's architecture, size the build VM from the host (every CPU, half the memory; `AMOEBA_BUILD_CPUS` / `AMOEBA_BUILD_MEMORY` override) and keep its cache warm between builds. A repository without a Dockerfile is refused there, since nixpacks needs Docker.
+- **A failed app is started again on a later request** (at least 30 seconds after the failure) instead of answering 503 until the gateway restarts. The request that triggers it, and any during the start, get 503 `app-not-ready`.
+- Uninstalling an app on an Apple container gateway no longer runs `docker stop` / `docker rm` for it.
+- **Compose apps are refused on an Apple container gateway** with a message pointing to `scripts/dev.sh --docker`, instead of failing later with "nothing answered on port 8080".
+
 ### Users in the console
 
 - **Users page:** add, edit, delete users and set passwords from the web console, with role suggestions from what your services grant and a warning for roles nothing grants (likely typos).
