@@ -239,6 +239,16 @@ impl AppState {
         }
     }
 
+    /// Ends a user's current OAuth access tokens but keeps their connected
+    /// apps, so the next refresh carries their new roles.
+    pub async fn revoke_oauth_access_tokens_for_user(&self, user: &str) {
+        let Some(oauth) = self.oauth.get() else {
+            return;
+        };
+        let jtis = oauth.grants.take_access_tokens_of_user(user);
+        self.revoke_access_tokens(&jtis).await;
+    }
+
     pub async fn revoke_access_tokens(&self, jtis: &[String]) {
         if let Some(store) = &self.revocation_store {
             for jti in jtis {

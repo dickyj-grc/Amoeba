@@ -107,7 +107,10 @@ fn gateway(registration: bool) -> Gateway {
     let _ = state.authorization_servers.set(vec![ORIGIN.into()]);
 
     let admin = Router::new()
-        .route("/users/:username", axum::routing::delete(delete_user))
+        .route(
+            "/users/:username",
+            axum::routing::delete(delete_user).patch(amoeba::routing::admin::update_user),
+        )
         .route("/oauth/connections", get(oauth::list_connections))
         .route(
             "/oauth/connections/:id",
@@ -580,4 +583,59 @@ async fn one_oauth_sign_in_covers_the_hub_but_not_the_apps_directly() {
     // A hub token is not a token for an app.
     let res = send(&gw.app, call("/v1/finance-db/mcp", access)).await;
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+// @lat: [[users#Safety rules#Changes reach connected apps]]
+#[tokio::test]
+async fn a_password_change_ends_connections_and_a_role_change_ends_tokens() {
+    let gw = gateway(false);
+    let admin = gw
+        .state
+        .jwt_engine
+        .issue_token(
+            "admin",
+            Some("org_hq"),
+            &["admin".into()],
+            std::time::Duration::from_secs(600),
+        )
+        .unwrap();
+    let patch = |body: Value| {
+        Request::patch("/admin/users/dicky")
+            .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+
+    // New roles: the current access token stops, the connection stays and a
+    // refresh carries the new roles.
+    let code = get_code(&gw, "finance-db").await;
+    let tokens = body_json(exchange(&gw, &code, VERIFIER).await).await;
+    let access = tokens["access_token"].as_str().unwrap().to_string();
+    let refresh_token = tokens["refresh_token"].as_str().unwrap().to_string();
+    assert_eq!(
+        send(&gw.app, patch(json!({"roles": ["analyst", "viewer"]})))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&gw.app, call("/v1/finance-db/mcp", &access))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let renewed = refresh(&gw, &refresh_token).await;
+    assert_eq!(renewed.status(), StatusCode::OK);
+    let renewed = body_json(renewed).await;
+
+    // New password: the connection ends.
+    assert_eq!(
+        send(&gw.app, patch(json!({"password": "a-new-long-password"})))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let r2 = renewed["refresh_token"].as_str().unwrap();
+    assert_eq!(refresh(&gw, r2).await.status(), StatusCode::BAD_REQUEST);
 }

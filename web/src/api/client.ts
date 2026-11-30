@@ -6,6 +6,8 @@ import {
   LibraryEntry,
   LoginResponse,
   OAuthConnectionsResponse,
+  UserInput,
+  UsersResponse,
   ServiceItem,
   ServiceTokenResponse,
   ToolsStatus,
@@ -68,7 +70,9 @@ class AmoebaApiClient {
       return null as T;
     }
 
-    return response.json();
+    // 201/200 from the users API carry no body.
+    const text = await response.text();
+    return (text ? JSON.parse(text) : null) as T;
   }
 
   public async login(password: string, username: string = 'admin'): Promise<LoginResponse> {
@@ -182,6 +186,28 @@ class AmoebaApiClient {
       `/admin/apps/${encodeURIComponent(name)}/tokens/${encodeURIComponent(jti)}`,
       { method: 'DELETE' },
     );
+  }
+
+  public async listUsers(): Promise<UsersResponse> {
+    return this.request<UsersResponse>('/admin/users');
+  }
+
+  public async createUser(user: UserInput): Promise<void> {
+    await this.request<null>('/admin/users', { method: 'POST', body: JSON.stringify(user) });
+  }
+
+  public async updateUser(
+    username: string,
+    changes: { password?: string; roles?: string[]; org_id?: string },
+  ): Promise<void> {
+    await this.request<null>(`/admin/users/${encodeURIComponent(username)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(changes),
+    });
+  }
+
+  public async deleteUser(username: string): Promise<void> {
+    await this.request<null>(`/admin/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
   }
 
   public async listConnections(user?: string): Promise<OAuthConnectionsResponse> {

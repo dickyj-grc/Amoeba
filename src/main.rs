@@ -9,7 +9,7 @@ use amoeba::config::settings::{
     DEFAULT_CONFIG_PATH, DEFAULT_REVOCATION_FILE, DEFAULT_SERVICES_FILE, DEFAULT_USERS_FILE,
     ServerSettings,
 };
-use amoeba::routing::admin::{create_user, delete_user, update_user};
+use amoeba::routing::admin::{create_user, delete_user, list_users, update_user};
 use amoeba::routing::apps_admin::{
     approve_app_tools, build_app_image, build_status, cancel_build, get_app_status, get_app_tools,
     get_library_entry, install_app, install_from_library, issue_service_token, list_apps,
@@ -135,7 +135,7 @@ async fn main() {
     // (added last) runs before require_admin_role, matching the order Claims must
     // be attached before the role check can read them.
     let admin_routes = Router::new()
-        .route("/users", post(create_user))
+        .route("/users", post(create_user).get(list_users))
         .route(
             "/users/:username",
             axum::routing::patch(update_user).delete(delete_user),

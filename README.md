@@ -899,15 +899,18 @@ Once at least one admin exists, everyone else can be managed over HTTP instead o
 
 | Method | Path | Body | Result |
 | --- | --- | --- | --- |
-| `POST` | `/admin/users` | `{"username", "password", "roles", "org_id"}` | `201 Created`, or `409 Conflict` if the username exists |
-| `PATCH` | `/admin/users/:username` | any of `{"password", "roles", "org_id"}` | `200 OK`, `404` if unknown, `400` if body is empty |
-| `DELETE` | `/admin/users/:username` | — | `204 No Content`, or `404` if unknown |
+| `GET` | `/admin/users` | — | `200` with every user (never a password hash), what each can reach, and known roles |
+| `POST` | `/admin/users` | `{"username", "password", "roles", "org_id"}` | `201 Created`, `409 Conflict` if the username exists, `400` for a weak password (under 8 characters), bad username or a role with a comma |
+| `PATCH` | `/admin/users/:username` | any of `{"password", "roles", "org_id"}` | `200 OK`, `404` if unknown, `400` if body is empty, `409` if it would remove the last admin or your own admin role |
+| `DELETE` | `/admin/users/:username` | — | `204 No Content`, `404` if unknown, `409` for yourself or the last admin |
+
+The web console's **Users** page uses these routes. A new password ends the user's connected AI apps (OAuth); new roles end their current access tokens so the next refresh carries the new roles. With `auth.mode = "jwks"` users are managed in your identity provider and these routes answer `409`.
 
 ```bash
 curl -X POST https://compute.yourdomain.com/admin/users \
   -H "Authorization: Bearer $ADMIN_JWT" \
   -H "Content-Type: application/json" \
-  -d '{"username": "new_analyst", "password": "hunter2", "roles": ["analyst"], "org_id": "org_client_alpha"}'
+  -d '{"username": "new_analyst", "password": "a-long-password", "roles": ["analyst"], "org_id": "org_client_alpha"}'
 ```
 
 A request without a valid token gets `401`; a valid token without the `admin` role gets `403` — the same per-service pattern used for proxied requests (section 4), just with a fixed required role instead of a per-service permission map.

@@ -1,11 +1,14 @@
 import React from 'react';
-import { Activity, Link2, LogOut, Plus, ShieldCheck, Terminal } from 'lucide-react';
+import { Activity, Link2, LogOut, Plus, ShieldCheck, Terminal, Users } from 'lucide-react';
+import { api } from '../api/client';
+import { usernameFromToken } from '../lib/users';
 
 interface NavbarProps {
   onOpenDeploy: () => void;
   onLogout: () => void;
   onOpenCli: () => void;
   onOpenConnections: () => void;
+  onOpenUsers: () => void;
   isAuthenticated: boolean;
 }
 
@@ -14,6 +17,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onLogout,
   onOpenCli,
   onOpenConnections,
+  onOpenUsers,
   isAuthenticated,
 }) => {
   return (
@@ -47,6 +51,15 @@ export const Navbar: React.FC<NavbarProps> = ({
               </button>
 
               <button
+                onClick={onOpenUsers}
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-md bg-secondary/80 hover:bg-secondary px-3 py-1.5 text-xs font-medium text-secondary-foreground transition-colors border border-border"
+                title="Users, roles, and what each can reach"
+              >
+                <Users className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>Users</span>
+              </button>
+
+              <button
                 onClick={onOpenConnections}
                 className="hidden sm:inline-flex items-center gap-1.5 rounded-md bg-secondary/80 hover:bg-secondary px-3 py-1.5 text-xs font-medium text-secondary-foreground transition-colors border border-border"
                 title="AI apps users connected through OAuth sign-in"
@@ -68,7 +81,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <div className="flex items-center gap-2">
                 <span className="inline-flex items-center gap-1 text-xs text-emerald-400 font-mono bg-emerald-500/10 px-2 py-1 rounded border border-emerald-500/20">
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  admin
+                  {usernameFromToken(api.getToken()) ?? 'admin'}
                 </span>
                 <button
                   onClick={onLogout}
