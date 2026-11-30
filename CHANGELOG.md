@@ -1,10 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.1.7 — 2026-11-30
+
+### Upgrade notes
+
+- **hello-world's setting is now `ECHO_TEXT`** (was `GREETING`), and under Docker its container is named `hello-world` (was `amoeba-hello-world`). It is now a single image, so it also runs in native mode on macOS.
+- **Stricter user input through the API:** new passwords need at least 8 characters, usernames are limited to letters, digits, `.`, `_`, `-`, `@`, and roles may not contain commas or spaces (400). Existing users are unaffected; `amoeba-admin` is unchanged.
+- **Git source builds refuse private addresses.** A Git URL that resolves to a private address is refused; allow an internal Git server with `AMOEBA_PRIVATE_HOSTS_ALLOWED=git.corp.local`.
 
 ### Native mode on macOS
 
-- **hello-world runs in native mode.** It is now a single image (`hashicorp/http-echo`) instead of a compose app, so it deploys under Apple containers as well as Docker. **Upgrade note:** its setting is now `ECHO_TEXT` (was `GREETING`), and under Docker its container is named `hello-world` (was `amoeba-hello-world`).
+- **hello-world runs in native mode.** It is now a single image (`hashicorp/http-echo`) instead of a compose app, so it deploys under Apple containers as well as Docker (see the upgrade notes).
 - **Git and Dockerfile deploys build with Apple's `container build`** in native mode, so the image is where Apple containers run from; before, they built with Docker and the deploy failed. Builds target the host's architecture, size the build VM from the host (every CPU, half the memory; `AMOEBA_BUILD_CPUS` / `AMOEBA_BUILD_MEMORY` override) and keep its cache warm between builds. A repository without a Dockerfile is refused there, since nixpacks needs Docker.
 - **A failed app is started again on a later request** (at least 30 seconds after the failure) instead of answering 503 until the gateway restarts. The request that triggers it, and any during the start, get 503 `app-not-ready`.
 - Uninstalling an app on an Apple container gateway no longer runs `docker stop` / `docker rm` for it.
@@ -16,7 +22,6 @@
 - **"Can reach" per user:** the services, operations and MCP tools each user's roles unlock, by the same checks the proxy makes.
 - **`GET /admin/users`** (never returns password hashes).
 - **Safety rules on the gateway:** the last admin cannot be deleted or demoted; admins cannot delete or demote themselves (409).
-- **Upgrade note:** new passwords set through the API need at least 8 characters, usernames are limited to letters, digits, `.`, `_`, `-`, `@`, and roles may not contain commas or spaces (400). Existing users are unaffected; `amoeba-admin` is unchanged.
 - A new password disconnects the user's AI apps (OAuth); new roles end their current access tokens so the next refresh carries the new roles.
 
 ### One-URL sign-in for ChatGPT and Claude
