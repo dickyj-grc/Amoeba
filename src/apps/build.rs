@@ -139,14 +139,30 @@ pub fn git_clone_args(url: &str, r#ref: Option<&str>, dest: &Path) -> Vec<String
 pub enum Builder {
     Docker,
     Nixpacks,
+    /// Apple's `container build`, so the image lands in the store Apple
+    /// containers run from.
+    AppleContainer,
 }
 
-/// A repository's own Dockerfile wins; nixpacks is the fallback.
-pub fn choose_builder(has_dockerfile: bool, nixpacks_available: bool) -> Result<Builder, String> {
-    match (has_dockerfile, nixpacks_available) {
-        (true, _) => Ok(Builder::Docker),
-        (false, true) => Ok(Builder::Nixpacks),
-        (false, false) => {
+/// A repository's own Dockerfile wins; nixpacks is the fallback. On an Apple
+/// container gateway the Dockerfile is built with `container build`, and
+/// nixpacks, which drives Docker, is not an option.
+pub fn choose_builder(
+    has_dockerfile: bool,
+    nixpacks_available: bool,
+    apple: bool,
+) -> Result<Builder, String> {
+    match (has_dockerfile, apple, nixpacks_available) {
+        (true, true, _) => Ok(Builder::AppleContainer),
+        (true, false, _) => Ok(Builder::Docker),
+        (false, true, _) => Err(
+            "the repository has no Dockerfile at its root; this gateway builds with Apple \
+             containers, which cannot use nixpacks, so add a Dockerfile or deploy from the \
+             Dockerfile tab"
+                .into(),
+        ),
+        (false, false, true) => Ok(Builder::Nixpacks),
+        (false, false, false) => {
             Err("the repository has no Dockerfile at its root and nixpacks is not installed".into())
         }
     }
@@ -417,11 +433,13 @@ async fn nixpacks_available() -> bool {
 }
 
 /// Builds the image for `name` and pushes it when `registry` is set. Each
-/// build runs in its own temporary directory, removed afterwards.
+/// build runs in its own temporary directory, removed afterwards. `apple`
+/// builds with Apple's `container` CLI instead of Docker.
 pub async fn build_image(
     name: &str,
     request: &BuildRequest,
     registry: Option<&str>,
+    apple: bool,
     progress: &Arc<BuildProgress>,
 ) -> Result<BuildOutcome, BuildFailure> {
     let log = progress;
@@ -453,7 +471,9 @@ pub async fn build_image(
             if let Err(e) = run("git", &args, temp.path(), CLONE_TIMEOUT, log).await {
                 return Err(log.fail(format!("clone failed: {e}")));
             }
-            match choose_builder(ctx.join("Dockerfile").is_file(), nixpacks_available().await) {
+            let has_dockerfile = ctx.join("Dockerfile").is_file();
+            let nixpacks = !has_dockerfile && !apple && nixpacks_available().await;
+            match choose_builder(has_dockerfile, nixpacks, apple) {
                 Ok(builder) => builder,
                 Err(e) => return Err(log.fail(e)),
             }
@@ -482,7 +502,11 @@ pub async fn build_image(
             if let Err(e) = std::fs::write(ctx.join("Dockerfile"), dockerfile) {
                 return Err(log.fail(format!("failed to write Dockerfile: {e}")));
             }
-            Builder::Docker
+            if apple {
+                Builder::AppleContainer
+            } else {
+                Builder::Docker
+            }
         }
     };
 
@@ -490,14 +514,30 @@ pub async fn build_image(
     let (program, args) = match builder {
         Builder::Docker => ("docker", docker_build_args(&tag)),
         Builder::Nixpacks => ("nixpacks", nixpacks_args(&tag)),
+        Builder::AppleContainer => {
+            let size = apple_builder_size().await;
+            log.push(format!(
+                "Apple container builder: {} CPUs, {} memory (applied when the builder \
+                 starts; `container builder delete` to resize it)",
+                size.cpus, size.memory
+            ));
+            ("container", apple_build_args(&tag, &size))
+        }
     };
     if let Err(e) = run(program, &args, &ctx, build_timeout, log).await {
         return Err(log.fail(format!("build failed: {e}")));
     }
 
     if registry.is_some_and(|r| !r.trim().is_empty()) {
-        let push = vec!["push".to_string(), tag.clone()];
-        if let Err(e) = run("docker", &push, &ctx, build_timeout, log).await {
+        let (program, push) = if builder == Builder::AppleContainer {
+            (
+                "container",
+                vec!["image".into(), "push".into(), tag.clone()],
+            )
+        } else {
+            ("docker", vec!["push".to_string(), tag.clone()])
+        };
+        if let Err(e) = run(program, &push, &ctx, build_timeout, log).await {
             return Err(log.fail(format!("push failed: {e}")));
         }
     }
@@ -511,6 +551,82 @@ pub async fn build_image(
 
 pub fn docker_build_args(tag: &str) -> Vec<String> {
     vec!["build".into(), "-t".into(), tag.into(), ".".into()]
+}
+
+/// CPUs and memory for Apple's build VM, as `container build` takes them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuilderSize {
+    pub cpus: String,
+    pub memory: String,
+}
+
+/// `AMOEBA_BUILD_CPUS` and `AMOEBA_BUILD_MEMORY` (e.g. `8G`) win. Otherwise
+/// every host CPU and half the host's memory: the builder's own default is
+/// small, and a Rust or Node build in it crawls or runs out of memory.
+// @lat: [[deploy#Source builds#Apple container builds]]
+async fn apple_builder_size() -> BuilderSize {
+    let env = |key: &str| {
+        std::env::var(key)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let cpus = env("AMOEBA_BUILD_CPUS").unwrap_or_else(|| {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .to_string()
+    });
+    let memory = match env("AMOEBA_BUILD_MEMORY") {
+        Some(memory) => memory,
+        None => default_build_memory(host_memory_bytes().await),
+    };
+    BuilderSize { cpus, memory }
+}
+
+async fn host_memory_bytes() -> Option<u64> {
+    let output = Command::new("sysctl")
+        .args(["-n", "hw.memsize"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+}
+
+/// Half the host's memory in whole GiB, at least 2; 4G when it is unknown.
+pub fn default_build_memory(host_bytes: Option<u64>) -> String {
+    match host_bytes {
+        Some(bytes) => format!("{}G", (bytes / 2 / (1 << 30)).max(2)),
+        None => "4G".into(),
+    }
+}
+
+/// `container build` for the host's own architecture: an emulated one is
+/// many times slower, and Apple containers run the native one.
+pub fn apple_build_args(tag: &str, size: &BuilderSize) -> Vec<String> {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        _ => "arm64",
+    };
+    [
+        "build",
+        "--progress",
+        "plain",
+        "--platform",
+        &format!("linux/{arch}"),
+        "--cpus",
+        &size.cpus,
+        "--memory",
+        &size.memory,
+        "-t",
+        tag,
+        ".",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
 }
 
 #[cfg(test)]
@@ -578,10 +694,37 @@ mod tests {
 
     #[test]
     fn repository_dockerfile_wins_over_nixpacks() {
-        assert_eq!(choose_builder(true, true), Ok(Builder::Docker));
-        assert_eq!(choose_builder(true, false), Ok(Builder::Docker));
-        assert_eq!(choose_builder(false, true), Ok(Builder::Nixpacks));
-        assert!(choose_builder(false, false).is_err());
+        assert_eq!(choose_builder(true, true, false), Ok(Builder::Docker));
+        assert_eq!(choose_builder(true, false, false), Ok(Builder::Docker));
+        assert_eq!(choose_builder(false, true, false), Ok(Builder::Nixpacks));
+        assert!(choose_builder(false, false, false).is_err());
+    }
+
+    // @lat: [[deploy#Source builds#Apple container builds]]
+    #[test]
+    fn apple_gateway_builds_with_container_and_never_nixpacks() {
+        assert_eq!(
+            choose_builder(true, false, true),
+            Ok(Builder::AppleContainer)
+        );
+        let err = choose_builder(false, true, true).unwrap_err();
+        assert!(err.contains("Apple containers"), "{err}");
+
+        assert_eq!(default_build_memory(Some(16 << 30)), "8G");
+        assert_eq!(default_build_memory(Some(2 << 30)), "2G");
+        assert_eq!(default_build_memory(None), "4G");
+
+        let size = BuilderSize {
+            cpus: "6".into(),
+            memory: "8G".into(),
+        };
+        let args = apple_build_args("amoeba/api:latest", &size);
+        assert_eq!(args[0], "build");
+        assert!(args.windows(2).any(|w| w == ["--cpus", "6"]));
+        assert!(args.windows(2).any(|w| w == ["--memory", "8G"]));
+        assert!(args.windows(2).any(|w| w == ["-t", "amoeba/api:latest"]));
+        assert!(args.iter().any(|a| a.starts_with("linux/")));
+        assert_eq!(args.last().map(String::as_str), Some("."));
     }
 
     #[test]
@@ -671,10 +814,43 @@ mod tests {
             context_url: None,
             context_ref: None,
         };
-        let outcome = build_image("amoeba-build-test", &request, None, &BuildProgress::new())
+        let outcome = build_image(
+            "amoeba-build-test",
+            &request,
+            None,
+            false,
+            &BuildProgress::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.image, "amoeba/amoeba-build-test:latest");
+    }
+
+    /// Needs Apple's `container` CLI (macOS): `cargo test -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn builds_a_pasted_dockerfile_with_apple_container() {
+        let request = BuildRequest::Dockerfile {
+            dockerfile: "FROM busybox:1.36\nCMD [\"true\"]\n".into(),
+            context_url: None,
+            context_ref: None,
+        };
+        let outcome = build_image(
+            "amoeba-apple-build-test",
+            &request,
+            None,
+            true,
+            &BuildProgress::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.image, "amoeba/amoeba-apple-build-test:latest");
+        let inspect = Command::new("container")
+            .args(["image", "inspect", &outcome.image])
+            .output()
             .await
             .unwrap();
-        assert_eq!(outcome.image, "amoeba/amoeba-build-test:latest");
+        assert!(inspect.status.success(), "image is not in Apple's store");
     }
 
     /// Needs Docker and network access: `cargo test -- --ignored`. The repo's
@@ -690,6 +866,7 @@ mod tests {
             "amoeba-git-build-test",
             &request,
             None,
+            false,
             &BuildProgress::new(),
         )
         .await

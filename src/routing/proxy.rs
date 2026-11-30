@@ -30,6 +30,10 @@ use std::sync::{Arc, atomic::Ordering};
 use std::time::Instant;
 use tracing::{error, info};
 
+/// A request to an app whose start failed at least this long ago starts it
+/// again. The pause keeps a broken app from being restarted on every call.
+const RETRY_FAILED_APP_AFTER_SECS: u64 = 30;
+
 /// Builds the upstream URL for a resolved service and request subpath.
 pub fn build_target_url(host: &str, port: u16, subpath: &str) -> String {
     format!("http://{host}:{port}/{subpath}")
@@ -305,7 +309,20 @@ pub async fn proxy_handler(
     // first request from blocking on a slow or failing image pull.
     if let Some(app_state) = state.app_state(&service_name) {
         if !app_state.is_ready() {
-            let (reason, detail) = if app_state.is_error() {
+            // A start that failed may have failed for a passing reason (the
+            // host lost its container network, a registry was down), so a
+            // request after a pause starts the app again instead of failing
+            // until the gateway restarts. This request still gets a 503.
+            let last_error = app_state.snapshot().message.unwrap_or_default();
+            let (reason, detail) = if app_state.claim_retry(RETRY_FAILED_APP_AFTER_SECS) {
+                crate::apps::manager::spawn_readiness_probe(state.clone(), service_name.clone());
+                (
+                    "app-not-ready",
+                    format!(
+                        "app '{service_name}' failed to start ({last_error}); starting it again, retry shortly"
+                    ),
+                )
+            } else if app_state.is_error() {
                 let message = app_state.snapshot().message.unwrap_or_default();
                 (
                     "app-error",

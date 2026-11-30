@@ -179,6 +179,17 @@ pub(crate) fn service_uses_apple_container(
         .is_some_and(|m| m.drivers.iter().any(|d| d == "apple-container"))
 }
 
+/// Whether every machine runs apps with Apple containers, as in native mode
+/// on macOS. Images this gateway builds must then land in Apple's image
+/// store, which Docker's builds do not reach.
+pub(crate) fn catalog_uses_apple_container(catalog: &ServiceCatalog) -> bool {
+    !catalog.machines.is_empty()
+        && catalog
+            .machines
+            .values()
+            .all(|m| m.drivers.iter().any(|d| d == "apple-container"))
+}
+
 /// A `container` workload routes via `placement.ip`; a `stack_spec` workload
 /// routes via `placement.primary_service`. Requiring the other field be
 /// absent (rather than just ignoring it) fails closed on a config that would

@@ -16,13 +16,19 @@ Amoeba runs as a native binary and starts apps as Apple `container` micro-VMs, s
 
 The script builds `amoeba` and `amoeba-admin` in release mode and writes a catalog whose only machine uses the `apple-container` driver. It then starts the server with `AMOEBA_CONFIG`, `AMOEBA_SERVICES_FILE` and `AMOEBA_SECRETS_DIR` pointing into `.dev/native/`. `AMOEBA_SERVICES_FILE` overrides the default `/etc/amoeba/services.json`.
 
-Compose apps (`app.type: compose`, such as the Obscura and hello-world examples) still need Docker, so use docker mode for those.
+Compose apps (`app.type: compose`, such as the Obscura and streaming-echo examples) still need Docker, so use docker mode for those. The hello-world example is a single image, so it runs in both modes.
 
 ### Apple container installs
 
 An image app installed on an `apple-container` machine must leave a catalog the loader accepts, and its readiness probe must use the driver's resolved IP.
 
-Apple containers get a new IP on every start, so the loader rejects `placement.ip` for them. [[src/apps/manager.rs#AppManager#install]] drops it, and validates the whole catalog with [[src/config/watcher.rs#validate_catalog]] before writing so a bad entry fails the install instead of being silently skipped on reload. [[src/apps/manager.rs#spawn_readiness_probe]] pulls with `container image pull` and probes the host returned by `ensure_started`. The Apple driver passes plain `env` as well as secrets, like the Docker driver.
+Apple containers get a new IP on every start, so the loader rejects `placement.ip` for them. [[src/apps/manager.rs#AppManager#install]] drops it, and validates the whole catalog with [[src/config/watcher.rs#validate_catalog]] before writing so a bad entry fails the install instead of being silently skipped on reload. [[src/apps/manager.rs#spawn_readiness_probe]] pulls with `container image pull` and probes the host returned by `ensure_started`. The Apple driver passes plain `env` as well as secrets, like the Docker driver. Uninstall removes the Apple container and its network and leaves Docker alone, so it logs no `docker stop` failure for a container Docker never had.
+
+### Compose apps are refused
+
+Installing a compose app on an `apple-container` machine fails at once with a message pointing to docker mode, instead of failing later as "nothing answered on port N".
+
+Compose stacks always run under Docker, and the gateway routes to the compose service name, which only Docker's network resolves; a native gateway on the host cannot reach it. [[src/apps/manager.rs#refuse_compose_on_apple_container]] checks this in [[src/apps/manager.rs#AppManager#install]] before anything is written.
 
 ## Docker mode
 

@@ -601,7 +601,8 @@ pub async fn build_app_image(
     let _finish = FinishOnDrop(progress.clone());
 
     let registry = std::env::var("AMOEBA_REGISTRY").ok();
-    let result = build_image(&name, &request, registry.as_deref(), &progress).await;
+    let apple = crate::config::watcher::catalog_uses_apple_container(&state.catalog.load());
+    let result = build_image(&name, &request, registry.as_deref(), apple, &progress).await;
     progress.finish(match &result {
         Ok(_) => BuildState::Succeeded,
         Err(_) if progress.is_cancelled() => BuildState::Cancelled,

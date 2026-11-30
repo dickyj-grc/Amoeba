@@ -79,6 +79,28 @@ impl AppLifecycleState {
         }
     }
 
+    /// Claims a fresh start for an app that failed at least `min_age_secs`
+    /// ago: moves it back to `Installed`, keeping the last error in the
+    /// message, and returns true. Only one caller wins, so concurrent requests
+    /// start one readiness probe between them.
+    // @lat: [[gateway#Service status#Failed apps are retried]]
+    pub fn claim_retry(&self, min_age_secs: u64) -> bool {
+        let mut inner = self.inner.write().unwrap();
+        let now = now_unix();
+        if inner.state != LifecycleStatus::Error
+            || now.saturating_sub(inner.updated_at) < min_age_secs
+        {
+            return false;
+        }
+        inner.state = LifecycleStatus::Installed;
+        inner.message = inner
+            .message
+            .take()
+            .map(|last| format!("starting again after: {last}"));
+        inner.updated_at = now;
+        true
+    }
+
     pub fn is_ready(&self) -> bool {
         self.inner.read().unwrap().state == LifecycleStatus::Ready
     }
@@ -122,6 +144,28 @@ mod tests {
         let state = AppLifecycleState::ready();
         assert!(state.is_ready());
         assert!(!state.is_error());
+    }
+
+    // @lat: [[gateway#Service status#Failed apps are retried]]
+    #[test]
+    fn only_one_caller_claims_a_retry_and_only_after_the_wait() {
+        let state = AppLifecycleState::installed();
+        assert!(!state.claim_retry(0), "not failed, nothing to retry");
+
+        state.transition(LifecycleStatus::Error, Some("nothing answered".into()));
+        assert!(!state.claim_retry(60), "failed too recently");
+
+        assert!(state.claim_retry(0));
+        let snap = state.snapshot();
+        assert_eq!(snap.state, LifecycleStatus::Installed);
+        assert_eq!(
+            snap.message.as_deref(),
+            Some("starting again after: nothing answered")
+        );
+        assert!(
+            !state.claim_retry(0),
+            "a second caller does not start another"
+        );
     }
 
     #[test]
