@@ -31,6 +31,12 @@ Open <http://localhost:8080> and sign in as `admin`. The first run creates that 
 docker logs amoeba 2>&1 | grep password
 ```
 
+<p align="center">
+  <img src="images/amoeba-console-deploy.gif" alt="Deploying the hello-world app from the Amoeba console: pick it from the App library, it starts on demand, and answers at /v1/hello-world behind a login" width="800" />
+  <br />
+  <sub>Deploy from the App library, start on demand, call it behind a login. <a href="images/amoeba-console-deploy.mp4">Sharper MP4</a>.</sub>
+</p>
+
 From the console, deploy an app from the **App library**, a Docker image, a Git repo or a Dockerfile. Stop everything with `docker compose -p amoeba down` (add `-v` to delete its data too). For TLS and a public hostname, see [Deployment](#5-deployment-docker-compose); to work on Amoeba itself, see [Run Locally](#run-locally).
 
 > **About the Docker socket.** The quick start mounts `/var/run/docker.sock` so Amoeba can start and stop your apps as sibling containers. Access to that socket is equivalent to root on the host, so treat the Amoeba container as a privileged component: run it on a host or VM dedicated to Amoeba and its apps, keep the console off the public internet unless it is behind TLS (see [Deployment](#5-deployment-docker-compose)), and consider rootless Docker. A Docker socket proxy can narrow the API Amoeba reaches, as long as it still allows containers, images and networks.
