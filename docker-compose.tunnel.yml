@@ -1,0 +1,59 @@
+# Private mode: reach Amoeba through an outbound tunnel, with no port open to
+# the network. An overlay for docker-compose.quickstart.yml; pick one profile.
+#
+#   # Cloudflare Tunnel (ChatGPT, Claude, anything that speaks HTTPS):
+#   TUNNEL_TOKEN=... docker compose -p amoeba -f docker-compose.quickstart.yml \
+#     -f docker-compose.tunnel.yml --profile cloudflare up -d
+#
+#   # OpenAI Secure MCP Tunnel (ChatGPT and the OpenAI API only):
+#   CONTROL_PLANE_API_KEY=... CONTROL_PLANE_TUNNEL_ID=tunnel_... \
+#     docker compose -p amoeba -f docker-compose.quickstart.yml \
+#     -f docker-compose.tunnel.yml --profile openai up -d
+#
+# Needs Docker Compose 2.24 or later (for `!override`). Setup, sign-in and
+# limits: docs/private-mode.md.
+services:
+  amoeba:
+    # The console stays reachable from this machine only; nothing listens on
+    # the network. The tunnel reaches the gateway as http://amoeba:8080.
+    ports: !override
+      - "127.0.0.1:8080:8080"
+
+  # Cloudflare Tunnel. Create a tunnel in the Cloudflare dashboard (Zero
+  # Trust > Networks > Tunnels), copy its token, and add a public hostname
+  # whose service is http://amoeba:8080.
+  cloudflared:
+    profiles: ["cloudflare"]
+    image: cloudflare/cloudflared:2026.11.0
+    container_name: amoeba-cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN:-}
+    depends_on:
+      - amoeba
+    networks:
+      - amoeba-net
+
+  # OpenAI Secure MCP Tunnel. OpenAI publishes no image for tunnel-client:
+  # download the Linux build for this host's CPU from the Tunnels page
+  # (https://platform.openai.com/settings/organization/tunnels), save it next
+  # to this file as ./tunnel-client and `chmod +x` it.
+  openai-tunnel:
+    profiles: ["openai"]
+    # Root CA certificates and glibc, nothing else.
+    image: gcr.io/distroless/base-debian12:nonroot
+    container_name: amoeba-openai-tunnel
+    restart: unless-stopped
+    entrypoint: ["/usr/local/bin/tunnel-client", "run"]
+    environment:
+      - CONTROL_PLANE_API_KEY=${CONTROL_PLANE_API_KEY:-}
+      - CONTROL_PLANE_TUNNEL_ID=${CONTROL_PLANE_TUNNEL_ID:-}
+      # The hub: every MCP app on the gateway behind one server.
+      - MCP_SERVER_URL=http://amoeba:8080/mcp/hub
+    volumes:
+      - ./tunnel-client:/usr/local/bin/tunnel-client:ro
+    depends_on:
+      - amoeba
+    networks:
+      - amoeba-net

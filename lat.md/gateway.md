@@ -219,6 +219,28 @@ When nothing answers on the service's port, the error says which port and, if th
 
 [[src/apps/manager.rs#ports_from_image_config]] reads `EXPOSE`d ports and `--port N`/`--port=N`/`-p N` from the image's entrypoint and command, since many images (Lightpanda's among them) skip `EXPOSE`. [[src/apps/manager.rs#not_ready_message]] words the error; [[src/apps/manager.rs#spawn_readiness_probe]] sets it on the app after inspecting the image with `docker image inspect` or, on Apple containers, `container image inspect`. The proxy returns these reasons as the 503 body, not just the `x-amoeba-rejection-reason` header, so the console's Test dialog and curl show them.
 
+## Cold start cap
+
+No request waits longer than `AMOEBA_COLD_START_MAX_WAIT_SECS` (default 100 s) for an app to start; past that it gets a retryable answer while the start goes on.
+
+Tunnels and AI clients drop a request after about two minutes (OpenAI's tunnel at 120 s, queue included), so a slow start must answer before then. See `docs/private-mode.md`.
+
+The proxy runs the driver start and the readiness wait as one shared start per service ([[src/lifecycle/container.rs#begin_or_join_start]]) on its own task, and waits on it with [[src/lifecycle/container.rs#wait_for_start]] for [[src/lifecycle/container.rs#cold_start_max_wait]]. A request arriving while a start runs joins it, even one that counts as active, and the reaper does not stop a service mid-start.
+
+### Slow starts answer retryably
+
+Past the cap, HTTP gets `503`, `Retry-After: 5` and reason `cold-start-pending`; the hub's `call_tool` gets JSON-RPC error `-32001` with `data.retryable`.
+
+JSON-RPC leaves -32000..-32099 to servers; MCP SDKs already use -32001 for a request that timed out, which is safe to retry ([[src/routing/hub.rs#RETRY_LATER_CODE]]). The hub maps `app-not-ready` (still installing), which now also carries `Retry-After`, the same way. Other failures stay tool results with `isError`.
+
+### Wait bound is configurable
+
+`AMOEBA_COLD_START_MAX_WAIT_SECS` sets the cap in seconds; unset, zero or not a number means 100.
+
+### Retry succeeds
+
+The start keeps running after the capped request gives up, so the retry finds the app ready, and no second container is created.
+
 ## Task-aware scale-to-zero
 
 The reaper never stops an MCP app while one of its tasks is running or a finished task's result is uncollected, so idle costs nothing and no task is dropped.

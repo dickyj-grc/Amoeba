@@ -10,7 +10,8 @@ use crate::auth::{delegation, identity};
 use crate::capacity::limiter::{fits_within_budget, sum_resource_usage};
 use crate::config::schema::ServiceConfig;
 use crate::lifecycle::container::{
-    ServiceRuntimeState, is_occupying_capacity, now_unix, wait_until_ready,
+    COLD_START_RETRY_AFTER_SECS, ColdStart, ServiceRuntimeState, begin_or_join_start,
+    cold_start_max_wait, is_occupying_capacity, now_unix, wait_for_start, wait_until_ready,
 };
 use crate::metering::telemetry::emit_usage_telemetry;
 use crate::routing::{ratelimit, resource_metadata, websocket};
@@ -24,7 +25,7 @@ use axum::{
     },
     response::Response,
 };
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use std::net::SocketAddr;
 use std::sync::{Arc, atomic::Ordering};
 use std::time::Instant;
@@ -62,6 +63,21 @@ fn rejection_with(status: StatusCode, reason: &'static str, detail: String) -> R
         .header("content-type", "text/plain; charset=utf-8")
         .body(Body::from(detail))
         .unwrap()
+}
+
+/// The rejection reason for a cold start still running after
+/// [`cold_start_max_wait`]. The hub turns it into a retryable JSON-RPC error.
+pub const COLD_START_PENDING: &str = "cold-start-pending";
+
+/// 503 with `Retry-After`: the app is starting and the same request will
+/// work shortly.
+fn retry_later(reason: &'static str, detail: String, retry_after_secs: u64) -> Response {
+    let mut response = rejection_with(StatusCode::SERVICE_UNAVAILABLE, reason, detail);
+    response.headers_mut().insert(
+        axum::http::header::RETRY_AFTER,
+        HeaderValue::from(retry_after_secs),
+    );
+    response
 }
 
 fn rejection(status: StatusCode, reason: &'static str) -> Response {
@@ -334,6 +350,9 @@ pub async fn proxy_handler(
                     format!("app '{service_name}' is still being prepared; retry shortly"),
                 )
             };
+            if reason == "app-not-ready" {
+                return Ok(retry_later(reason, detail, COLD_START_RETRY_AFTER_SECS));
+            }
             return Ok(rejection_with(
                 StatusCode::SERVICE_UNAVAILABLE,
                 reason,
@@ -538,7 +557,9 @@ pub async fn proxy_handler(
     // attempting to proxy to it. A workload the gateway stopped also needs a
     // start, even one that counts as occupying, such as an always-on service
     // restarted for a settings change.
-    if !was_already_occupying || runtime.is_running() == Some(false) {
+    // A request that comes back while an earlier cold start still runs joins
+    // that start.
+    if !was_already_occupying || runtime.is_running() == Some(false) || runtime.start_in_flight() {
         let capacity_rejected = {
             let catalog = state.catalog.load();
             let runtimes = state.runtime_states.load();
@@ -597,38 +618,72 @@ pub async fn proxy_handler(
             ));
         }
 
-        let driver = state.drivers.load().get(&service_name).cloned();
-        if let Some(driver) = driver {
-            match driver.ensure_started().await {
-                // Only apple-container reports a host here (a fresh IP on every
-                // start, no stable DNS name) -- cache it for this and future
-                // (warm) requests. Docker/Compose return `None`: their static
-                // `placement.ip`/`primary_service` is already correct.
-                Ok(Some(host)) => {
-                    runtime.set_resolved_host(host);
-                    runtime.mark_running();
+        // The driver start and the readiness wait run as one shared start on
+        // their own task: requests that arrive meanwhile wait on it, and it
+        // finishes even if they all give up. No request waits longer than
+        // `cold_start_max_wait()`; past that it gets a retryable 503, so a
+        // tunnel or client deadline (OpenAI's tunnel: 120 s) is never hit.
+        let start = begin_or_join_start(&runtime, || {
+            let driver = state.drivers.load().get(&service_name).cloned();
+            let runtime = runtime.clone();
+            let service = service_name.clone();
+            let static_host = service_cfg.upstream_host().to_string();
+            let port = service_cfg.placement.port;
+            async move {
+                if let Some(driver) = driver {
+                    match driver.ensure_started().await {
+                        // Only apple-container reports a host here (a fresh IP
+                        // on every start, no stable DNS name) -- cache it for
+                        // this and future (warm) requests. Docker/Compose
+                        // return `None`: their static `placement.ip`/
+                        // `primary_service` is already correct.
+                        Ok(Some(host)) => {
+                            runtime.set_resolved_host(host);
+                            runtime.mark_running();
+                        }
+                        Ok(None) => runtime.mark_running(),
+                        Err(e) => {
+                            error!(service = %service, "failed to start service: {e}");
+                            return ColdStart::StartFailed(e.to_string());
+                        }
+                    }
                 }
-                Ok(None) => runtime.mark_running(),
-                Err(e) => {
-                    error!(service = %service_name, "failed to start service: {e}");
-                    return Ok(rejection(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "driver-start-failed",
-                    ));
+                let host = runtime.resolved_host().unwrap_or(static_host);
+                if wait_until_ready(&host, port).await {
+                    ColdStart::Ready
+                } else {
+                    error!(service = %service, "service did not become ready in time");
+                    ColdStart::NotReady
                 }
             }
-        }
+            .boxed()
+        });
 
-        let host = runtime
-            .resolved_host()
-            .unwrap_or_else(|| service_cfg.upstream_host().to_string());
-        if !wait_until_ready(&host, service_cfg.placement.port).await {
-            error!(service = %service_name, "service did not become ready in time");
-            return Ok(rejection_with(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "driver-not-ready",
-                not_ready_message(service_cfg.placement.port, &[]),
-            ));
+        match wait_for_start(start, cold_start_max_wait()).await {
+            Some(ColdStart::Ready) => {}
+            Some(ColdStart::StartFailed(_)) => {
+                return Ok(rejection(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "driver-start-failed",
+                ));
+            }
+            Some(ColdStart::NotReady) => {
+                return Ok(rejection_with(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "driver-not-ready",
+                    not_ready_message(service_cfg.placement.port, &[]),
+                ));
+            }
+            None => {
+                info!(service = %service_name, "⏳ Cold start outlasted the wait cap; answering retry");
+                return Ok(retry_later(
+                    COLD_START_PENDING,
+                    format!(
+                        "'{service_name}' is still starting; retry in {COLD_START_RETRY_AFTER_SECS}s"
+                    ),
+                    COLD_START_RETRY_AFTER_SECS,
+                ));
+            }
         }
     }
 

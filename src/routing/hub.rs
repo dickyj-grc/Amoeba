@@ -15,7 +15,7 @@
 use crate::apps::hub::{self, DEFAULT_LIMIT, MAX_LIMIT};
 use crate::auth::Claims;
 use crate::auth::middleware::verify_request_token;
-use crate::routing::proxy::proxy_handler;
+use crate::routing::proxy::{COLD_START_PENDING, proxy_handler};
 use crate::routing::ratelimit;
 use crate::routing::resource_metadata::WELL_KNOWN_PREFIX;
 use crate::state::AppState;
@@ -96,6 +96,42 @@ fn rpc_result(id: &Value, result: Value) -> Response {
 fn rpc_error(id: &Value, code: i64, message: &str) -> Response {
     Json(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}))
         .into_response()
+}
+
+/// JSON-RPC error for "the app is still starting, send the same request
+/// again". JSON-RPC 2.0 leaves -32000..-32099 to the server; -32001 is the
+/// code MCP SDKs already use for a request that timed out, which is what a
+/// client would see if we kept waiting past its deadline, and a timeout is
+/// safe to retry. `data` says so explicitly for clients that look.
+pub const RETRY_LATER_CODE: i64 = -32001;
+
+/// Proxy rejection reasons that mean the app is starting, not broken.
+const RETRYABLE_REASONS: &[&str] = &[COLD_START_PENDING, "app-not-ready"];
+
+/// Why a call through the proxy failed.
+#[derive(Debug, PartialEq)]
+enum CallError {
+    /// The app is starting; the same call works after `retry_after` seconds.
+    Starting {
+        message: String,
+        retry_after: u64,
+    },
+    Failed(String),
+}
+
+impl From<String> for CallError {
+    fn from(message: String) -> Self {
+        CallError::Failed(message)
+    }
+}
+
+fn retry_later(id: &Value, message: &str, retry_after: u64) -> Response {
+    Json(json!({"jsonrpc": "2.0", "id": id, "error": {
+        "code": RETRY_LATER_CODE,
+        "message": message,
+        "data": {"retryable": true, "retryAfterSeconds": retry_after, "reason": COLD_START_PENDING}
+    }}))
+    .into_response()
 }
 
 fn tool_text(text: impl Into<String>, is_error: bool) -> Value {
@@ -205,7 +241,10 @@ pub async fn handle(
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             match name {
                 "search_tools" => rpc_result(&id, search_tools(&state, &claims, &args)),
-                "call_tool" => rpc_result(&id, call_tool(&state, &claims, peer, &args).await),
+                "call_tool" => match call_tool(&state, &claims, peer, &args).await {
+                    Ok(result) => rpc_result(&id, result),
+                    Err((message, retry_after)) => retry_later(&id, &message, retry_after),
+                },
                 _ => rpc_error(&id, -32602, &format!("unknown tool '{name}'")),
             }
         }
@@ -261,7 +300,7 @@ async fn exchange(
     subpath: &str,
     session: Option<&str>,
     message: Value,
-) -> Result<(Option<Value>, Option<String>), String> {
+) -> Result<(Option<Value>, Option<String>), CallError> {
     let mut builder = Request::builder()
         .method("POST")
         .uri(format!("/v1/{service}/{subpath}"))
@@ -284,6 +323,11 @@ async fn exchange(
     .unwrap_or_else(|status| status.into_response());
 
     let status = response.status();
+    let retry_after = response
+        .headers()
+        .get(header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
     let session = response
         .headers()
         .get("mcp-session-id")
@@ -304,11 +348,24 @@ async fn exchange(
         .map_err(|e| format!("reading the reply from '{service}' failed: {e}"))?;
     if !status.is_success() {
         let detail = String::from_utf8_lossy(&bytes).trim().to_string();
-        return Err(match (reason, detail.is_empty()) {
+        if let (Some(r), Some(retry_after)) = (&reason, retry_after)
+            && RETRYABLE_REASONS.contains(&r.as_str())
+        {
+            let message = if detail.is_empty() {
+                format!("'{service}' is starting; call again in {retry_after}s")
+            } else {
+                format!("{detail} (call again in {retry_after}s)")
+            };
+            return Err(CallError::Starting {
+                message,
+                retry_after,
+            });
+        }
+        return Err(CallError::Failed(match (reason, detail.is_empty()) {
             (Some(r), true) => format!("'{service}' refused the call ({status}, {r})"),
             (Some(r), false) => format!("'{service}' refused the call ({status}, {r}): {detail}"),
             (None, _) => format!("'{service}' answered {status}"),
-        });
+        }));
     }
     let Some(rpc_id) = message.get("id").cloned() else {
         return Ok((None, session));
@@ -325,7 +382,7 @@ async fn exchange(
     let reply = messages
         .into_iter()
         .find(|m| m.get("id") == Some(&rpc_id))
-        .ok_or_else(|| format!("'{service}' sent no answer"))?;
+        .ok_or_else(|| CallError::Failed(format!("'{service}' sent no answer")))?;
     Ok((Some(reply), session))
 }
 
@@ -334,7 +391,7 @@ async fn call_tool(
     claims: &Claims,
     peer: Option<ConnectInfo<SocketAddr>>,
     args: &Value,
-) -> Value {
+) -> Result<Value, (String, u64)> {
     let service = args
         .get("service")
         .and_then(Value::as_str)
@@ -342,10 +399,10 @@ async fn call_tool(
     let tool = args.get("tool").and_then(Value::as_str).unwrap_or_default();
     let arguments = args.get("arguments").cloned().unwrap_or(json!({}));
     if service.is_empty() || tool.is_empty() {
-        return tool_text("call_tool needs 'service' and 'tool'.", true);
+        return Ok(tool_text("call_tool needs 'service' and 'tool'.", true));
     }
     let Some(config) = state.catalog.load().services.get(service).cloned() else {
-        return tool_text(format!("There is no service '{service}'."), true);
+        return Ok(tool_text(format!("There is no service '{service}'."), true));
     };
     let subpath = hub::mcp_subpath(&config);
     info!(user = %claims.sub, service, tool, "🔎 hub call_tool");
@@ -359,7 +416,7 @@ async fn call_tool(
     }});
     let session = match exchange(state, claims, peer, service, &subpath, None, init).await {
         Ok((_, session)) => session,
-        Err(e) => return tool_text(e, true),
+        Err(e) => return failed(e),
     };
     let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
     let _ = exchange(
@@ -386,18 +443,28 @@ async fn call_tool(
     )
     .await
     {
-        Ok((Some(reply), _)) => {
-            if let Some(result) = reply.get("result") {
-                result.clone()
-            } else {
-                let message = reply
-                    .pointer("/error/message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("the tool call failed");
-                tool_text(format!("{service} / {tool}: {message}"), true)
-            }
-        }
-        Ok((None, _)) => tool_text(format!("'{service}' sent no answer"), true),
-        Err(e) => tool_text(e, true),
+        Ok((Some(reply), _)) => Ok(if let Some(result) = reply.get("result") {
+            result.clone()
+        } else {
+            let message = reply
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .unwrap_or("the tool call failed");
+            tool_text(format!("{service} / {tool}: {message}"), true)
+        }),
+        Ok((None, _)) => Ok(tool_text(format!("'{service}' sent no answer"), true)),
+        Err(e) => failed(e),
+    }
+}
+
+/// A failed call: an app still starting becomes a retryable JSON-RPC error
+/// (`Err`); anything else is a tool result with `isError`, as before.
+fn failed(error: CallError) -> Result<Value, (String, u64)> {
+    match error {
+        CallError::Starting {
+            message,
+            retry_after,
+        } => Err((message, retry_after)),
+        CallError::Failed(message) => Ok(tool_text(message, true)),
     }
 }
