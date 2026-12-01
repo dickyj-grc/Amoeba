@@ -79,6 +79,8 @@ The service list refreshes every 3 seconds without visible churn: background ref
 
 The list is sorted by name on the server ([[src/apps/manager.rs#AppManager#list_installed]]) and in the console. The catalog is a map, so before sorting the rows changed order on every refresh. [[web/src/lib/services.ts#sameServices]] decides whether a refresh changed anything. Refreshes pause while the browser tab is hidden.
 
+Between refreshes only the sleep countdown moves: the table ticks once a second while a service counts down (see [[gateway#Gateway#Service status#Sleep countdown]]), and the countdown's time is kept stable across refreshes so it does not defeat the unchanged-list check.
+
 ## App library
 
 Ready-made app packages for known images, so a user deploys one without knowing its port, start command or API. The console's first deploy tab searches it.
