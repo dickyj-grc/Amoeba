@@ -37,9 +37,40 @@ docker logs amoeba 2>&1 | grep password
   <sub>Deploy from the App library, start on demand, call it behind a login. <a href="images/amoeba-console-deploy.mp4">Sharper MP4</a>.</sub>
 </p>
 
-From the console, deploy an app from the **App library**, a Docker image, a Git repo or a Dockerfile. Stop everything with `docker compose -p amoeba down` (add `-v` to delete its data too). For TLS and a public hostname, see [Deployment](#5-deployment-docker-compose); to work on Amoeba itself, see [Run Locally](#run-locally).
+From the console, deploy an app from the **App library**, a Docker image, a Git repo or a Dockerfile. Stop everything with `docker compose -p amoeba down` (add `-v` to delete its data too). To work on Amoeba itself, see [Run Locally](#run-locally).
 
-> **About the Docker socket.** The quick start mounts `/var/run/docker.sock` so Amoeba can start and stop your apps as sibling containers. Access to that socket is equivalent to root on the host, so treat the Amoeba container as a privileged component: run it on a host or VM dedicated to Amoeba and its apps, keep the console off the public internet unless it is behind TLS (see [Deployment](#5-deployment-docker-compose)), and consider rootless Docker. A Docker socket proxy can narrow the API Amoeba reaches, as long as it still allows containers, images and networks.
+### On a public domain, with HTTPS
+
+ChatGPT and Claude connectors need a public HTTPS URL. Point a DNS A record for your domain at the VM, open ports 80 and 443, then:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dickyj-grc/Amoeba/main/docker-compose.public.yml \
+  | AMOEBA_DOMAIN=mcp.example.com docker compose -p amoeba -f - up -d
+```
+
+Amoeba gets a Let's Encrypt certificate for the domain by itself (only port 443 needs to be reachable; 80 redirects), keeps it across restarts, and turns on its OAuth server at `https://mcp.example.com`. The console's **Connect ChatGPT or Claude** card shows the URL to paste: `https://mcp.example.com/mcp/hub`. Put `AMOEBA_DOMAIN` on the `docker compose` side of the pipe, as above; set `AMOEBA_ACME_STAGING=1` while you test DNS. A quick-start install switches over with this command and keeps its data. Prefer Caddy in front? See [Deployment](#5-deployment-docker-compose).
+
+> **About the Docker socket.** The quick start mounts `/var/run/docker.sock` so Amoeba can start and stop your apps as sibling containers. Access to that socket is equivalent to root on the host, so treat the Amoeba container as a privileged component: run it on a host or VM dedicated to Amoeba and its apps, and keep the console off the public internet unless it is behind TLS. To narrow it, add `-f docker-compose.hardened.yml`: the gateway then reaches Docker through a socket proxy that allows only what Amoeba uses, with no socket mounted in the gateway (see [Least-privilege Docker access](#least-privilege-docker-access)).
+
+### Private mode: no open ports
+
+If your server has no public IP, or inbound ports are not allowed, reach Amoeba through an outbound-only tunnel instead: Cloudflare Tunnel, or OpenAI's Secure MCP Tunnel for ChatGPT.
+
+```bash
+docker compose -p amoeba -f docker-compose.quickstart.yml -f docker-compose.tunnel.yml --profile cloudflare up -d   # or --profile openai
+```
+
+The tunnel overlay binds the gateway's port to `127.0.0.1` only, so nothing listens on the network. [docs/private-mode.md](docs/private-mode.md) compares the three options (public domain, Cloudflare Tunnel, OpenAI tunnel), covers sign-in through each, and lists every port, key and limit involved. A cold start never holds a request past `AMOEBA_COLD_START_MAX_WAIT_SECS` (100 s, under the OpenAI tunnel's 120 s deadline): plain HTTP gets 503 with `Retry-After`, and the hub's `call_tool` a retryable JSON-RPC error `-32001`, while the app keeps starting.
+
+### Least-privilege Docker access
+
+`docker-compose.hardened.yml` puts a [`docker-socket-proxy`](https://github.com/Tecnativa/docker-socket-proxy) on an internal network shared only with the gateway, and drops the socket mount from the gateway:
+
+```bash
+docker compose -p amoeba -f docker-compose.quickstart.yml -f docker-compose.hardened.yml up -d
+```
+
+Containers, images, networks, start and stop are allowed; exec, secrets, swarm, system, volumes and the rest are refused with 403. Set `AMOEBA_SOCKET_PROXY_BUILD=1` for source builds and `AMOEBA_SOCKET_PROXY_VOLUMES=1` for compose apps. [SECURITY.md](SECURITY.md#least-privilege-docker-access) lists which feature needs which API section, and the limit that remains. It also works with `docker-compose.public.yml`.
 
 ## Highlights
 
@@ -228,6 +259,10 @@ Amoeba is designed for environments where you want control without operational o
 | WebSockets, e.g. Playwright or Puppeteer driving a hosted browser over CDP | Shipped |
 | App packages, web console deploys, source builds, `amoeba-mcp` | Shipped |
 | [Database service](#8-database-service) (PostgreSQL): approved queries, table CRUD, column masking, MCP tools | Shipped |
+| Built-in HTTPS for a public domain (Let's Encrypt), OAuth on at that address | Shipped |
+| Private mode through Cloudflare Tunnel or OpenAI's Secure MCP Tunnel; cold starts capped below tunnel deadlines | Shipped |
+| Least-privilege Docker access through a socket proxy (`docker-compose.hardened.yml`) | Shipped |
+| `/healthz` and `/readyz`, graceful shutdown that keeps apps running, encrypted backup and restore, `amoeba-admin doctor` | Shipped |
 | Pluggable secret backends (Vault, HTTP provider) | Planned |
 | External upstreams: services Amoeba does not start itself, HTTPS to the upstream | Planned |
 
@@ -739,7 +774,28 @@ Proceed to Proxy    403 Forbidden (Container remains offline)
 
 ## 5. Deployment (Docker Compose)
 
-The simplest way to run Amoeba alongside a containerized edge proxy is a single `docker-compose.yml` that puts Caddy and the orchestrator on a shared Docker bridge network. Caddy handles automatic HTTPS and domain routing; the orchestrator manages backend container lifecycles over the host's Docker socket.
+The shortest path to production is [built-in HTTPS](#on-a-public-domain-with-https) (`docker-compose.public.yml`): no proxy in front, a certificate from Let's Encrypt, one command. This section covers the alternative with Caddy in front: a `docker-compose.yml` that puts Caddy and the orchestrator on a shared Docker bridge network. Caddy handles automatic HTTPS and domain routing; the orchestrator manages backend container lifecycles over the host's Docker socket.
+
+Every Compose file pulls `ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.1}`: the 0.1 release line, so `docker compose pull && docker compose up -d` picks up fixes without jumping to a release that may change behaviour. Set `AMOEBA_VERSION` to pin an exact release.
+
+### 5.0 Health, upgrades and backups
+
+- **Health checks.** `GET /healthz` answers while the process runs; `GET /readyz` answers 200 only when the catalog loads, JWKS keys are cached (JWKS mode) and Docker answers, else 503 with each check in the body. Both need no token. The Compose files' health checks use `/healthz`, and Caddy waits for the orchestrator to be healthy.
+- **Upgrades without dropping requests.** On `docker compose up -d` with a new image, the old gateway stops accepting, lets open requests finish for up to `AMOEBA_DRAIN_SECONDS` (25 s, inside Compose's 30 s `stop_grace_period`), then exits. Your apps keep running, so nothing cold-boots after the upgrade.
+- **Backups.** `amoeba-admin backup` writes the whole state directory (users, catalog, approved tools, OAuth clients, secrets, certificates) as one age-encrypted file; it never writes an unencrypted one.
+
+  ```bash
+  # Back up from the host (the passphrase stays out of the command line):
+  docker exec -e AMOEBA_BACKUP_PASSPHRASE amoeba amoeba-admin backup - > amoeba-backup.age
+
+  # Restore on a fresh VM, before the first start:
+  docker volume create amoeba_amoeba-data
+  docker run --rm -i -e AMOEBA_BACKUP_PASSPHRASE -v amoeba_amoeba-data:/etc/amoeba \
+    ghcr.io/dickyj-grc/amoeba:0.1 amoeba-admin restore -
+  ```
+
+  `--recipient age1…` encrypts to an age public key instead (restore with `--identity key.txt`).
+- **Doctor.** `docker exec amoeba amoeba-admin doctor` checks the config, signing secret, file permissions, Docker access (it warns when the raw Docker socket is mounted), Docker version and the certificate cache, and exits 1 on a failure.
 
 ### 5.1 Project Layout
 
@@ -771,11 +827,11 @@ cp .env.example .env
 # 3. Provide a service catalog (container-name based, see 5.3 below)
 cp config/services.docker.example.json config/services.json
 
-# 4. Start the stack
-docker compose up -d --build
+# 4. Set your domain in .env (AMOEBA_DOMAIN=...; Caddy's site name), then start
+docker compose up -d
 ```
 
-This builds the orchestrator image, then starts both `amoeba-caddy` and `amoeba-orchestrator` on the shared `amoeba-net` bridge network. `docker-compose.yml` mounts `./config` to `/etc/amoeba` inside the orchestrator container and refuses to start if `AMOEBA_LOCAL_JWT_SECRET` isn't set, rather than silently falling back to an insecure default.
+This pulls the orchestrator image, then starts both `amoeba-caddy` and `amoeba-orchestrator` on the shared `amoeba-net` bridge network. `docker-compose.yml` mounts `./config` to `/etc/amoeba` inside the orchestrator container and refuses to start if `AMOEBA_LOCAL_JWT_SECRET` isn't set, rather than silently falling back to an insecure default.
 
 ### 5.3 Routing to Workers on the Same Network
 
