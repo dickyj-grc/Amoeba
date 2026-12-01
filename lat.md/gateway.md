@@ -289,7 +289,7 @@ With `AMOEBA_DOMAIN` (or `[server.tls] domain`) the gateway serves HTTPS for tha
 
 [[src/config/settings.rs#TlsSettings]] holds the domain, `acme_email`, `acme_cache_dir` (default `/etc/amoeba/acme`), `staging`, and the HTTPS (`0.0.0.0:443`) and redirect (`0.0.0.0:80`) addresses; each has an `AMOEBA_*` variable, and a domain from the environment applies when the config file names none. [[src/net/tls.rs#serve]] answers ACME challenges and serves the app with HTTP/1.1 and HTTP/2 (WebSocket upgrades included), sets `X-Forwarded-Proto: https`, and gives requests the client address like the plain listener. The plain listener on `bind_addr` (8080) stays on for internal traffic. TLS uses ring, like the rest of the stack.
 
-`docker-compose.public.yml` is the one-command setup: ports 80 and 443, the same container and volume as the quick start. Without a domain nothing changes. The Caddy setup (`docker-compose.yml`) stays for people who prefer it and reads its site name from `AMOEBA_DOMAIN`.
+`docker-compose.public.yml` is the one-command setup: ports 80 and 443, the same container and volume as the quick start. Without a domain nothing changes: no port 443, no Let's Encrypt. The Caddy setup (`docker-compose.yml`) stays for people who prefer it; there `AMOEBA_DOMAIN` goes to Caddy only, as its site name (`localhost` when unset), and the gateway stays on plain HTTP behind it.
 
 ### OAuth follows the domain
 

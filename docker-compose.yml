@@ -12,8 +12,10 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     environment:
-      # The Caddyfile reads the site name from here; set it in .env.
-      - AMOEBA_DOMAIN=${AMOEBA_DOMAIN:?set AMOEBA_DOMAIN in your .env file}
+      # Caddy's site name (the Caddyfile reads it); set it in .env. Without
+      # it Caddy serves https://localhost with its own local certificate. Only
+      # Caddy gets this variable: the orchestrator stays on plain :8080.
+      - AMOEBA_DOMAIN=${AMOEBA_DOMAIN:-}
     depends_on:
       orchestrator:
         condition: service_healthy

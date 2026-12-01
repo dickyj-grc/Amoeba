@@ -1,6 +1,8 @@
 # The site name comes from AMOEBA_DOMAIN (set it in .env next to
-# docker-compose.yml); Caddy gets certificates for it automatically.
-{$AMOEBA_DOMAIN} {
+# docker-compose.yml); Caddy gets certificates for it automatically. Unset,
+# it is localhost, with a certificate from Caddy's own local CA. You can also
+# replace this line with your domain written out, as before.
+{$AMOEBA_DOMAIN:localhost} {
     # Optional: raise the max request body size (e.g. for large PDF uploads to Docling)
     request_body {
         max_size 50MB

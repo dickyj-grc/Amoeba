@@ -7,7 +7,7 @@ Production-ready on one VM: public HTTPS in one command, a private mode with no 
 ### Upgrade notes
 
 - **Compose files pull `ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.1}`** instead of `:latest` (quick start) or building from source (`docker-compose.yml`). The `:0.1` tag is created by the release workflow from this release on. Set `AMOEBA_VERSION` to pin an exact release.
-- **`docker-compose.yml` needs `AMOEBA_DOMAIN` in `.env`**: the Caddyfile now reads its site name from it instead of a hand-edited domain.
+- **The Caddyfile reads its site name from `AMOEBA_DOMAIN`** (in `.env`) instead of a hand-edited domain; unset, it is `localhost`. A Caddyfile you edited by hand keeps working. With Caddy in front, `AMOEBA_DOMAIN` goes to Caddy only, never to the gateway.
 - **The gateway now honours a `tcp://` `DOCKER_HOST`.** Before, it always used the local socket; if you set `DOCKER_HOST` to something else for other tools, the gateway now follows it.
 
 ### Public HTTPS in one command

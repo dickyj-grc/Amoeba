@@ -39,16 +39,44 @@ docker logs amoeba 2>&1 | grep password
 
 From the console, deploy an app from the **App library**, a Docker image, a Git repo or a Dockerfile. Stop everything with `docker compose -p amoeba down` (add `-v` to delete its data too). To work on Amoeba itself, see [Run Locally](#run-locally).
 
+### Choosing how people reach Amoeba
+
+The quick start above listens on plain `http://localhost:8080`: enough to try Amoeba, but ChatGPT and Claude connectors need a public **HTTPS** URL. Pick one of these:
+
+| Setup | You need | Who handles HTTPS | Command or file |
+|---|---|---|---|
+| **Built-in HTTPS** (recommended) | A domain with a DNS record pointing at the VM; ports 80 and 443 open | Amoeba itself | `AMOEBA_DOMAIN=… docker compose -f docker-compose.public.yml` ([below](#on-a-public-domain-with-https)) |
+| **Caddy in front** | The same domain and ports | Caddy | `docker-compose.yml` ([Deployment](#5-deployment-docker-compose)) |
+| **Private tunnel** | A Cloudflare account, or an OpenAI tunnel; no open ports, no DNS record to the VM | The tunnel provider | `docker-compose.tunnel.yml` ([Private mode](#private-mode-no-open-ports)) |
+
+`AMOEBA_DOMAIN` means "the public name of this gateway". Which program uses it depends on the setup: with built-in HTTPS, Amoeba gets the certificate for it; with Caddy, only Caddy reads it and Amoeba stays on plain HTTP behind it. Without `AMOEBA_DOMAIN`, Amoeba never opens port 443 or contacts Let's Encrypt.
+
 ### On a public domain, with HTTPS
 
-ChatGPT and Claude connectors need a public HTTPS URL. Point a DNS A record for your domain at the VM, open ports 80 and 443, then:
+You still need your own domain; what you no longer need is a reverse proxy. Create a DNS A record (and AAAA, if the VM has IPv6) for a name such as `mcp.example.com` pointing at the VM, open ports 80 and 443, then:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dickyj-grc/Amoeba/main/docker-compose.public.yml \
   | AMOEBA_DOMAIN=mcp.example.com docker compose -p amoeba -f - up -d
 ```
 
-Amoeba gets a Let's Encrypt certificate for the domain by itself (only port 443 needs to be reachable; 80 redirects), keeps it across restarts, and turns on its OAuth server at `https://mcp.example.com`. The console's **Connect ChatGPT or Claude** card shows the URL to paste: `https://mcp.example.com/mcp/hub`. Put `AMOEBA_DOMAIN` on the `docker compose` side of the pipe, as above; set `AMOEBA_ACME_STAGING=1` while you test DNS. A quick-start install switches over with this command and keeps its data. Prefer Caddy in front? See [Deployment](#5-deployment-docker-compose).
+Put `AMOEBA_DOMAIN` on the `docker compose` side of the pipe, as above: in front of `curl` it would reach only `curl`. What happens next:
+
+1. Amoeba opens HTTPS on port 443 and asks Let's Encrypt for a certificate for `mcp.example.com`.
+2. Let's Encrypt checks that the name points at this VM by connecting to it on port 443 (TLS-ALPN-01), which Amoeba answers itself. This is why DNS must be in place first. Port 80 only redirects to HTTPS.
+3. The certificate is usually there within a minute or two. It is kept in the data volume (`/etc/amoeba/acme`), reused on restart and renewed automatically before it expires.
+4. Amoeba's OAuth server turns on at `https://mcp.example.com`, so ChatGPT and Claude can sign people in with one URL. Open `https://mcp.example.com`, sign in, and the console's **Connect ChatGPT or Claude** card shows the URL to paste: `https://mcp.example.com/mcp/hub`.
+
+Plain HTTP on 8080 stays open on the VM itself (`127.0.0.1:8080`) for scripts and health checks. Useful settings:
+
+| Variable | Default | What it does |
+|---|---|---|
+| `AMOEBA_DOMAIN` | unset (no HTTPS) | The public DNS name to serve and get a certificate for |
+| `AMOEBA_ACME_EMAIL` | unset | Where Let's Encrypt sends expiry warnings |
+| `AMOEBA_ACME_STAGING` | `0` | `1` uses Let's Encrypt's staging service (untrusted certificates, generous rate limits) while you check DNS |
+| `AMOEBA_OAUTH_ENABLED` | on with a domain | `false` keeps the OAuth server off, e.g. when connectors sign in through your own identity provider |
+
+A quick-start install switches over with the command above and keeps its users and apps (same container and data volume). Running Amoeba without Docker? Set `[server.tls] domain = "mcp.example.com"` in `config.toml` instead; see `config/config.example.toml`.
 
 > **About the Docker socket.** The quick start mounts `/var/run/docker.sock` so Amoeba can start and stop your apps as sibling containers. Access to that socket is equivalent to root on the host, so treat the Amoeba container as a privileged component: run it on a host or VM dedicated to Amoeba and its apps, and keep the console off the public internet unless it is behind TLS. To narrow it, add `-f docker-compose.hardened.yml`: the gateway then reaches Docker through a socket proxy that allows only what Amoeba uses, with no socket mounted in the gateway (see [Least-privilege Docker access](#least-privilege-docker-access)).
 
@@ -801,7 +829,9 @@ Proceed to Proxy    403 Forbidden (Container remains offline)
 
 ## 5. Deployment (Docker Compose)
 
-The shortest path to production is [built-in HTTPS](#on-a-public-domain-with-https) (`docker-compose.public.yml`): no proxy in front, a certificate from Let's Encrypt, one command. This section covers the alternative with Caddy in front: a `docker-compose.yml` that puts Caddy and the orchestrator on a shared Docker bridge network. Caddy handles automatic HTTPS and domain routing; the orchestrator manages backend container lifecycles over the host's Docker socket.
+The shortest path to production is [built-in HTTPS](#on-a-public-domain-with-https) (`docker-compose.public.yml`): no proxy in front, a certificate from Let's Encrypt, one command. This section covers the alternative with Caddy in front: a `docker-compose.yml` that puts Caddy and the orchestrator on a shared Docker bridge network. Caddy handles automatic HTTPS and domain routing; the orchestrator stays on plain HTTP behind it and manages backend container lifecycles over the host's Docker socket. Choose this if you already run Caddy, want its features (request size limits, extra sites, custom headers), or prefer TLS outside the gateway.
+
+Here `AMOEBA_DOMAIN` is read by Caddy only: the Caddyfile uses it as the site name (`{$AMOEBA_DOMAIN:localhost}`), and the orchestrator never sees it, so it does not open port 443 or get certificates itself. Leave it unset to try the stack on `https://localhost` with Caddy's local certificate, or replace the first line of the Caddyfile with your domain written out, as in earlier versions; both keep working. Amoeba's OAuth server is not turned on automatically behind Caddy: set `[oauth] enabled = true` and `public_url = "https://your.domain"` in `config/config.toml` (see `config/config.example.toml`).
 
 Every Compose file pulls `ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.1}`: the 0.1 release line, so `docker compose pull && docker compose up -d` picks up fixes without jumping to a release that may change behaviour. Set `AMOEBA_VERSION` to pin an exact release.
 
@@ -854,7 +884,8 @@ cp .env.example .env
 # 3. Provide a service catalog (container-name based, see 5.3 below)
 cp config/services.docker.example.json config/services.json
 
-# 4. Set your domain in .env (AMOEBA_DOMAIN=...; Caddy's site name), then start
+# 4. Set Caddy's site name in .env (AMOEBA_DOMAIN=mcp.example.com, with its DNS
+#    record pointing here), or leave it out to try https://localhost; then start
 docker compose up -d
 ```
 

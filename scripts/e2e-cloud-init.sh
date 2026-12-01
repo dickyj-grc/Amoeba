@@ -85,9 +85,6 @@ cat > "$AMOEBA_DIR/.env" <<EOF
 AMOEBA_LOCAL_JWT_SECRET=$JWT_SECRET
 AMOEBA_AGE_SECRET_KEY=$AGE_SECRET
 AMOEBA_IMAGE=$AMOEBA_IMAGE
-# docker-compose.yml requires a domain for Caddy; the e2e Caddyfile above
-# serves plain :80 and ignores it.
-AMOEBA_DOMAIN=e2e.invalid
 EOF
 chmod 600 "$AMOEBA_DIR/.env"
 
