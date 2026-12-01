@@ -77,10 +77,10 @@ What the proxy allows, and why:
 | `IMAGES` | Pulling an app's image, and reading its user and ports for the sandbox and the "not ready" message. |
 | `NETWORKS` | Each sandboxed app's own network, joining the gateway to it, the shared egress network, and removing them on uninstall. |
 | `POST` | Every write above. Without it the API is read-only. |
-| `INFO` | `docker compose` reads it before each command (compose apps). |
-| `BUILD` | Source builds only. Off unless you set `AMOEBA_SOCKET_PROXY_BUILD=1`. |
+| `BUILD` | Source builds only. Off unless you set `AMOEBA_SOCKET_PROXY_BUILD=1`. The image's `docker` CLI has no BuildKit plugin, so `docker build` uses the classic `/build` endpoint and needs nothing else. |
+| `VOLUMES` | Compose apps only. Off unless you set `AMOEBA_SOCKET_PROXY_VOLUMES=1`. `docker compose` lists the project's volumes on every `stop`, `start` and `down`, so without it a compose app starts once but cannot be scaled to zero or uninstalled. |
 
-Off: `EXEC`, `SECRETS`, `AUTH`, `SWARM`, `SYSTEM`, `VOLUMES`, `ALLOW_RESTARTS`, and everything else the proxy knows. The gateway never runs a command inside a container, never restarts one (it stops and starts), and never reads registry credentials through the API. Compose apps that declare named volumes need `VOLUMES=1`; without it their first start fails with a 403 from the proxy.
+Off: `EXEC`, `SECRETS`, `AUTH`, `SWARM`, `SYSTEM`, `INFO`, `ALLOW_RESTARTS`, and everything else the proxy knows. The gateway never runs a command inside a container, never restarts one (it stops and starts), and never reads registry credentials through the API. `docker compose` asks for `INFO` but carries on without it.
 
 The honest limit: with `POST` and `CONTAINERS` on, a compromised gateway can still create a container, including a privileged one that mounts the host's disk. The proxy filters by API path, not by what a request asks for. It closes `exec` into your other containers, secrets, swarm and system-wide calls, and it keeps the socket itself off the gateway's filesystem, but it is a smaller door, not a locked one. Amoeba's own code refuses unsafe settings (`src/lifecycle/sandbox.rs` drops all capabilities and runs apps as non-root by default). A later step is a proxy that also checks labels, so the gateway can create and touch only containers labelled `amoeba.managed=true` (app containers carry `amoeba.spec` today, not that label yet).
 
