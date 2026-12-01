@@ -52,6 +52,31 @@ Amoeba gets a Let's Encrypt certificate for the domain by itself (only port 443 
 
 > **About the Docker socket.** The quick start mounts `/var/run/docker.sock` so Amoeba can start and stop your apps as sibling containers. Access to that socket is equivalent to root on the host, so treat the Amoeba container as a privileged component: run it on a host or VM dedicated to Amoeba and its apps, and keep the console off the public internet unless it is behind TLS. To narrow it, add `-f docker-compose.hardened.yml`: the gateway then reaches Docker through a socket proxy that allows only what Amoeba uses, with no socket mounted in the gateway (see [Least-privilege Docker access](#least-privilege-docker-access)).
 
+### On a fresh VM, or as cloud-init
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dickyj-grc/Amoeba/main/scripts/install.sh | sudo AMOEBA_DOMAIN=mcp.example.com bash
+```
+
+It installs Docker if missing and starts the public setup (without `AMOEBA_DOMAIN`, the quick start). Paste the same file as cloud-init user data on DigitalOcean, Hetzner or any Ubuntu VM.
+
+### Releases: multi-arch, signed, and binaries
+
+Images (`ghcr.io/dickyj-grc/amoeba`, `amoeba-mcp`, `amoeba-db`) are published for `linux/amd64` and `linux/arm64`, so they run natively on Graviton, Ampere and Hetzner CAX VMs. Tags: `:X.Y.Z`, `:X.Y` (follows patch releases) and `:latest`. Each image is signed with keyless cosign and carries an SBOM and SLSA provenance:
+
+```bash
+cosign verify ghcr.io/dickyj-grc/amoeba:0.1 \
+  --certificate-identity-regexp '^https://github\.com/dickyj-grc/Amoeba/\.github/workflows/docker-release\.yml@refs/(heads/main|tags/v.*)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+docker buildx imagetools inspect ghcr.io/dickyj-grc/amoeba:0.1 --format '{{ json .SBOM }}'
+```
+
+Every GitHub release also carries static binaries of `amoeba`, `amoeba-mcp` and `amoeba-admin` for Linux (x86_64, aarch64) and macOS (Apple Silicon), with checksums and build provenance. To install `amoeba-mcp` on a Mac and point it at a remote gateway:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dickyj-grc/Amoeba/main/scripts/install-binaries.sh | sh
+```
+
 ### Private mode: no open ports
 
 If your server has no public IP, or inbound ports are not allowed, reach Amoeba through an outbound-only tunnel instead: Cloudflare Tunnel, or OpenAI's Secure MCP Tunnel for ChatGPT.
@@ -291,6 +316,8 @@ Other databases (SQL Server, Oracle) would need their own work in phase 2.
 
 ## Run Locally
 
+Want to contribute? [CONTRIBUTING.md](CONTRIBUTING.md) covers the dev loop, the tests to run and the PR style.
+
 To try Amoeba, use the [quick start](#quick-start). To work on Amoeba itself, run it from a checkout with live code changes:
 
 ```bash
@@ -322,7 +349,7 @@ Compose-based apps (such as the Obscura and streaming-echo examples) need Docker
 | `scripts/dev.sh --no-console` | Start only the API |
 | `scripts/dev.sh --reset-admin` | Give `admin` a new random password |
 | `scripts/dev.sh --docker` / `--native` | Override the mode |
-| `scripts/dev.sh --build` | Docker mode: build the image from your checkout instead of pulling `ghcr.io/dickyj-grc/amoeba:latest` (amd64 only, emulated on Apple Silicon) |
+| `scripts/dev.sh --build` | Docker mode: build the image from your checkout instead of pulling `ghcr.io/dickyj-grc/amoeba:latest` (images are published for amd64 and arm64, so pulling is native on Apple Silicon too) |
 
 Logs are in `.dev/native/amoeba.log` (native) or `docker logs -f amoeba-orchestrator` (docker). To try it, sign in to the console and deploy an image, or install an app package with the admin API ([7.2](#72-install-and-uninstall-via-curl)) using a token from `POST /auth/login`. Those examples use the server's default port 8080; under `scripts/dev.sh` use `localhost:8064`.
 
