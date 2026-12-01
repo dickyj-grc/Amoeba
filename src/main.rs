@@ -7,9 +7,9 @@ use amoeba::bootstrap;
 use amoeba::config::settings::{
     AUTH_MODE_JWKS, AUTH_MODE_LOCAL_JWT, AmoebaConfig, AuthSettings, DEFAULT_BIND_ADDR,
     DEFAULT_CONFIG_PATH, DEFAULT_REVOCATION_FILE, DEFAULT_SERVICES_FILE, DEFAULT_USERS_FILE,
-    ServerSettings,
+    ServerSettings, TlsSettings,
 };
-use amoeba::routing::admin::{create_user, delete_user, list_users, update_user};
+use amoeba::routing::admin::{create_user, delete_user, list_users, server_info, update_user};
 use amoeba::routing::apps_admin::{
     approve_app_tools, build_app_image, build_status, cancel_build, get_app_status, get_app_tools,
     get_library_entry, install_app, install_from_library, issue_service_token, list_apps,
@@ -18,7 +18,7 @@ use amoeba::routing::apps_admin::{
 };
 use amoeba::routing::auth::{login, revoke};
 use amoeba::routing::proxy::{proxy_handler, proxy_handler_root};
-use amoeba::routing::{hub, oauth, resource_metadata};
+use amoeba::routing::{health, hub, oauth, resource_metadata};
 use amoeba::state::AppState;
 use axum::{
     Router, middleware,
@@ -169,6 +169,7 @@ async fn main() {
             "/apps/:name/tokens/:jti",
             axum::routing::delete(revoke_service_token),
         )
+        .route("/server", get(server_info))
         .route("/oauth/connections", get(oauth::list_connections))
         .route(
             "/oauth/connections/:id",
@@ -236,7 +237,11 @@ async fn main() {
         .route("/token", post(oauth::token))
         .route("/register", post(oauth::register));
 
+    let shutdown_state = app_state.clone();
     let app = Router::new()
+        // Unauthenticated probes, ahead of the console fallback.
+        .route("/healthz", get(health::healthz))
+        .route("/readyz", get(health::readyz))
         .route(
             "/.well-known/oauth-protected-resource/v1/:service_name",
             get(resource_metadata::metadata_root),
@@ -271,15 +276,124 @@ async fn main() {
     };
 
     let bind_addr = config.server.bind_addr;
-    let listener = tokio::net::TcpListener::bind(&bind_addr).await.unwrap();
+    let listener = bind_or_exit(&bind_addr).await;
     info!("🚀 Amoeba Compute Orchestrator running on http://{bind_addr}");
+
+    // Every listener stops accepting when this flips; see shutdown_signal.
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let mut servers = tokio::task::JoinSet::new();
+
+    if let Some(tls) = config.server.tls.clone() {
+        amoeba::net::tls::install_crypto_provider();
+        let https = bind_or_exit(&tls.https_bind_addr).await;
+        info!(
+            "🔒 HTTPS for {} on {} (certificates cached in {}{})",
+            tls.domain,
+            tls.https_bind_addr,
+            tls.acme_cache_dir,
+            if tls.staging {
+                ", Let's Encrypt staging"
+            } else {
+                ""
+            }
+        );
+        if !tls.http_redirect_bind_addr.is_empty() {
+            let http = bind_or_exit(&tls.http_redirect_bind_addr).await;
+            let redirect = amoeba::net::tls::redirect_router(tls.domain.clone());
+            let mut stop = stop_rx.clone();
+            servers.spawn(async move {
+                let _ = axum::serve(http, redirect)
+                    .with_graceful_shutdown(async move {
+                        let _ = stop.wait_for(|s| *s).await;
+                    })
+                    .await;
+            });
+        }
+        servers.spawn(amoeba::net::tls::serve(
+            https,
+            tls,
+            app.clone(),
+            stop_rx.clone(),
+        ));
+    }
+
     // The client's address feeds the sign-in and request rate limits.
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .await
-    .unwrap();
+    let mut stop = stop_rx.clone();
+    servers.spawn(async move {
+        if let Err(e) = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = stop.wait_for(|s| *s).await;
+        })
+        .await
+        {
+            error!("http server failed: {e}");
+        }
+    });
+
+    shutdown_signal().await;
+    let drain = drain_seconds();
+    info!("shutting down: no new connections; waiting up to {drain}s for open requests");
+    let _ = stop_tx.send(true);
+    let drained = tokio::time::timeout(std::time::Duration::from_secs(drain), async {
+        while servers.join_next().await.is_some() {}
+    })
+    .await;
+    if drained.is_err() {
+        warn!("requests still open after {drain}s (long streams); closing them");
+        servers.abort_all();
+    }
+    // App containers stay up, so a restart does not cold-boot every app.
+    shutdown_state.tasks.flush();
+    info!("stopped");
+}
+
+/// Binds `addr` or exits: a gateway that cannot listen is useless.
+async fn bind_or_exit(addr: &str) -> tokio::net::TcpListener {
+    match tokio::net::TcpListener::bind(addr).await {
+        Ok(listener) => listener,
+        Err(e) => {
+            error!("cannot listen on {addr}: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Seconds open requests get to finish on shutdown: `AMOEBA_DRAIN_SECONDS`,
+/// default 25, under Compose's 30-second `stop_grace_period`.
+fn drain_seconds() -> u64 {
+    std::env::var("AMOEBA_DRAIN_SECONDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(25)
+}
+
+/// Resolves on SIGTERM (`docker stop`, Compose upgrades) or Ctrl-C.
+// @lat: [[gateway#Gateway#Graceful shutdown]]
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(e) => {
+                warn!("cannot listen for SIGTERM: {e}");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = term => {},
+    }
 }
 
 /// Sets up what the quick start needs on first run: an admin user and an
@@ -347,10 +461,13 @@ fn load_settings() -> Result<AmoebaConfig, String> {
         }
     };
 
-    Ok(AmoebaConfig {
+    let mut config = AmoebaConfig {
         server: ServerSettings {
             bind_addr: DEFAULT_BIND_ADDR.to_string(),
             mode: None,
+            // AMOEBA_DOMAIN serves HTTPS for that name with certificates from
+            // Let's Encrypt, and turns on the OAuth server at it.
+            tls: TlsSettings::from_env(|k| std::env::var(k).ok()),
         },
         auth: AuthSettings {
             mode: AUTH_MODE_LOCAL_JWT.to_string(),
@@ -375,5 +492,16 @@ fn load_settings() -> Result<AmoebaConfig, String> {
             }
             _ => Default::default(),
         },
-    })
+    };
+    // AMOEBA_OAUTH_ENABLED=false keeps the OAuth server off with a domain.
+    let oauth_enabled_set = match std::env::var("AMOEBA_OAUTH_ENABLED") {
+        Ok(v) if v == "0" || v.eq_ignore_ascii_case("false") => {
+            config.oauth.enabled = false;
+            true
+        }
+        _ => false,
+    };
+    config.apply_domain(oauth_enabled_set);
+    config.validate()?;
+    Ok(config)
 }

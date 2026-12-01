@@ -9,6 +9,7 @@ import {
   UserInput,
   UsersResponse,
   ServiceItem,
+  ServerInfo,
   ServiceTokenResponse,
   ToolsStatus,
 } from '../types/amoeba';
@@ -186,6 +187,11 @@ class AmoebaApiClient {
       `/admin/apps/${encodeURIComponent(name)}/tokens/${encodeURIComponent(jti)}`,
       { method: 'DELETE' },
     );
+  }
+
+  /** The gateway's version and the hub address connectors use. */
+  public async serverInfo(): Promise<ServerInfo> {
+    return this.request<ServerInfo>('/admin/server');
   }
 
   public async listUsers(): Promise<UsersResponse> {

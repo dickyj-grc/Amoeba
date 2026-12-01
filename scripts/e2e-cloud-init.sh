@@ -85,6 +85,9 @@ cat > "$AMOEBA_DIR/.env" <<EOF
 AMOEBA_LOCAL_JWT_SECRET=$JWT_SECRET
 AMOEBA_AGE_SECRET_KEY=$AGE_SECRET
 AMOEBA_IMAGE=$AMOEBA_IMAGE
+# docker-compose.yml requires a domain for Caddy; the e2e Caddyfile above
+# serves plain :80 and ignores it.
+AMOEBA_DOMAIN=e2e.invalid
 EOF
 chmod 600 "$AMOEBA_DIR/.env"
 
@@ -92,10 +95,10 @@ docker compose -f docker-compose.yml -f docker-compose.e2e.yml pull
 docker compose -f docker-compose.yml -f docker-compose.e2e.yml up -d
 
 # Wait for Amoeba to be ready (Caddy proxies port 80 to the orchestrator).
-# -f is required: a bare curl exits 0 on HTTP 5xx (e.g. 502 while the
-# orchestrator is still starting), which would report "ready" prematurely.
+# /readyz answers 200 once the catalog loads and Docker answers; -f makes
+# curl fail on its 503 (and on Caddy's 502 while the gateway starts).
 for i in $(seq 1 60); do
-    if curl -fsS http://localhost/v1/health-check/ -o /dev/null 2>&1; then
+    if curl -fsS http://localhost/readyz -o /dev/null 2>&1; then
         echo "Amoeba is ready"
         break
     fi

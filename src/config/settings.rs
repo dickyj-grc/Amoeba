@@ -12,6 +12,11 @@ pub const DEFAULT_SERVICES_FILE: &str = "/etc/amoeba/services.json";
 pub const DEFAULT_BIND_ADDR: &str = "0.0.0.0:8080";
 pub const DEFAULT_USERS_FILE: &str = "/etc/amoeba/users.json";
 pub const DEFAULT_REVOCATION_FILE: &str = "/etc/amoeba/revoked_tokens.json";
+/// Where issued certificates and the ACME account key are kept, so a restart
+/// reuses them instead of asking Let's Encrypt again.
+pub const DEFAULT_ACME_CACHE_DIR: &str = "/etc/amoeba/acme";
+pub const DEFAULT_HTTPS_BIND_ADDR: &str = "0.0.0.0:443";
+pub const DEFAULT_HTTP_REDIRECT_BIND_ADDR: &str = "0.0.0.0:80";
 
 pub const AUTH_MODE_LOCAL_JWT: &str = "local_jwt";
 pub const AUTH_MODE_JWKS: &str = "jwks";
@@ -128,6 +133,9 @@ pub struct ServerSettings {
     pub bind_addr: String,
     /// Parsed/kept for forward compatibility; only "standalone" exists today.
     pub mode: Option<String>,
+    /// `[server.tls]`: serve HTTPS for a public domain with certificates
+    /// from Let's Encrypt. Off when absent.
+    pub tls: Option<TlsSettings>,
 }
 
 impl Default for ServerSettings {
@@ -135,8 +143,131 @@ impl Default for ServerSettings {
         Self {
             bind_addr: default_bind_addr(),
             mode: None,
+            tls: None,
         }
     }
+}
+
+/// `[server.tls]` in `config.toml`, or `AMOEBA_DOMAIN` / `AMOEBA_ACME_EMAIL`.
+/// The plain listener on `bind_addr` stays on for internal traffic.
+// @lat: [[gateway#Gateway#Built-in HTTPS]]
+#[derive(Debug, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TlsSettings {
+    /// The public name, e.g. "mcp.example.com"; its DNS must point here.
+    pub domain: String,
+    /// Contact for Let's Encrypt expiry and policy mail. Optional.
+    pub acme_email: Option<String>,
+    #[serde(default = "default_acme_cache_dir")]
+    pub acme_cache_dir: String,
+    /// Use Let's Encrypt's staging directory (untrusted certificates, high
+    /// rate limits) while testing a setup.
+    #[serde(default)]
+    pub staging: bool,
+    #[serde(default = "default_https_bind_addr")]
+    pub https_bind_addr: String,
+    /// Plain HTTP listener that redirects to HTTPS; "" turns it off.
+    #[serde(default = "default_http_redirect_bind_addr")]
+    pub http_redirect_bind_addr: String,
+}
+
+impl TlsSettings {
+    /// Settings for `domain` with every other field at its default.
+    pub fn for_domain(domain: &str, acme_email: Option<String>) -> Self {
+        Self {
+            domain: domain.trim().to_ascii_lowercase(),
+            acme_email,
+            acme_cache_dir: default_acme_cache_dir(),
+            staging: false,
+            https_bind_addr: default_https_bind_addr(),
+            http_redirect_bind_addr: default_http_redirect_bind_addr(),
+        }
+    }
+
+    /// Reads `AMOEBA_DOMAIN`, `AMOEBA_ACME_EMAIL`, `AMOEBA_ACME_STAGING`,
+    /// `AMOEBA_ACME_CACHE_DIR`, `AMOEBA_HTTPS_BIND` and
+    /// `AMOEBA_HTTP_REDIRECT_BIND`; `None` without a domain.
+    pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let domain = get("AMOEBA_DOMAIN").filter(|d| !d.trim().is_empty())?;
+        let mut tls = Self::for_domain(
+            &domain,
+            get("AMOEBA_ACME_EMAIL").filter(|e| !e.trim().is_empty()),
+        );
+        tls.staging = get("AMOEBA_ACME_STAGING").is_some_and(|v| v == "1" || v == "true");
+        if let Some(dir) = get("AMOEBA_ACME_CACHE_DIR").filter(|d| !d.is_empty()) {
+            tls.acme_cache_dir = dir;
+        }
+        if let Some(addr) = get("AMOEBA_HTTPS_BIND").filter(|a| !a.is_empty()) {
+            tls.https_bind_addr = addr;
+        }
+        if let Some(addr) = get("AMOEBA_HTTP_REDIRECT_BIND") {
+            tls.http_redirect_bind_addr = addr;
+        }
+        Some(tls)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let d = &self.domain;
+        let label_ok = |l: &str| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        };
+        if d.len() > 253 || !d.contains('.') || !d.split('.').all(label_ok) {
+            return Err(format!(
+                "server.tls.domain '{d}' must be a plain DNS name like mcp.example.com \
+                 (no scheme, port or path)"
+            ));
+        }
+        if d.parse::<std::net::IpAddr>().is_ok() || d.split('.').all(|l| l.parse::<u8>().is_ok()) {
+            return Err(format!(
+                "server.tls.domain '{d}' is an IP address; Let's Encrypt needs a DNS name"
+            ));
+        }
+        if let Some(email) = &self.acme_email
+            && (!email.contains('@') || email.contains(char::is_whitespace))
+        {
+            return Err(format!(
+                "server.tls.acme_email '{email}' is not an email address"
+            ));
+        }
+        self.https_bind_addr.parse::<SocketAddr>().map_err(|e| {
+            format!(
+                "server.tls.https_bind_addr '{}' is not a valid address: {e}",
+                self.https_bind_addr
+            )
+        })?;
+        if !self.http_redirect_bind_addr.is_empty() {
+            self.http_redirect_bind_addr
+                .parse::<SocketAddr>()
+                .map_err(|e| {
+                    format!(
+                        "server.tls.http_redirect_bind_addr '{}' is not a valid address: {e}",
+                        self.http_redirect_bind_addr
+                    )
+                })?;
+        }
+        Ok(())
+    }
+
+    /// `https://<domain>`, the address clients reach the gateway at.
+    pub fn public_url(&self) -> String {
+        format!("https://{}", self.domain)
+    }
+}
+
+fn default_acme_cache_dir() -> String {
+    DEFAULT_ACME_CACHE_DIR.to_string()
+}
+
+fn default_https_bind_addr() -> String {
+    DEFAULT_HTTPS_BIND_ADDR.to_string()
+}
+
+fn default_http_redirect_bind_addr() -> String {
+    DEFAULT_HTTP_REDIRECT_BIND_ADDR.to_string()
 }
 
 #[derive(Debug, Deserialize)]
@@ -192,13 +323,39 @@ impl AmoebaConfig {
     pub fn load(path: &str) -> Result<Self, String> {
         let content = std::fs::read_to_string(path)
             .map_err(|e| format!("failed to read config file '{path}': {e}"))?;
-        let config: AmoebaConfig =
+        let mut config: AmoebaConfig =
             toml::from_str(&content).map_err(|e| format!("failed to parse '{path}': {e}"))?;
+        // A domain from the environment applies when the file names none.
+        if config.server.tls.is_none() {
+            config.server.tls = TlsSettings::from_env(|k| std::env::var(k).ok());
+        }
+        let oauth_enabled_set = toml::from_str::<toml::Table>(&content)
+            .ok()
+            .and_then(|t| t.get("oauth")?.as_table()?.get("enabled").cloned())
+            .is_some();
+        config.apply_domain(oauth_enabled_set);
         config.validate()?;
         Ok(config)
     }
 
-    fn validate(&self) -> Result<(), String> {
+    /// With a public domain, the OAuth server's address defaults to
+    /// `https://<domain>` and, in local JWT mode, the server turns on, so
+    /// ChatGPT and Claude can sign in with one URL. An explicit
+    /// `[oauth] enabled = false` (`oauth_enabled_set`) still wins.
+    // @lat: [[gateway#Gateway#Built-in HTTPS#OAuth follows the domain]]
+    pub fn apply_domain(&mut self, oauth_enabled_set: bool) {
+        let Some(tls) = &self.server.tls else {
+            return;
+        };
+        if self.oauth.public_url.is_none() {
+            self.oauth.public_url = Some(tls.public_url());
+        }
+        if !oauth_enabled_set && self.auth.mode == AUTH_MODE_LOCAL_JWT {
+            self.oauth.enabled = true;
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
         if let Some(mode) = &self.server.mode {
             if mode != "standalone" {
                 return Err(format!(
@@ -213,6 +370,10 @@ impl AmoebaConfig {
                 self.server.bind_addr
             )
         })?;
+
+        if let Some(tls) = &self.server.tls {
+            tls.validate()?;
+        }
 
         match self.auth.mode.as_str() {
             AUTH_MODE_LOCAL_JWT => {
@@ -503,5 +664,99 @@ mod tests {
         let config = AmoebaConfig::load("config/config.example.toml")
             .expect("config/config.example.toml must parse and validate");
         assert_eq!(config.auth.mode, AUTH_MODE_JWKS);
+    }
+
+    fn with_domain(extra: &str) -> AmoebaConfig {
+        let content = local_jwt_toml(&format!(
+            "[server.tls]\ndomain = \"mcp.example.com\"\n{extra}"
+        ));
+        let mut config: AmoebaConfig = toml::from_str(&content).unwrap();
+        let explicit = content.contains("enabled");
+        config.apply_domain(explicit);
+        config
+    }
+
+    // @lat: [[gateway#Gateway#Built-in HTTPS#OAuth follows the domain]]
+    #[test]
+    fn a_domain_turns_on_oauth_at_its_https_address_unless_told_not_to() {
+        let config = with_domain("");
+        config.validate().unwrap();
+        let tls = config.server.tls.as_ref().unwrap();
+        assert_eq!(tls.acme_cache_dir, DEFAULT_ACME_CACHE_DIR);
+        assert_eq!(tls.https_bind_addr, DEFAULT_HTTPS_BIND_ADDR);
+        assert!(config.oauth.enabled);
+        assert_eq!(
+            config.oauth.public_url.as_deref(),
+            Some("https://mcp.example.com")
+        );
+
+        let off = with_domain("[oauth]\nenabled = false");
+        assert!(!off.oauth.enabled, "an explicit enabled = false wins");
+
+        let own = with_domain("[oauth]\npublic_url = \"https://gw.example.org\"");
+        assert_eq!(
+            own.oauth.public_url.as_deref(),
+            Some("https://gw.example.org")
+        );
+    }
+
+    #[test]
+    fn no_domain_changes_nothing() {
+        let mut config: AmoebaConfig = toml::from_str(&local_jwt_toml("")).unwrap();
+        config.apply_domain(false);
+        assert!(config.server.tls.is_none());
+        assert!(!config.oauth.enabled);
+        assert!(config.oauth.public_url.is_none());
+    }
+
+    #[test]
+    fn domains_must_be_plain_dns_names() {
+        for bad in [
+            "https://mcp.example.com",
+            "mcp.example.com:443",
+            "localhost",
+            "10.0.0.1",
+            "mcp.example.com/x",
+            "-a.example.com",
+        ] {
+            let tls = TlsSettings::for_domain(bad, None);
+            assert!(tls.validate().is_err(), "{bad} should be refused");
+        }
+        assert!(
+            TlsSettings::for_domain("MCP.Example.com ", None)
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            TlsSettings::for_domain("mcp.example.com", Some("not an email".into()))
+                .validate()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn tls_settings_come_from_the_environment() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        assert!(TlsSettings::from_env(env(&[])).is_none());
+        assert!(TlsSettings::from_env(env(&[("AMOEBA_DOMAIN", " ")])).is_none());
+        let tls = TlsSettings::from_env(env(&[
+            ("AMOEBA_DOMAIN", "mcp.example.com"),
+            ("AMOEBA_ACME_EMAIL", "ops@example.com"),
+            ("AMOEBA_ACME_STAGING", "1"),
+            ("AMOEBA_HTTP_REDIRECT_BIND", ""),
+        ]))
+        .unwrap();
+        assert_eq!(tls.domain, "mcp.example.com");
+        assert_eq!(tls.acme_email.as_deref(), Some("ops@example.com"));
+        assert!(tls.staging);
+        assert_eq!(tls.http_redirect_bind_addr, "");
+        tls.validate().unwrap();
     }
 }

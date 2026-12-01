@@ -493,3 +493,36 @@ mod tests {
         assert_eq!(known_roles(&catalog, &store), ["admin", "analyst", "hr"]);
     }
 }
+
+/// What the console's "Connect ChatGPT or Claude" card shows.
+#[derive(Debug, Serialize)]
+pub struct ServerInfo {
+    pub version: &'static str,
+    /// The tool hub's address as an MCP client must use it: from the OAuth
+    /// issuer (`https://<domain>` with built-in HTTPS) or, without one, from
+    /// the request's forwarded headers.
+    pub hub_url: String,
+    /// Connectors in ChatGPT and Claude need HTTPS.
+    pub https: bool,
+    /// Amoeba's own sign-in for connectors is on.
+    pub oauth: bool,
+}
+
+/// `GET /admin/server`.
+// @lat: [[gateway#Gateway#Built-in HTTPS#Connect card]]
+pub async fn server_info(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+) -> Json<ServerInfo> {
+    let hub_url = format!(
+        "{}{}",
+        state.public_origin(&headers),
+        crate::routing::hub::HUB_PATH
+    );
+    Json(ServerInfo {
+        version: env!("CARGO_PKG_VERSION"),
+        https: hub_url.starts_with("https://"),
+        oauth: state.oauth.get().is_some(),
+        hub_url,
+    })
+}

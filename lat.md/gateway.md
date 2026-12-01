@@ -242,3 +242,53 @@ A search lists only tools whose definition still matches its approved pin and th
 ### One sign-in for every app
 
 An OAuth client can use `<public_url>/mcp/hub` as its resource: one consent covers the hub, and that token works only at the hub, never on an app directly.
+
+## Health checks
+
+`/healthz` says the process answers; `/readyz` says it can serve. Both are unauthenticated and routed before the console fallback, for Docker, Compose and load balancers.
+
+[[src/routing/health.rs#healthz]] never looks at dependencies, so a Docker outage does not get the gateway restarted in a loop. [[src/routing/health.rs#readyz]] answers 200 only when the catalog file loads, JWKS keys are cached (JWKS mode), and the Docker Engine answers a ping within 3 seconds; otherwise 503 with each check in the body. The image's `HEALTHCHECK` and the Compose files probe `/healthz`; the nightly e2e waits on `/readyz`.
+
+### Docker only when used
+
+`/readyz` pings Docker only when a machine in the catalog uses the `docker` driver, so native mode on macOS (Apple containers) is ready without Docker.
+
+[[src/routing/health.rs#needs_docker]] decides.
+
+## Graceful shutdown
+
+On SIGTERM or Ctrl-C the gateway stops accepting, gives open requests `AMOEBA_DRAIN_SECONDS` (default 25) to finish, then closes the rest and exits. App containers keep running.
+
+Leaving apps up means a restart or upgrade does not cold-boot every app. Long SSE streams that outlast the drain are closed, which clients see as a clean end of stream rather than a 502. Open MCP tasks are written to `open_tasks.json` before exit ([[src/lifecycle/tasks.rs#TaskTracker#flush]]). Compose sets `stop_grace_period: 30s`, above the drain, so Docker never kills the process mid-drain. The signal handling lives in `shutdown_signal` in `src/main.rs`.
+
+## Built-in HTTPS
+
+With `AMOEBA_DOMAIN` (or `[server.tls] domain`) the gateway serves HTTPS for that name itself, with Let's Encrypt certificates over TLS-ALPN-01, so only port 443 must be reachable.
+
+[[src/config/settings.rs#TlsSettings]] holds the domain, `acme_email`, `acme_cache_dir` (default `/etc/amoeba/acme`), `staging`, and the HTTPS (`0.0.0.0:443`) and redirect (`0.0.0.0:80`) addresses; each has an `AMOEBA_*` variable, and a domain from the environment applies when the config file names none. [[src/net/tls.rs#serve]] answers ACME challenges and serves the app with HTTP/1.1 and HTTP/2 (WebSocket upgrades included), sets `X-Forwarded-Proto: https`, and gives requests the client address like the plain listener. The plain listener on `bind_addr` (8080) stays on for internal traffic. TLS uses ring, like the rest of the stack.
+
+`docker-compose.public.yml` is the one-command setup: ports 80 and 443, the same container and volume as the quick start. Without a domain nothing changes. The Caddy setup (`docker-compose.yml`) stays for people who prefer it and reads its site name from `AMOEBA_DOMAIN`.
+
+### OAuth follows the domain
+
+A domain makes `https://<domain>` the OAuth server's address and turns the server on in local JWT mode, so connectors sign in with one URL. An explicit `[oauth] enabled = false` (or `AMOEBA_OAUTH_ENABLED=false`) wins.
+
+[[src/config/settings.rs#AmoebaConfig#apply_domain]] does this before validation, so the URL goes through the same `validated_public_url` checks as a hand-written one.
+
+### Port 80 redirects
+
+Plain HTTP on port 80 answers every request with a 308 to `https://<domain>` plus the same path and query. The target comes from settings, never from `Host`, so it cannot be an open redirect.
+
+[[src/net/tls.rs#redirect_router]] serves it; `http_redirect_bind_addr = ""` turns it off.
+
+### Certificate cache
+
+Certificates and the ACME account key are cached on disk, so a restart serves the cached certificate without asking Let's Encrypt again. The directory is made owner-only because it holds private keys.
+
+rustls-acme writes its files with the default umask, which left the certificate's private key world-readable; [[src/net/tls.rs#private_dir]] sets the directory to `0700` at startup.
+
+### Connect card
+
+The console's home shows "Connect ChatGPT or Claude" with the tool hub's URL and a copy button, from `GET /admin/server`.
+
+[[src/routing/admin.rs#server_info]] reports the version, the hub URL (from the OAuth issuer, else forwarded headers), and whether it is HTTPS and OAuth is on. [[web/src/lib/connect.ts#connectAdvice]] words the advice: without HTTPS it points to `AMOEBA_DOMAIN` or a tunnel, since ChatGPT and Claude only connect over HTTPS.

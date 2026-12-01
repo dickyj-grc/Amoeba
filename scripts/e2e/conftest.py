@@ -181,12 +181,12 @@ def _dump_cloud_init_log(ip: str, private_key: str) -> None:
 
 
 def wait_for_amoeba(ip: str, timeout: int = 300) -> None:
-    """Wait until Amoeba responds on port 80 (any non-5xx status means it is up)."""
+    """Wait until Amoeba's /readyz answers 200 on port 80 (catalog loaded, Docker up)."""
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            resp = requests.get(f"http://{ip}/v1/health-check/", timeout=5)
-            if resp.status_code < 500:
+            resp = requests.get(f"http://{ip}/readyz", timeout=5)
+            if resp.status_code == 200:
                 print("Amoeba is reachable")
                 return
         except requests.RequestException:

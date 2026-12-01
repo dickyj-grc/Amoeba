@@ -215,6 +215,11 @@ impl AppState {
     }
 
     /// Where the state files next to the catalog live.
+    /// The Docker Engine client, when the gateway could connect at startup.
+    pub fn docker(&self) -> Option<&Docker> {
+        self.docker.as_ref()
+    }
+
     pub fn config_dir(&self) -> &Path {
         &self.config_dir
     }

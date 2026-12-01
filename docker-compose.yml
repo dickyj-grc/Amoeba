@@ -11,18 +11,32 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    environment:
+      # The Caddyfile reads the site name from here; set it in .env.
+      - AMOEBA_DOMAIN=${AMOEBA_DOMAIN:?set AMOEBA_DOMAIN in your .env file}
+    depends_on:
+      orchestrator:
+        condition: service_healthy
     networks:
       - amoeba-net
 
   # 2. Amoeba Compute Orchestrator (Rust binary)
+  # Built-in HTTPS (docker-compose.public.yml) needs no Caddy; this file is
+  # for people who prefer Caddy in front.
   orchestrator:
-    build: .
-    # Pre-built images are published to ghcr.io/dickyj-grc/amoeba on every push to main
-    # (see .github/workflows/docker-release.yml). Swap `build: .` for
-    # `image: ghcr.io/dickyj-grc/amoeba:latest` to use one instead of building locally
-    # (docker-compose.e2e.yml does this for the nightly e2e droplet).
+    # The 0.1 release line from ghcr.io (see .github/workflows/docker-release.yml);
+    # AMOEBA_VERSION pins an exact release. To build from this checkout instead,
+    # replace `image:` with `build: .`.
+    image: ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.1}
     container_name: amoeba-orchestrator
     restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
     environment:
       - AMOEBA_LOCAL_JWT_SECRET=${AMOEBA_LOCAL_JWT_SECRET:?set AMOEBA_LOCAL_JWT_SECRET in your .env file}
       # Each app gets a network shared only with this container, which joins it.
