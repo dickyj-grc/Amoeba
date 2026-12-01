@@ -36,6 +36,18 @@ The orchestrator runs in Docker Compose with `docker-compose.dev.yml`, which pub
 
 By default it pulls `ghcr.io/dickyj-grc/amoeba:latest`. That image is `linux/amd64` only, so Apple Silicon runs it emulated; `--build` builds a native image from the checkout instead.
 
+## Docker connection
+
+The gateway reaches Docker the way the `docker` CLI does: `DOCKER_HOST` if set (`unix://`, `tcp://`, `http://`), else the local socket.
+
+[[src/state.rs#AppState#new]] uses bollard's `connect_with_defaults`; `connect_with_local_defaults` ignored `tcp://`, so a socket proxy only worked for the CLI-driven paths (compose, builds, pulls). `docker-compose.hardened.yml` puts `tecnativa/docker-socket-proxy` between the gateway and the socket; SECURITY.md lists the API sections it allows and why.
+
+## Private mode
+
+`docker-compose.tunnel.yml` reaches the gateway through Cloudflare Tunnel or OpenAI's Secure MCP Tunnel, with port 8080 bound to `127.0.0.1` only.
+
+Profiles `cloudflare` (`cloudflared`, `TUNNEL_TOKEN`) and `openai` (`tunnel-client` mounted from the host into a distroless image, pointed at `/mcp/hub`). `docs/private-mode.md` compares them with a public domain and covers sign-in through the OpenAI tunnel; [[gateway#Gateway#Cold start cap]] keeps cold starts under the tunnel's deadline.
+
 ## Quick start
 
 `docker-compose.quickstart.yml` runs the published image on port 8080 with the web console, so a first-time user needs one `docker compose up` and no checkout.
