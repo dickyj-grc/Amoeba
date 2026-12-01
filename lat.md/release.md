@@ -1,0 +1,59 @@
+# Release
+
+How a `vX.Y.Z` tag becomes signed multi-arch images on GHCR and static binaries on the GitHub release, and how users install and verify them.
+
+A maintainer tags the release commit and runs `gh release create vX.Y.Z`. Two workflows run on the tag: `docker-release.yml` (images, also on every push to `main`) and `release-binaries.yml` (binaries).
+
+## Images
+
+`ghcr.io/dickyj-grc/amoeba` (gateway and console), `amoeba-mcp` (MCP server, from `Dockerfile.mcp`) and `amoeba-db` are each published for `linux/amd64` and `linux/arm64`.
+
+Each platform builds natively: amd64 on `ubuntu-24.04`, arm64 on `ubuntu-24.04-arm`. QEMU was rejected because emulated release builds of the Rust crate take far too long. Each build pushes by digest only; a merge job per image then joins the two digests into one manifest list with `docker buildx imagetools create` and applies the tags.
+
+Base images are pinned (`rust:1.100-alpine3.22`, `alpine:3.22`) and kept current by Dependabot (`.github/dependabot.yml`). The gateway image has a `HEALTHCHECK` on `/healthz` using busybox `wget`.
+
+### Tags
+
+A `v1.2.3` tag pushes `:1.2.3`, `:1.2` and `:latest`; a push to `main` moves `:latest`. Pre-release tags (`v1.2.3-rc.1`) get only their exact tag.
+
+`:1.2` follows the newest patch of that minor, so deployments should pin it (the installer defaults to `0.1`). The nightly e2e builds its own `:sha-<commit>` image instead of using these (see [[e2e#What runs on the droplet]]).
+
+### Signing, SBOM and provenance
+
+Every per-platform image carries a BuildKit SBOM and `mode=max` SLSA provenance attestation, and the manifest list is signed with keyless cosign using the workflow's GitHub OIDC identity.
+
+The signature covers the manifest list digest, so it holds for every tag that points at it. Verify with:
+
+```bash
+cosign verify ghcr.io/dickyj-grc/amoeba:0.1 \
+  --certificate-identity-regexp '^https://github\.com/dickyj-grc/Amoeba/\.github/workflows/docker-release\.yml@refs/(heads/main|tags/v.*)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The SBOM and provenance can be read with `docker buildx imagetools inspect ghcr.io/dickyj-grc/amoeba:0.1 --format '{{ json .SBOM }}'` (or `.Provenance`).
+
+## Binaries
+
+`amoeba`, `amoeba-mcp` and `amoeba-admin` are attached to the GitHub release as one tarball per target: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` and `aarch64-apple-darwin`.
+
+The crate uses rustls and pure-Rust crypto (no OpenSSL), so the Linux builds are fully static musl binaries. Each target builds on a runner of its own architecture with the distro's `musl-gcc`, so neither `cross` nor cargo-dist is needed; the matrix is plain `cargo build`.
+
+Assets are `amoeba-<target>.tar.gz` (a directory with the three binaries, LICENSE and README) with a `.sha256` next to each, plus `sha256sums.txt` and `install-binaries.sh`. Every tarball also gets a GitHub build provenance attestation (`gh attestation verify amoeba-<target>.tar.gz --repo dickyj-grc/Amoeba`).
+
+If the release does not exist yet when the builds finish, the workflow creates it with generated notes; otherwise it uploads to it, replacing assets of the same name. `workflow_dispatch` with a `tag` input rebuilds an existing tag.
+
+## Installers
+
+Two scripts in `scripts/` install Amoeba without a checkout: one for a server, one for the binaries.
+
+### Server install
+
+`scripts/install.sh` sets up an Ubuntu or Debian VM in one command and also works as cloud-init user data.
+
+It installs Docker from Docker's apt repository when `docker compose` is missing, downloads `docker-compose.quickstart.yml` from `main` into `/opt/amoeba`, pins its image to `AMOEBA_VERSION` (default `0.1`), writes `AMOEBA_VERSION` and `AMOEBA_DOMAIN` to `/opt/amoeba/.env`, then pulls and runs `docker compose -p amoeba up -d`. It waits for `:8080` and prints how to read the admin password rather than the password itself. Running it again upgrades in place; state stays in the `amoeba-data` volume. It is the e2e cloud-init without the test parts (no clone, test Caddyfile or fixed secrets).
+
+### Binary install
+
+`scripts/install-binaries.sh` is a POSIX `sh` installer that picks the target from `uname`, downloads the tarball and its `.sha256`, checks it and installs the three binaries.
+
+`AMOEBA_VERSION` selects the release (`latest` by default, or an exact version such as `0.1.8`) and `AMOEBA_INSTALL_DIR` the directory (default `/usr/local/bin` if writable, else `~/.local/bin`).

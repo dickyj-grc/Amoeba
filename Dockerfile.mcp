@@ -1,24 +1,25 @@
 # Build stage
-FROM rust:1.85-slim-bookworm AS builder
+FROM rust:1.100-alpine3.22 AS builder
 
-RUN apt-get update && apt-get install -y pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
+WORKDIR /usr/src/amoeba
+RUN apk add --no-cache musl-dev build-base
 
-WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
-COPY src/ src/
+COPY src ./src
+# amoeba-mcp links the amoeba library, which embeds the app library.
+COPY library ./library
+COPY examples/app-packages ./examples/app-packages
 
-RUN cargo build --release --bin amoeba-mcp && \
-    cp target/release/amoeba-mcp /usr/local/bin/
+RUN cargo build --release --bin amoeba-mcp
 
 # Runtime stage
-FROM debian:bookworm-slim
+FROM alpine:3.22
 
-RUN apt-get update && apt-get install -y \
-    ca-certificates \
-    docker.io \
-    && rm -rf /var/lib/apt/lists/*
+# docker-cli + buildx: amoeba-mcp builds, pushes and inspects images through
+# the host's Docker socket. GNU tar for unpacking uploaded build contexts.
+RUN apk add --no-cache ca-certificates tzdata tar docker-cli docker-cli-buildx
 
-COPY --from=builder /usr/local/bin/amoeba-mcp /usr/local/bin/amoeba-mcp
+COPY --from=builder /usr/src/amoeba/target/release/amoeba-mcp /usr/local/bin/amoeba-mcp
 
 # The MCP server communicates over stdio, so no port is exposed.
 # It needs access to the Docker socket for builds and log access.
