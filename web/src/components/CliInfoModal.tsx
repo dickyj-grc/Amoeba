@@ -119,7 +119,7 @@ export const CliInfoModal: React.FC<CliInfoModalProps> = ({ isOpen, onClose }) =
             />
             {bearer && (
               <p className="mt-1 text-muted-foreground">
-                {ttlSeconds === 0 ? 'This token does not expire.' : `This token expires after ${lifetime.toLowerCase()}.`}
+                {`This token expires after ${lifetime.toLowerCase()}.`}
               </p>
             )}
             {error && <p className="mt-1 text-red-400">{error}</p>}

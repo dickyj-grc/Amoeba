@@ -67,11 +67,12 @@ export function downloadText(fileName: string, text: string, type = 'application
   URL.revokeObjectURL(url);
 }
 
-/** Lifetimes for the gateway MCP token. `0` does not expire. */
+/** Lifetimes for the gateway MCP token. It carries the user's roles, so it
+ *  always expires; the server accepts 1 minute to 366 days. */
 export const MCP_TOKEN_LIFETIMES: { label: string; seconds: number }[] = [
   { label: '30 days', seconds: 30 * 24 * 60 * 60 },
   { label: '90 days', seconds: 90 * 24 * 60 * 60 },
-  { label: 'Permanen', seconds: 0 },
+  { label: '1 year', seconds: 365 * 24 * 60 * 60 },
 ];
 
 /** Lifetimes offered when issuing a service token. The server accepts 1 minute to 366 days. */

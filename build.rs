@@ -12,7 +12,10 @@ fn main() {
     let index_path = root.join("library/index.json");
     println!("cargo:rerun-if-changed={}", index_path.display());
     println!("cargo:rerun-if-changed={}", root.join("library").display());
-    println!("cargo:rerun-if-changed={}", root.join("examples/app-packages").display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("examples/app-packages").display()
+    );
 
     let index = fs::read_to_string(&index_path).expect("read library/index.json");
     let mut packages = Vec::new();

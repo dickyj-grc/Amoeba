@@ -343,6 +343,6 @@ An upstream MCP reply may be a JSON object or an SSE `data:` line. The hub reads
 
 ### Console token
 
-The CLI & MCP button mints an admin token for `/mcp`, for 30 days, 90 days, or Permanen (no expiry). The one-hour sign-in token is not the one pasted into Claude.
+The CLI & MCP button mints a token for `/mcp` that lasts 30 days, 90 days or a year. It is distinct from the one-hour sign-in token, and it always expires because it carries the user's full roles.
 
-[[src/routing/auth.rs#issue_mcp_token]] signs it with the signed-in user's roles. [[web/src/components/CliInfoModal.tsx#CliInfoModal]] shows the `Bearer` value. A service row's Token button stays limited to that one service.
+`POST /admin/mcp-token` ([[src/routing/auth.rs#issue_mcp_token]]) signs it with the signed-in user's roles and accepts 1 minute to 366 days; there is no never-expiring option. [[web/src/components/CliInfoModal.tsx#CliInfoModal]] shows the `Bearer` value. A service row's Token button stays limited to that one service.

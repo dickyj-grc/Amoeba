@@ -78,7 +78,9 @@ async fn lists_installed_services_for_a_valid_token() {
         .await
         .unwrap();
     assert_eq!(init.status(), StatusCode::OK);
-    let init_body = axum::body::to_bytes(init.into_body(), usize::MAX).await.unwrap();
+    let init_body = axum::body::to_bytes(init.into_body(), usize::MAX)
+        .await
+        .unwrap();
     let init_json: serde_json::Value = serde_json::from_slice(&init_body).unwrap();
     assert_eq!(init_json["result"]["serverInfo"]["name"], "amoeba");
 
@@ -90,7 +92,9 @@ async fn lists_installed_services_for_a_valid_token() {
         .await
         .unwrap();
     assert_eq!(listed.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(listed.into_body(), usize::MAX).await.unwrap();
+    let body = axum::body::to_bytes(listed.into_body(), usize::MAX)
+        .await
+        .unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["result"]["tools"][0]["name"], "installed_services");
 }

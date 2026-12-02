@@ -195,7 +195,7 @@ async fn admin_can_revoke_a_token() {
 
 // @lat: [[gateway#Installed-service MCP#Console token]]
 #[tokio::test]
-async fn mcp_token_can_last_thirty_days_or_not_expire() {
+async fn mcp_token_lasts_thirty_days_and_always_expires() {
     let path = temp_users_file("mcp-token");
     seed_user(&path);
     let app = build_app(&path);
@@ -238,25 +238,25 @@ async fn mcp_token_can_last_thirty_days_or_not_expire() {
     let exp = issued["expires_at"].as_u64().unwrap();
     assert!(exp >= now + 30 * 24 * 60 * 60 - 5 && exp <= now + 30 * 24 * 60 * 60 + 5);
 
-    let never = app
-        .clone()
-        .oneshot(json_request(
-            "POST",
-            "/mcp-token",
-            Some(&session),
-            json!({"ttl_seconds": 0}),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(never.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(never.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let issued: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert!(issued.get("expires_at").is_none());
-    let token = issued["token"].as_str().unwrap();
+    let token = issued["token"].as_str().unwrap().to_string();
+
+    // No never-expiring admin tokens: 0 and anything over 366 days are refused.
+    for ttl in [0, 367 * 24 * 60 * 60] {
+        let refused = app
+            .clone()
+            .oneshot(json_request(
+                "POST",
+                "/mcp-token",
+                Some(&session),
+                json!({ "ttl_seconds": ttl }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "ttl {ttl}");
+    }
+
     let accepted = app
-        .oneshot(json_request("POST", "/revoke", Some(token), json!({})))
+        .oneshot(json_request("POST", "/revoke", Some(&token), json!({})))
         .await
         .unwrap();
     assert_eq!(accepted.status(), StatusCode::NO_CONTENT);

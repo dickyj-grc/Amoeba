@@ -162,6 +162,7 @@ async fn main() {
             post(build_app_image).get(build_status).delete(cancel_build),
         )
         .route("/apps/:name/token", post(issue_service_token))
+        .route("/mcp-token", post(issue_mcp_token))
         .route(
             "/apps/:name/tokens",
             axum::routing::get(list_service_tokens),

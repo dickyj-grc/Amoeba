@@ -43,10 +43,11 @@ pub async fn mcp_handler(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let claims = match crate::auth::middleware::verify_request_token(&state.jwt_engine, &headers).await {
-        Ok(claims) => claims,
-        Err(status) => return status_response(status),
-    };
+    let claims =
+        match crate::auth::middleware::verify_request_token(&state.jwt_engine, &headers).await {
+            Ok(claims) => claims,
+            Err(status) => return status_response(status),
+        };
     let auth = headers
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -107,9 +108,12 @@ fn protocol_of(request: &Value) -> String {
         .pointer("/params/protocolVersion")
         .and_then(|v| v.as_str())
     {
-        Some("2024-11-05" | "2025-03-26" | "2025-06-18") => {
-            request.pointer("/params/protocolVersion").unwrap().as_str().unwrap().to_string()
-        }
+        Some("2024-11-05" | "2025-03-26" | "2025-06-18") => request
+            .pointer("/params/protocolVersion")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string(),
         _ => PROTOCOL.to_string(),
     }
 }
@@ -155,7 +159,8 @@ async fn call_tool(
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
     if name == "installed_services" {
-        let text = serde_json::to_string_pretty(&service_summaries(&state, claims)).unwrap_or_default();
+        let text =
+            serde_json::to_string_pretty(&service_summaries(&state, claims)).unwrap_or_default();
         return Ok(tool_text(&text, false));
     }
 
@@ -167,13 +172,13 @@ async fn call_tool(
         catalog.services.get(service).cloned()
     };
     let Some(cfg) = cfg else {
-        return Ok(tool_text(&format!("service '{service}' is not installed"), true));
-    };
-    if !may_call(&cfg, claims, "add") && !cfg.public {
         return Ok(tool_text(
-            &format!("not allowed to call '{service}'"),
+            &format!("service '{service}' is not installed"),
             true,
         ));
+    };
+    if !may_call(&cfg, claims, "add") && !cfg.public {
+        return Ok(tool_text(&format!("not allowed to call '{service}'"), true));
     }
 
     if let Some(upstream_tool) = rest {
@@ -222,8 +227,16 @@ async fn mcp_call(
                 Ok(id) => id,
                 Err(error) => return Ok(tool_text(&error, true)),
             };
-            match forward(state, auth, service, &subpath, "POST", &request, session.as_deref())
-                .await
+            match forward(
+                state,
+                auth,
+                service,
+                &subpath,
+                "POST",
+                &request,
+                session.as_deref(),
+            )
+            .await
             {
                 Ok(reply) => reply,
                 Err(error) => return Ok(tool_text(&error, true)),
@@ -240,9 +253,10 @@ async fn mcp_call(
     if let Some(error) = rpc.get("error") {
         return Ok(tool_text(&error.to_string(), true));
     }
-    Ok(rpc.get("result").cloned().unwrap_or_else(|| {
-        tool_text(&String::from_utf8_lossy(&reply.body), false)
-    }))
+    Ok(rpc
+        .get("result")
+        .cloned()
+        .unwrap_or_else(|| tool_text(&String::from_utf8_lossy(&reply.body), false)))
 }
 
 async fn http_call(
@@ -255,7 +269,10 @@ async fn http_call(
         .get("method")
         .and_then(|m| m.as_str())
         .unwrap_or("GET");
-    let path = arguments.get("path").and_then(|p| p.as_str()).unwrap_or("/");
+    let path = arguments
+        .get("path")
+        .and_then(|p| p.as_str())
+        .unwrap_or("/");
     if method_of(method).is_none() {
         return Ok(tool_text(&format!("unsupported method '{method}'"), true));
     }
@@ -357,14 +374,16 @@ fn fingerprint(services: &[(String, ServiceConfig)]) -> String {
 fn fresh_tools(fingerprint: &str) -> Option<Vec<Value>> {
     let guard = cache().lock().ok()?;
     let cached = guard.as_ref()?;
-    (cached.fingerprint == fingerprint && cached.at.elapsed() < CACHE_TTL).then(|| cached.tools.clone())
+    (cached.fingerprint == fingerprint && cached.at.elapsed() < CACHE_TTL)
+        .then(|| cached.tools.clone())
 }
 
 fn session_of(service: &str) -> Option<String> {
-    cache()
-        .lock()
-        .ok()
-        .and_then(|guard| guard.as_ref().and_then(|c| c.sessions.get(service).cloned()))
+    cache().lock().ok().and_then(|guard| {
+        guard
+            .as_ref()
+            .and_then(|c| c.sessions.get(service).cloned())
+    })
 }
 
 fn store_tools(fingerprint: &str, tools: Vec<Value>, sessions: HashMap<String, String>) {
@@ -389,7 +408,9 @@ fn remember_session(service: &str, session: &str) {
     if let Ok(mut guard) = cache().lock()
         && let Some(cached) = guard.as_mut()
     {
-        cached.sessions.insert(service.to_string(), session.to_string());
+        cached
+            .sessions
+            .insert(service.to_string(), session.to_string());
     }
 }
 
@@ -406,7 +427,16 @@ async fn discover_mcp(
         "method": "tools/list",
         "params": {}
     });
-    let reply = forward(state, auth, service, &subpath, "POST", &request, session.as_deref()).await?;
+    let reply = forward(
+        state,
+        auth,
+        service,
+        &subpath,
+        "POST",
+        &request,
+        session.as_deref(),
+    )
+    .await?;
     if !reply.status.is_success() {
         return Err(format!(
             "{} {}",
@@ -445,7 +475,16 @@ async fn open_session(
             "clientInfo": { "name": "amoeba", "version": env!("CARGO_PKG_VERSION") }
         }
     });
-    let reply = forward(state.clone(), auth, service, subpath, "POST", &request, None).await?;
+    let reply = forward(
+        state.clone(),
+        auth,
+        service,
+        subpath,
+        "POST",
+        &request,
+        None,
+    )
+    .await?;
     if !reply.status.is_success() {
         return Err(format!(
             "could not start an MCP session: {} {}",
@@ -458,7 +497,16 @@ async fn open_session(
         "jsonrpc": "2.0",
         "method": "notifications/initialized"
     });
-    let _ = forward(state, auth, service, subpath, "POST", &note, session.as_deref()).await;
+    let _ = forward(
+        state,
+        auth,
+        service,
+        subpath,
+        "POST",
+        &note,
+        session.as_deref(),
+    )
+    .await;
     if let Some(session) = &session {
         remember_session(service, session);
     }
@@ -482,7 +530,17 @@ async fn forward(
     session: Option<&str>,
 ) -> Result<UpstreamReply, String> {
     let bytes = serde_json::to_vec(body).map_err(|e| e.to_string())?;
-    forward_raw_session(state, auth, service, subpath, method, Some(&bytes), session, true).await
+    forward_raw_session(
+        state,
+        auth,
+        service,
+        subpath,
+        method,
+        Some(&bytes),
+        session,
+        true,
+    )
+    .await
 }
 
 async fn forward_raw(
@@ -665,7 +723,9 @@ fn split_tool(name: &str) -> Option<(&str, Option<&str>)> {
         return None;
     }
     match name.split_once("__") {
-        Some((service, tool)) if !service.is_empty() && !tool.is_empty() => Some((service, Some(tool))),
+        Some((service, tool)) if !service.is_empty() && !tool.is_empty() => {
+            Some((service, Some(tool)))
+        }
         Some(_) => None,
         None => Some((name, None)),
     }
@@ -677,10 +737,15 @@ fn parse_rpc_body(content_type: &str, body: &[u8]) -> Result<Value, String> {
     if trimmed.is_empty() {
         return Err("empty MCP response".into());
     }
-    if content_type.contains("text/event-stream") || trimmed.starts_with("event:") || trimmed.contains("\ndata:") {
+    if content_type.contains("text/event-stream")
+        || trimmed.starts_with("event:")
+        || trimmed.contains("\ndata:")
+    {
         let mut last = None;
         for line in trimmed.lines() {
-            let Some(data) = line.strip_prefix("data:") else { continue };
+            let Some(data) = line.strip_prefix("data:") else {
+                continue;
+            };
             if let Ok(value) = serde_json::from_str::<Value>(data.trim()) {
                 last = Some(value);
             }
@@ -698,7 +763,10 @@ fn tool_text(text: &str, is_error: bool) -> Value {
 }
 
 fn rpc_ok(id: Option<Value>, result: Value) -> Response {
-    json_response(StatusCode::OK, json!({"jsonrpc": "2.0", "id": id, "result": result}))
+    json_response(
+        StatusCode::OK,
+        json!({"jsonrpc": "2.0", "id": id, "result": result}),
+    )
 }
 
 fn rpc_error(id: Option<Value>, code: i32, message: &str) -> Response {
@@ -732,7 +800,9 @@ mod tests {
     fn prefixes_upstream_tools_and_splits_them_back() {
         let tools = prefixed_tools(
             "playwright-mcp",
-            &[json!({"name": "browser_navigate", "description": "Open a URL", "inputSchema": {"type": "object"}})],
+            &[
+                json!({"name": "browser_navigate", "description": "Open a URL", "inputSchema": {"type": "object"}}),
+            ],
         );
         assert_eq!(tools[0]["name"], "playwright-mcp__browser_navigate");
         assert_eq!(
@@ -758,7 +828,10 @@ mod tests {
     #[test]
     fn rejects_paths_that_leave_the_service() {
         assert_eq!(safe_subpath("/health"), Some("health".into()));
-        assert_eq!(safe_subpath("forms/chromium/convert/url"), Some("forms/chromium/convert/url".into()));
+        assert_eq!(
+            safe_subpath("forms/chromium/convert/url"),
+            Some("forms/chromium/convert/url".into())
+        );
         assert_eq!(safe_subpath("../etc/passwd"), None);
         assert_eq!(safe_subpath("http://example"), None);
     }

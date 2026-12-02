@@ -178,9 +178,9 @@ class AmoebaApiClient {
     });
   }
 
-  /** Admin token for `/mcp`. `ttlSeconds` of 0 does not expire. */
-  public async issueMcpToken(ttlSeconds: number): Promise<{ token: string; expires_at?: number }> {
-    return this.request<{ token: string; expires_at?: number }>('/admin/mcp-token', {
+  /** Token with the signed-in user's roles for `/mcp`, valid for `ttlSeconds`. */
+  public async issueMcpToken(ttlSeconds: number): Promise<{ token: string; expires_at: number }> {
+    return this.request<{ token: string; expires_at: number }>('/admin/mcp-token', {
       method: 'POST',
       body: JSON.stringify({ ttl_seconds: ttlSeconds }),
     });
