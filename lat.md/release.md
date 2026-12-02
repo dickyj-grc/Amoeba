@@ -32,6 +32,12 @@ cosign verify ghcr.io/dickyj-grc/amoeba:0.1 \
 
 The SBOM and provenance can be read with `docker buildx imagetools inspect ghcr.io/dickyj-grc/amoeba:0.1 --format '{{ json .SBOM }}'` (or `.Provenance`).
 
+### Re-running a release
+
+A tag whose image run failed is finished with a manual run of the workflow on `main` (`gh workflow run docker-release.yml -f tag=v0.1.8`), never by moving the tag.
+
+Re-running the failed jobs would reuse the workflow file as it was at the tag, bug included. The manual run checks out the tag's code, builds it with the current workflow, and pushes `:X.Y.Z`, `:X.Y` and `:latest`, signed. Its certificate names `refs/heads/main`, which the verify pattern above already allows. Action versions must exist as tags: `sigstore/cosign-installer` publishes only full versions (`v4.1.4`), not a floating `v4`, which is what broke the first 0.1.8 run.
+
 ## Binaries
 
 `amoeba`, `amoeba-mcp` and `amoeba-admin` are attached to the GitHub release as one tarball per target: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` and `aarch64-apple-darwin`.
