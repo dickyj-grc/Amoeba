@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ExternalLink,
@@ -13,6 +13,7 @@ import {
 import { ServiceItem } from '../types/amoeba';
 import { api } from '../api/client';
 import { interfaceLabel } from '../lib/library';
+import { sleepLabel } from '../lib/services';
 
 interface ServicesTableProps {
   services: ServiceItem[];
@@ -36,6 +37,16 @@ export const ServicesTable: React.FC<ServicesTableProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [deletingName, setDeletingName] = useState<string | null>(null);
   const [approvingName, setApprovingName] = useState<string | null>(null);
+  // Ticks every second while a service is counting down to sleep, so the
+  // countdown moves between the 3-second refreshes.
+  const [nowSeconds, setNowSeconds] = useState(() => Date.now() / 1000);
+  const counting = services.some((s) => s.state.sleeps_at !== undefined);
+  useEffect(() => {
+    if (!counting) return;
+    setNowSeconds(Date.now() / 1000);
+    const tick = setInterval(() => setNowSeconds(Date.now() / 1000), 1000);
+    return () => clearInterval(tick);
+  }, [counting]);
 
   const handleApproveTools = async (name: string) => {
     setApprovingName(name);
@@ -178,6 +189,17 @@ export const ServicesTable: React.FC<ServicesTableProps> = ({
                   </td>
                   <td className="py-3.5 px-4">
                     {renderStatusBadge(service.state.phase)}
+                    {(() => {
+                      const label = sleepLabel(service, nowSeconds);
+                      return label ? (
+                        <p
+                          className="mt-1 text-[11px] font-mono text-muted-foreground"
+                          title="When the gateway scales this service to zero if no request comes. Any request restarts the timer."
+                        >
+                          {label}
+                        </p>
+                      ) : null;
+                    })()}
                     {service.state.error && (
                       <p className="mt-1 max-w-xs text-[11px] leading-snug text-red-400/90 break-words">
                         {service.state.error}

@@ -142,6 +142,24 @@ pub fn should_stop(
         )
 }
 
+/// When the reaper will put a running service to sleep, in Unix seconds, or
+/// `None` when nothing is counting down: no idle shutdown, not known to be
+/// running, requests in flight, or an MCP task holding it. The reaper sweeps
+/// every 10 seconds, so the stop lands up to 10 seconds after this.
+// @lat: [[gateway#Gateway#Service status#Sleep countdown]]
+pub fn sleeps_at(
+    running: Option<bool>,
+    active_connections: u64,
+    last_accessed_unix: u64,
+    cooldown_seconds: Option<u64>,
+    held_by_task: bool,
+) -> Option<u64> {
+    if running != Some(true) || active_connections > 0 || held_by_task {
+        return None;
+    }
+    cooldown_seconds.map(|c| last_accessed_unix.saturating_add(c))
+}
+
 /// Whether a service is currently occupying its machine's capacity budget:
 /// mid-request, recently accessed within its cooldown window, or always-on
 /// (no cooldown configured, i.e. a warm/stateful service the reaper never
@@ -197,6 +215,28 @@ mod tests {
     #[test]
     fn scales_to_zero_when_idle_past_cooldown() {
         assert!(should_scale_to_zero(0, 100, 200, 60));
+    }
+
+    #[test]
+    fn sleeps_at_counts_down_only_for_an_idle_running_service() {
+        assert_eq!(sleeps_at(Some(true), 0, 100, Some(60), false), Some(160));
+        assert_eq!(
+            sleeps_at(Some(true), 0, 100, None, false),
+            None,
+            "always on"
+        );
+        assert_eq!(sleeps_at(Some(true), 1, 100, Some(60), false), None, "busy");
+        assert_eq!(
+            sleeps_at(Some(true), 0, 100, Some(60), true),
+            None,
+            "task holds it"
+        );
+        assert_eq!(
+            sleeps_at(Some(false), 0, 100, Some(60), false),
+            None,
+            "asleep"
+        );
+        assert_eq!(sleeps_at(None, 0, 100, Some(60), false), None, "unknown");
     }
 
     #[test]

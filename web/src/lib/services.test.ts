@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sameServices, toServiceItem } from './services';
+import { sameServices, sleepLabel, toLocalSeconds, toServiceItem } from './services';
 import { ServiceItem } from '../types/amoeba';
 
 const item = (name: string, active_requests = 0): ServiceItem => ({
@@ -36,5 +36,42 @@ describe('toServiceItem', () => {
     expect(failed.state).toEqual({ phase: 'Error', active_requests: 2, error: 'nothing answered on port 8080' });
     expect(failed.port).toBe(9222);
     expect(failed.interface).toEqual({ type: 'mcp', path: '/mcp' });
+  });
+});
+
+describe('sleep countdown', () => {
+  const warm = (state: Partial<ServiceItem['state']>, cooldown?: number): ServiceItem => ({
+    name: 'svc',
+    state: { phase: 'Warm', active_requests: 0, ...state },
+    ...(cooldown !== undefined ? { settings: { cooldown_seconds: cooldown } } : {}),
+  });
+
+  it('counts down to the time the gateway gave', () => {
+    expect(sleepLabel(warm({ sleeps_at: 1000 }), 728)).toBe('Sleeps in 4:32');
+    expect(sleepLabel(warm({ sleeps_at: 10_000 }), 1000)).toBe('Sleeps in 2:30:00');
+    expect(sleepLabel(warm({ sleeps_at: 1000 }), 999.2)).toBe('Sleeps in 0:01');
+    expect(sleepLabel(warm({ sleeps_at: 1000 }), 1004)).toBe('Going to sleep…');
+  });
+
+  it('says why nothing counts down', () => {
+    expect(sleepLabel(warm({ held_by_task: true }), 0)).toBe('Held awake by a running task');
+    expect(sleepLabel(warm({}, 0), 0)).toBe('Always on');
+    expect(sleepLabel(warm({ active_requests: 2 }, 60), 0)).toBeUndefined();
+    expect(sleepLabel({ ...warm({ sleeps_at: 1000 }), state: { phase: 'Cold', active_requests: 0 } }, 0)).toBeUndefined();
+  });
+
+  it('moves the time onto the browser clock only for real skew', () => {
+    expect(toLocalSeconds(1060, 1000, 1000_400)).toBe(1060);
+    expect(toLocalSeconds(1060, 1000, 1030_000)).toBe(1090);
+    expect(toLocalSeconds(1060, undefined, 0)).toBe(1060);
+  });
+
+  it('reads the countdown from the status', () => {
+    const status = {
+      name: 'svc',
+      state: { state: 'ready', message: null, updated_at: 0 },
+      runtime: { running: true, active_requests: 0, last_request_at: 940, port: 80, public: false, sleeps_at: 1000, held_by_task: false, now: 950 },
+    } as any;
+    expect(toServiceItem(status, 950_000).state).toEqual({ phase: 'Warm', active_requests: 0, sleeps_at: 1000 });
   });
 });

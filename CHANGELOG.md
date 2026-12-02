@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Sleep countdown in the console:** a running service with an idle shutdown shows how long it has before it is scaled to zero ("Sleeps in 4:32"), "Held awake by a running task" while an MCP task keeps it up, or "Always on". `GET /admin/apps/<name>` adds `sleeps_at`, `held_by_task` and the gateway's `now` to `runtime`.
+
 ## 0.1.7 — 2026-11-30
 
 ### Upgrade notes

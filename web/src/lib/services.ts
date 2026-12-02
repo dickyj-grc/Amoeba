@@ -6,8 +6,34 @@ export function sameServices(a: ServiceItem[], b: ServiceItem[]): boolean {
   return a.length === b.length && JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** Moves a gateway timestamp onto the browser's clock. A gap under two
+ *  seconds is the gateway's whole-second clock and network delay, not skew,
+ *  and is ignored so refreshes give the same value and skip a re-render. */
+export function toLocalSeconds(gatewayAt: number, gatewayNow: number | undefined, localNowMs: number): number {
+  if (gatewayNow === undefined) return gatewayAt;
+  const skew = gatewayNow - localNowMs / 1000;
+  return Math.abs(skew) < 2 ? gatewayAt : Math.round(gatewayAt - skew);
+}
+
+/** What the table says about when a running service goes to sleep, at
+ *  `nowSeconds`, or nothing when it is not counting down. */
+// @lat: [[gateway#Gateway#Service status#Sleep countdown]]
+export function sleepLabel(item: ServiceItem, nowSeconds: number): string | undefined {
+  if (item.state.phase !== 'Warm') return undefined;
+  if (item.state.held_by_task) return 'Held awake by a running task';
+  if (item.state.active_requests > 0) return undefined;
+  const at = item.state.sleeps_at;
+  if (at === undefined) return item.settings?.cooldown_seconds === 0 ? 'Always on' : undefined;
+  const left = Math.ceil(at - nowSeconds);
+  if (left <= 0) return 'Going to sleep…';
+  const h = Math.floor(left / 3600);
+  const m = Math.floor((left % 3600) / 60);
+  const sec = String(left % 60).padStart(2, '0');
+  return h > 0 ? `Sleeps in ${h}:${String(m).padStart(2, '0')}:${sec}` : `Sleeps in ${m}:${sec}`;
+}
+
 /** Maps the gateway's status to how the table shows it. */
-export function toServiceItem(status: AppStatusResponse): ServiceItem {
+export function toServiceItem(status: AppStatusResponse, localNowMs: number = Date.now()): ServiceItem {
   const runtime = status.runtime;
   const lifecycle = status.state.state;
   const phase =
@@ -23,6 +49,10 @@ export function toServiceItem(status: AppStatusResponse): ServiceItem {
     state: {
       phase,
       active_requests: runtime?.active_requests ?? 0,
+      ...(runtime?.sleeps_at != null
+        ? { sleeps_at: toLocalSeconds(runtime.sleeps_at, runtime.now, localNowMs) }
+        : {}),
+      ...(runtime?.held_by_task ? { held_by_task: true } : {}),
       ...(lifecycle === 'error' && status.state.message ? { error: status.state.message } : {}),
     },
     ...(runtime ? { port: runtime.port, public: runtime.public } : {}),
