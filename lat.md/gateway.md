@@ -187,7 +187,9 @@ When the app answers the handshake with anything but `101`, the caller gets that
 
 ## Service status
 
-`GET /admin/apps/<name>` reports the install lifecycle (`installed`, `pulling`, `ready`, `error` with a message), a `runtime` block (`running`, `active_requests`, `last_request_at`, `port`, `public`) and the package's `interface`.
+`GET /admin/apps/<name>` reports the install lifecycle (`installed`, `pulling`, `ready`, `error` with a message), a `runtime` block and the package's `interface`.
+
+The `runtime` block has `running`, `active_requests`, `last_request_at`, `port`, `public`, and `sleeps_at`, `held_by_task` and `now` for the sleep countdown.
 
 It also reports the app's `source`, current `settings` and `overrides` (see [[deploy#App library#Name conflicts and settings]]).
 
@@ -200,6 +202,14 @@ The gateway records whether it last started or stopped each workload; `running` 
 [[src/lifecycle/container.rs#should_stop]] keeps the reaper from stopping a workload it already stopped. Before this, an idle service was "scaled to zero" again on every 10-second sweep.
 
 The proxy starts a workload on a fresh activation, and also whenever the gateway knows it stopped it. Without the second case an always-on service (no idle stop) counts as active forever, so after a stop, such as a restart for a settings change, its requests got 502 instead of starting it.
+
+### Sleep countdown
+
+The console shows how long an idle running service has before the gateway scales it to zero, so a coming cold start is visible.
+
+The status's `runtime` block carries `sleeps_at` (Unix seconds), `held_by_task` and the gateway's `now`. [[src/lifecycle/container.rs#sleeps_at]] sets `sleeps_at` only for a service known to be running, with an idle shutdown, no requests in flight and no MCP task holding it, so the console never counts down to a stop the reaper would skip. The reaper sweeps every 10 seconds, so the stop lands up to 10 seconds late; the console says "Going to sleep…" meanwhile.
+
+[[web/src/lib/services.ts#toLocalSeconds]] moves `sleeps_at` onto the browser's clock when the gateway's differs by 2 seconds or more; smaller gaps are rounding and delay, ignored so unchanged refreshes still skip a re-render. [[web/src/lib/services.ts#sleepLabel]] words it: "Sleeps in 4:32", "Held awake by a running task", or "Always on" when idle shutdown is off. The table ticks every second only while something counts down.
 
 ### Reloads keep app states
 

@@ -221,6 +221,13 @@ pub struct AppRuntimeStatus {
     /// The port the gateway sends traffic to.
     pub port: u16,
     pub public: bool,
+    /// Unix seconds when the gateway will scale the app to zero if no request
+    /// comes; absent when nothing is counting down.
+    pub sleeps_at: Option<u64>,
+    /// An MCP task is running or its result is uncollected, so the app stays up.
+    pub held_by_task: bool,
+    /// The gateway's clock, so the console can correct for its own.
+    pub now: u64,
 }
 
 pub async fn get_app_status(
@@ -248,17 +255,33 @@ fn app_status(state: &AppState, app_name: String) -> AppStatusResponse {
 
     let service = state.catalog.load().services.get(&app_name).cloned();
     let runtime = state.runtime_states.load().get(&app_name).cloned();
+    let now = crate::lifecycle::container::now_unix();
+    let running = runtime.as_ref().and_then(|r| r.is_running());
+    let active_requests = runtime
+        .as_ref()
+        .map_or(0, |r| r.active_connections.load(Ordering::Relaxed));
+    let held_by_task = running == Some(true) && state.tasks.holds(&app_name, now);
+    let sleeps_at = runtime.as_ref().and_then(|r| {
+        crate::lifecycle::container::sleeps_at(
+            running,
+            active_requests,
+            r.last_accessed_unix.load(Ordering::Relaxed),
+            service.as_ref().and_then(|s| s.placement.cooldown_seconds),
+            held_by_task,
+        )
+    });
     let runtime = AppRuntimeStatus {
-        running: runtime.as_ref().and_then(|r| r.is_running()),
-        active_requests: runtime
-            .as_ref()
-            .map_or(0, |r| r.active_connections.load(Ordering::Relaxed)),
+        running,
+        active_requests,
         last_request_at: runtime
             .as_ref()
             .filter(|r| r.has_activated.load(Ordering::Relaxed))
             .map(|r| r.last_accessed_unix.load(Ordering::Relaxed)),
         port: service.as_ref().map_or(0, |s| s.placement.port),
         public: service.as_ref().is_some_and(|s| s.public),
+        sleeps_at,
+        held_by_task,
+        now,
     };
 
     AppStatusResponse {

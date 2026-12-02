@@ -43,6 +43,9 @@ Production-ready on one VM: public HTTPS in one command, a private mode with no 
 - **Static release binaries** (`amoeba`, `amoeba-mcp`, `amoeba-admin`) for Linux x86_64/aarch64 (musl) and macOS aarch64 on every GitHub release, with checksums, build provenance and `scripts/install-binaries.sh`.
 - Base images pinned (`rust:1.100-alpine3.22`, `alpine:3.22`) and kept current by Dependabot (docker and GitHub Actions).
 - `CONTRIBUTING.md`.
+## Unreleased
+
+- **Sleep countdown in the console:** a running service with an idle shutdown shows how long it has before it is scaled to zero ("Sleeps in 4:32"), "Held awake by a running task" while an MCP task keeps it up, or "Always on". `GET /admin/apps/<name>` adds `sleeps_at`, `held_by_task` and the gateway's `now` to `runtime`.
 
 ## 0.1.7 — 2026-11-30
 

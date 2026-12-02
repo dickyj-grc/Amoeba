@@ -5,6 +5,11 @@ export interface AppLifecycleSnapshot {
   phase: 'Cold' | 'Warming' | 'Warm' | 'Error';
   active_requests: number;
   error?: string;
+  /** When the gateway will scale the service to zero if no request comes,
+   *  in Unix seconds on the browser's clock. Absent when nothing counts down. */
+  sleeps_at?: number;
+  /** An MCP task is running, or its result is uncollected, so it stays up. */
+  held_by_task?: boolean;
 }
 
 /** Where an installed app came from. */
@@ -65,6 +70,10 @@ export interface AppStatusResponse {
     last_request_at: number | null;
     port: number;
     public: boolean;
+    sleeps_at?: number | null;
+    held_by_task?: boolean;
+    /** The gateway's clock, Unix seconds. */
+    now?: number;
   };
   interface?: AppInterface;
   source?: AppSource;
