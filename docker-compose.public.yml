@@ -1,0 +1,59 @@
+# Amoeba on a public domain with built-in HTTPS: one command from an empty
+# VM to a URL ChatGPT and Claude can connect to.
+#
+# 1. Point a DNS A (and AAAA, if the VM has IPv6) record for your domain at
+#    this VM, and open ports 80 and 443. Certificates come from Let's Encrypt
+#    over TLS-ALPN-01 on 443; 80 only redirects to HTTPS.
+# 2. Run (the variable goes on the `docker compose` side of the pipe):
+#
+#   curl -fsSL https://raw.githubusercontent.com/dickyj-grc/Amoeba/main/docker-compose.public.yml \
+#     | AMOEBA_DOMAIN=mcp.example.com docker compose -p amoeba -f - up -d
+#
+# 3. Open https://mcp.example.com and sign in as `admin` (password:
+#    `docker exec amoeba cat /etc/amoeba/admin-password`). The console's
+#    "Connect ChatGPT or Claude" card has the connector URL.
+#
+# With a domain the OAuth server turns on at https://<domain>, so connectors
+# sign people in with one URL. AMOEBA_OAUTH_ENABLED=false keeps it off.
+# Uses the same container name and data volume as the quick start, so a
+# quick-start install switches over with this command and keeps its state.
+services:
+  amoeba:
+    image: ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.1}
+    container_name: amoeba
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      - AMOEBA_BOOTSTRAP=1
+      - AMOEBA_SELF_CONTAINER=amoeba
+      - AMOEBA_DOMAIN=${AMOEBA_DOMAIN:?set AMOEBA_DOMAIN to the DNS name that points at this VM}
+      # Optional: Let's Encrypt mails expiry warnings here.
+      - AMOEBA_ACME_EMAIL=${AMOEBA_ACME_EMAIL:-}
+      # 1 = Let's Encrypt staging (untrusted certificates) while testing DNS.
+      - AMOEBA_ACME_STAGING=${AMOEBA_ACME_STAGING:-0}
+      - RUST_LOG=info
+    ports:
+      - "443:443"
+      - "80:80"
+      # Plain HTTP for this host only (scripts, health checks); never public.
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    volumes:
+      # State and the certificate cache (/etc/amoeba/acme), kept across
+      # restarts so a restart never asks Let's Encrypt again.
+      - amoeba-data:/etc/amoeba
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - amoeba-net
+
+networks:
+  amoeba-net:
+    name: amoeba-net
+
+volumes:
+  amoeba-data:

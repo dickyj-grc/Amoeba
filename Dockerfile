@@ -8,7 +8,7 @@ COPY web ./
 RUN npm run build
 
 # --- Stage 2: Build Stage ---
-FROM rust:alpine AS builder
+FROM rust:1.100-alpine3.22 AS builder
 
 WORKDIR /usr/src/amoeba
 RUN apk add --no-cache musl-dev build-base
@@ -23,7 +23,7 @@ COPY examples/app-packages ./examples/app-packages
 RUN cargo build --release --bin amoeba --bin amoeba-admin
 
 # --- Stage 3: Minimal Runtime Stage ---
-FROM alpine:3.20
+FROM alpine:3.22
 
 WORKDIR /app
 
@@ -40,5 +40,8 @@ COPY --from=builder /usr/src/amoeba/target/release/amoeba-admin /usr/local/bin/a
 COPY --from=web /web/dist /app/console
 
 EXPOSE 8080
+
+# /healthz answers without auth; wget is busybox's, already in the base image.
+HEALTHCHECK CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
 
 CMD ["amoeba"]

@@ -60,6 +60,30 @@ This is a summary. `lat.md/` has the design notes and the tests that cover each 
 - **One SSRF guard** (`src/net/url_guard.rs`) for every URL someone else chooses, such as OAuth client metadata and Git build sources. It allows only HTTPS to public addresses, pins the connection to the address it checked, and follows no redirects.
 - **Rate limits** on failed sign-ins (per account and per address) and on requests per caller per service.
 
+## Least-privilege Docker access
+
+Amoeba starts and stops your apps as sibling containers, so the gateway needs the Docker API. The quick start mounts the Docker socket, which is root on the host for anyone who takes over the gateway. `docker-compose.hardened.yml` puts [`tecnativa/docker-socket-proxy`](https://github.com/Tecnativa/docker-socket-proxy) in between: the gateway gets `DOCKER_HOST=tcp://socket-proxy:2375` and no socket, the proxy mounts the socket read-only, and the two share an `internal` network that nothing else is on.
+
+```bash
+docker compose -p amoeba -f docker-compose.quickstart.yml -f docker-compose.hardened.yml up -d
+```
+
+What the proxy allows, and why:
+
+| API section | Needed for |
+| ----------- | ---------- |
+| `CONTAINERS` | Creating, inspecting, starting and removing app containers: scale-to-zero, installs, settings changes, uninstall. |
+| `ALLOW_START`, `ALLOW_STOP` | Waking an app on its first request and stopping it when idle. |
+| `IMAGES` | Pulling an app's image, and reading its user and ports for the sandbox and the "not ready" message. |
+| `NETWORKS` | Each sandboxed app's own network, joining the gateway to it, the shared egress network, and removing them on uninstall. |
+| `POST` | Every write above. Without it the API is read-only. |
+| `BUILD` | Source builds only. Off unless you set `AMOEBA_SOCKET_PROXY_BUILD=1`. The image's `docker` CLI has no BuildKit plugin, so `docker build` uses the classic `/build` endpoint and needs nothing else. |
+| `VOLUMES` | Compose apps only. Off unless you set `AMOEBA_SOCKET_PROXY_VOLUMES=1`. `docker compose` lists the project's volumes on every `stop`, `start` and `down`, so without it a compose app starts once but cannot be scaled to zero or uninstalled. |
+
+Off: `EXEC`, `SECRETS`, `AUTH`, `SWARM`, `SYSTEM`, `INFO`, `ALLOW_RESTARTS`, and everything else the proxy knows. The gateway never runs a command inside a container, never restarts one (it stops and starts), and never reads registry credentials through the API. `docker compose` asks for `INFO` but carries on without it.
+
+The honest limit: with `POST` and `CONTAINERS` on, a compromised gateway can still create a container, including a privileged one that mounts the host's disk. The proxy filters by API path, not by what a request asks for. It closes `exec` into your other containers, secrets, swarm and system-wide calls, and it keeps the socket itself off the gateway's filesystem, but it is a smaller door, not a locked one. Amoeba's own code refuses unsafe settings (`src/lifecycle/sandbox.rs` drops all capabilities and runs apps as non-root by default). A later step is a proxy that also checks labels, so the gateway can create and touch only containers labelled `amoeba.managed=true` (app containers carry `amoeba.spec` today, not that label yet).
+
 ## Deployment checklist
 
 - Put Amoeba behind TLS. Set `oauth.public_url` to the HTTPS address users reach.

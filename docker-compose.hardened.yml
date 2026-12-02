@@ -1,0 +1,59 @@
+# Least-privilege Docker access: the gateway talks to Docker through a socket
+# proxy that allows only the API sections Amoeba uses, instead of holding the
+# Docker socket itself. An overlay for docker-compose.quickstart.yml:
+#
+#   docker compose -p amoeba -f docker-compose.quickstart.yml \
+#     -f docker-compose.hardened.yml up -d
+#
+# Source builds and compose apps are off; turn them on with
+#   AMOEBA_SOCKET_PROXY_BUILD=1 AMOEBA_SOCKET_PROXY_VOLUMES=1 docker compose ... up -d
+#
+# Needs Docker Compose 2.24 or later (for `!override`). What each section is
+# for, and what this does not protect against: SECURITY.md.
+services:
+  amoeba:
+    environment:
+      - DOCKER_HOST=tcp://socket-proxy:2375
+    # Replaces the base file's volumes: the Docker socket is not mounted.
+    volumes: !override
+      - amoeba-data:/etc/amoeba
+    depends_on:
+      - socket-proxy
+    networks:
+      - amoeba-net
+      - docker-api
+
+  socket-proxy:
+    image: tecnativa/docker-socket-proxy:v0.4.2
+    container_name: amoeba-socket-proxy
+    restart: unless-stopped
+    environment:
+      # On: what starting, stopping, installing and uninstalling apps uses.
+      - CONTAINERS=1
+      - IMAGES=1
+      - NETWORKS=1
+      - POST=1
+      - ALLOW_START=1
+      - ALLOW_STOP=1
+      # Opt in: source builds (`docker build`).
+      - BUILD=${AMOEBA_SOCKET_PROXY_BUILD:-0}
+      # Opt in: compose apps. `docker compose` lists the project's volumes on
+      # every stop, start and down, so without this they cannot scale to zero.
+      - VOLUMES=${AMOEBA_SOCKET_PROXY_VOLUMES:-0}
+      # Off: never needed by Amoeba.
+      - EXEC=0
+      - SECRETS=0
+      - AUTH=0
+      - SWARM=0
+      - SYSTEM=0
+      - INFO=0
+      - ALLOW_RESTARTS=0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - docker-api
+
+networks:
+  # Only the gateway and the proxy are on it, and it has no route out.
+  docker-api:
+    internal: true

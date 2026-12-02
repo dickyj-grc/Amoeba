@@ -1,0 +1,29 @@
+version: 2
+updates:
+  # Base images in Dockerfile and Dockerfile.mcp (rust:<ver>-alpine3.22, alpine:3.22, node).
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+    groups:
+      base-images:
+        patterns: [ "*" ]
+
+  - package-ecosystem: docker
+    directory: /services/amoeba-db
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+    groups:
+      actions:
+        patterns: [ "*" ]

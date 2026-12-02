@@ -31,7 +31,8 @@ pub fn spawn_reaper_thread(state: Arc<AppState>) {
                 if should_stop(runtime.is_running(), active, last, now, cooldown) {
                     // An MCP task still running (or a result not collected
                     // yet) keeps the app up, or the result would be lost.
-                    if state.tasks.holds(name, now) {
+                    // A cold start still running would be undone.
+                    if state.tasks.holds(name, now) || runtime.start_in_flight() {
                         continue;
                     }
                     info!(

@@ -245,6 +245,11 @@ impl TaskTracker {
         count
     }
 
+    /// Writes the open tasks to disk now, e.g. on shutdown.
+    pub fn flush(&self) {
+        self.persist();
+    }
+
     /// Forgets a service's tasks, e.g. when it is uninstalled.
     pub fn forget(&self, service: &str) {
         if self.lock().remove(service).is_some() {

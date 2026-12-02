@@ -7,5 +7,6 @@ pub mod lifecycle;
 pub mod metering;
 pub mod net;
 pub mod oauth;
+pub mod ops;
 pub mod routing;
 pub mod state;

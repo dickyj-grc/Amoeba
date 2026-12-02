@@ -1,6 +1,6 @@
 [package]
 name = "amoeba"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 description = "Edge-aware, scale-to-zero L7 application and compute gateway"
 license = "MIT"
@@ -19,8 +19,13 @@ path = "src/bin/amoeba-mcp.rs"
 axum = { version = "0.7", features = ["macros", "multipart"] }
 tokio = { version = "1.38", features = ["full"] }
 # WebSocket pass-through: take over the caller's connection after the upgrade.
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+hyper = { version = "1", features = ["http1", "http2", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "server-graceful", "service", "http1", "http2"] }
+# Built-in HTTPS: Let's Encrypt certificates over TLS-ALPN-01, on ring like the
+# rest of the TLS stack (no aws-lc, so musl builds stay simple).
+rustls-acme = { version = "0.15", default-features = false, features = ["ring", "tls12", "webpki-roots"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 httparse = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -31,6 +36,9 @@ age = "0.10"
 arc-swap = "1.7"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 tempfile = "3"
+# amoeba-admin doctor reads the cached certificate's expiry.
+x509-parser = "0.18"
+pem = "3"
 walkdir = "2"
 notify = "6.1"
 jsonwebtoken = { version = "10.3", features = ["rust_crypto"] }
@@ -38,6 +46,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "mul
 futures-util = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.5", features = ["trace", "fs"] }
 argon2 = "0.5"
 rand_core = { version = "0.6", features = ["getrandom"] }
@@ -54,4 +63,4 @@ url = "2"
 
 [dev-dependencies]
 tokio-tungstenite = "0.24"
-tower = { version = "0.5", features = ["util"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }

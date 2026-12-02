@@ -8,12 +8,25 @@
 # (`docker exec amoeba cat /etc/amoeba/admin-password`).
 #
 # State (signing secret, users, service catalog) lives in the `amoeba-data`
-# volume. For TLS and a public hostname, use docker-compose.yml with Caddy.
+# volume. For HTTPS on a public domain, use docker-compose.public.yml (same
+# container and volume, so you can switch to it later).
+#
+# The image follows the 0.1 release line; set AMOEBA_VERSION (e.g. 0.1.8) on
+# the `docker compose` side of the pipe to pin an exact release.
 services:
   amoeba:
-    image: ghcr.io/dickyj-grc/amoeba:latest
+    image: ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.1}
     container_name: amoeba
     restart: unless-stopped
+    # SIGTERM lets open requests finish (AMOEBA_DRAIN_SECONDS, 25 s) before
+    # Docker kills the process; app containers keep running across upgrades.
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
     environment:
       # First run: generate a signing secret, an admin user and an empty
       # catalog in /etc/amoeba. Existing state is never changed.

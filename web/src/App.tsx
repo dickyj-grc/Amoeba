@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from './api/client';
 import { CliInfoModal } from './components/CliInfoModal';
+import { ConnectCard } from './components/ConnectCard';
 import { ConnectionsModal } from './components/ConnectionsModal';
 import { UsersModal } from './components/UsersModal';
 import { DeployModal } from './components/DeployModal';
@@ -98,6 +99,7 @@ export const App: React.FC = () => {
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {isAuthenticated && <ConnectCard />}
         <StatsCards services={services} isLoading={isLoading && services.length === 0} />
 
         <ServicesTable

@@ -1,0 +1,144 @@
+name: Release binaries
+
+# Builds amoeba, amoeba-mcp and amoeba-admin for Linux (static musl, x86_64 and
+# aarch64) and macOS (aarch64) and attaches them to the GitHub release for the
+# tag. The release is normally created by hand (`gh release create vX.Y.Z`);
+# if it does not exist yet when the builds finish, it is created here and can
+# be edited afterwards. scripts/install-binaries.sh installs these assets.
+# See lat.md/release.md.
+
+on:
+  push:
+    tags: [ "v*.*.*" ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and upload (e.g. v0.1.8)
+        required: true
+
+concurrency:
+  group: release-binaries-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+          - target: aarch64-apple-darwin
+            runner: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # Each Linux target builds on a runner of its own architecture, so the
+      # distro's musl-gcc is enough for ring's C code; no cross toolchain.
+      - name: Install musl tools
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          echo "CC_${TARGET//-/_}=musl-gcc" >> "$GITHUB_ENV"
+
+      - name: Build
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: >-
+          cargo build --release --locked --target ${{ matrix.target }}
+          --bin amoeba --bin amoeba-mcp --bin amoeba-admin
+
+      - name: Package
+        id: package
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          name="amoeba-${TARGET}"
+          mkdir -p "dist/${name}"
+          for bin in amoeba amoeba-mcp amoeba-admin; do
+            cp "target/${TARGET}/release/${bin}" "dist/${name}/"
+          done
+          cp LICENSE README.md "dist/${name}/"
+          file "dist/${name}/amoeba"
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          (cd dist && shasum -a 256 "${name}.tar.gz" > "${name}.tar.gz.sha256")
+          cat "dist/${name}.tar.gz.sha256"
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: binaries-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: attach to release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      # Build provenance attestations (`gh attestation verify`).
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Download binaries
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: binaries-*
+          merge-multiple: true
+
+      - name: Checksums and installer
+        run: |
+          cd dist
+          cat ./*.tar.gz.sha256 > sha256sums.txt
+          cp ../scripts/install-binaries.sh install-binaries.sh
+          ls -l
+
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/*.tar.gz
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            prerelease=""
+            case "$TAG" in *-*) prerelease="--prerelease" ;; esac
+            # Lost a race with `gh release create`? Fall through to upload.
+            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes $prerelease \
+              || gh release view "$TAG" > /dev/null
+          fi
+          gh release upload "$TAG" --clobber dist/*.tar.gz dist/*.tar.gz.sha256 \
+            dist/sha256sums.txt dist/install-binaries.sh

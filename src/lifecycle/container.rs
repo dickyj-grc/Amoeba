@@ -1,7 +1,9 @@
 //! Container start/stop, active connection counting, cooldown timers.
 
-use std::sync::RwLock;
+use futures_util::FutureExt;
+use futures_util::future::{BoxFuture, Shared};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -26,7 +28,24 @@ pub struct ServiceRuntimeState {
     /// `RUN_UNKNOWN`/`RUN_RUNNING`/`RUN_STOPPED`. Unknown until the first
     /// start or stop, e.g. after a gateway restart with containers still up.
     run_state: AtomicU8,
+    /// The cold start in progress, if any. Requests that arrive while it
+    /// runs wait on the same start instead of starting the workload again,
+    /// and it keeps going after they give up (see [`begin_or_join_start`]).
+    starting: Mutex<Option<ColdStartFuture>>,
 }
+
+/// How a cold start (driver start, then the readiness wait) ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ColdStart {
+    Ready,
+    /// The driver could not start the workload; the error text.
+    StartFailed(String),
+    /// Started, but nothing answered on the port within the readiness budget.
+    NotReady,
+}
+
+/// A cold start that any number of requests can wait on.
+pub type ColdStartFuture = Shared<BoxFuture<'static, ColdStart>>;
 
 const RUN_UNKNOWN: u8 = 0;
 const RUN_RUNNING: u8 = 1;
@@ -40,7 +59,13 @@ impl ServiceRuntimeState {
             has_activated: AtomicBool::new(false),
             resolved_host: RwLock::new(None),
             run_state: AtomicU8::new(RUN_UNKNOWN),
+            starting: Mutex::new(None),
         }
+    }
+
+    /// Whether a cold start is running right now.
+    pub fn start_in_flight(&self) -> bool {
+        self.starting.lock().unwrap().is_some()
     }
 
     pub fn mark_running(&self) {
@@ -111,6 +136,55 @@ pub async fn wait_until_ready(host: &str, port: u16) -> bool {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+}
+
+/// The longest a request waits for a cold start before it gets a retryable
+/// answer, from `AMOEBA_COLD_START_MAX_WAIT_SECS` (default 100 s). Tunnels
+/// and AI clients drop a request after about two minutes (OpenAI's tunnel
+/// at 120 s), so the default answers well before that.
+pub fn cold_start_max_wait() -> Duration {
+    let secs = std::env::var("AMOEBA_COLD_START_MAX_WAIT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|s| *s > 0)
+        .unwrap_or(DEFAULT_COLD_START_MAX_WAIT_SECS);
+    Duration::from_secs(secs)
+}
+
+pub const DEFAULT_COLD_START_MAX_WAIT_SECS: u64 = 100;
+
+/// The `Retry-After` a request gets when its cold start outlasts
+/// [`cold_start_max_wait`].
+pub const COLD_START_RETRY_AFTER_SECS: u64 = 5;
+
+/// Joins the cold start already running for this workload, or begins one
+/// with `begin`. The start runs on its own task, so it finishes even when
+/// every request waiting on it has given up; a retry then finds the
+/// workload ready instead of starting it again.
+pub fn begin_or_join_start(
+    runtime: &Arc<ServiceRuntimeState>,
+    begin: impl FnOnce() -> BoxFuture<'static, ColdStart>,
+) -> ColdStartFuture {
+    let mut slot = runtime.starting.lock().unwrap();
+    if let Some(start) = slot.as_ref() {
+        return start.clone();
+    }
+    let start = begin().shared();
+    *slot = Some(start.clone());
+    drop(slot);
+
+    let driven = start.clone();
+    let runtime = runtime.clone();
+    tokio::spawn(async move {
+        driven.await;
+        *runtime.starting.lock().unwrap() = None;
+    });
+    start
+}
+
+/// Waits up to `max` for a cold start. `None` means it is still running.
+pub async fn wait_for_start(start: ColdStartFuture, max: Duration) -> Option<ColdStart> {
+    timeout(max, start).await.ok()
 }
 
 /// Decides whether an idle service should be scaled down to zero.
@@ -184,6 +258,58 @@ pub fn is_occupying_capacity(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // @lat: [[gateway#Gateway#Cold start cap#Slow starts answer retryably]]
+    #[tokio::test]
+    async fn a_slow_start_gives_up_waiting_but_keeps_running() {
+        let runtime = Arc::new(ServiceRuntimeState::new());
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let start = begin_or_join_start(&runtime, || {
+            async move {
+                let _ = released.await;
+                ColdStart::Ready
+            }
+            .boxed()
+        });
+        assert_eq!(
+            wait_for_start(start, Duration::from_millis(20)).await,
+            None,
+            "the wait is capped"
+        );
+        assert!(runtime.start_in_flight(), "the start keeps going");
+
+        // A retry joins the same start instead of beginning another.
+        let retry = begin_or_join_start(&runtime, || {
+            async { ColdStart::StartFailed("started twice".into()) }.boxed()
+        });
+        release.send(()).unwrap();
+        assert_eq!(
+            wait_for_start(retry, Duration::from_secs(5)).await,
+            Some(ColdStart::Ready)
+        );
+        for _ in 0..100 {
+            if !runtime.start_in_flight() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!runtime.start_in_flight(), "a finished start is cleared");
+    }
+
+    // @lat: [[gateway#Gateway#Cold start cap#Wait bound is configurable]]
+    #[test]
+    fn cold_start_max_wait_reads_env_with_default() {
+        // One test owns the variable, so parallel tests don't race on it.
+        unsafe { std::env::remove_var("AMOEBA_COLD_START_MAX_WAIT_SECS") };
+        assert_eq!(cold_start_max_wait(), Duration::from_secs(100));
+        unsafe { std::env::set_var("AMOEBA_COLD_START_MAX_WAIT_SECS", "45") };
+        assert_eq!(cold_start_max_wait(), Duration::from_secs(45));
+        unsafe { std::env::set_var("AMOEBA_COLD_START_MAX_WAIT_SECS", "0") };
+        assert_eq!(cold_start_max_wait(), Duration::from_secs(100));
+        unsafe { std::env::set_var("AMOEBA_COLD_START_MAX_WAIT_SECS", "soon") };
+        assert_eq!(cold_start_max_wait(), Duration::from_secs(100));
+        unsafe { std::env::remove_var("AMOEBA_COLD_START_MAX_WAIT_SECS") };
+    }
 
     #[test]
     fn new_state_starts_with_no_active_connections() {

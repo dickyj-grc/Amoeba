@@ -2,6 +2,18 @@
 bind_addr = "127.0.0.1:8080"
 mode = "standalone"
 
+# Built-in HTTPS for a public domain (AMOEBA_DOMAIN does the same without a
+# config file). Leave it out when Caddy or another proxy terminates TLS.
+# With a domain, [oauth] defaults to enabled with public_url = https://<domain>
+# in local_jwt mode; set enabled = false there to keep it off.
+# [server.tls]
+# domain = "mcp.example.com"            # DNS must point here first
+# acme_email = "ops@example.com"        # optional expiry warnings
+# acme_cache_dir = "/etc/amoeba/acme"   # certificates, reused across restarts
+# staging = false                       # true while testing DNS
+# https_bind_addr = "0.0.0.0:443"
+# http_redirect_bind_addr = "0.0.0.0:80"  # "" turns the redirect off
+
 [auth]
 # Modes: "local_jwt" or "jwks"
 mode = "jwks"

@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.1.8 — 2026-12-02
+
+Production-ready on one VM: public HTTPS in one command, a private mode with no open ports, narrower Docker access, health checks and safe upgrades, and signed multi-arch releases.
+
+### Upgrade notes
+
+- **Compose files pull `ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.1}`** instead of `:latest` (quick start) or building from source (`docker-compose.yml`). The `:0.1` tag is created by the release workflow from this release on. Set `AMOEBA_VERSION` to pin an exact release.
+- **The Caddyfile reads its site name from `AMOEBA_DOMAIN`** (in `.env`) instead of a hand-edited domain; unset, it is `localhost`. A Caddyfile you edited by hand keeps working. With Caddy in front, `AMOEBA_DOMAIN` goes to Caddy only, never to the gateway.
+- **The gateway now honours a `tcp://` `DOCKER_HOST`.** Before, it always used the local socket; if you set `DOCKER_HOST` to something else for other tools, the gateway now follows it.
+
+### Public HTTPS in one command
+
+- **Built-in HTTPS:** `AMOEBA_DOMAIN` (or `[server.tls] domain`) serves HTTPS for that name with a Let's Encrypt certificate over TLS-ALPN-01, so only port 443 must be open; port 80 redirects. Certificates are cached in `/etc/amoeba/acme` (owner-only) and reused across restarts. `AMOEBA_ACME_EMAIL`, `AMOEBA_ACME_STAGING`, `AMOEBA_ACME_CACHE_DIR`, `AMOEBA_HTTPS_BIND` and `AMOEBA_HTTP_REDIRECT_BIND` tune it.
+- **A domain turns on the OAuth server** at `https://<domain>`, so ChatGPT and Claude connectors sign in with one URL; `[oauth] enabled = false` or `AMOEBA_OAUTH_ENABLED=false` keeps it off.
+- **`docker-compose.public.yml`**: `curl … | AMOEBA_DOMAIN=mcp.example.com docker compose -p amoeba -f - up -d`. Same container and volume as the quick start.
+- **Console: "Connect ChatGPT or Claude"** card with the hub URL and a copy button (`GET /admin/server`).
+- `scripts/install.sh`: one command on a fresh Ubuntu/Debian VM, or as cloud-init user data (`AMOEBA_VERSION`, `AMOEBA_DOMAIN`, `AMOEBA_ACME_EMAIL`).
+
+### Private mode: no open ports
+
+- **`docker-compose.tunnel.yml`** with `cloudflare` (Cloudflare Tunnel) and `openai` (OpenAI Secure MCP Tunnel) profiles; the gateway's port is bound to localhost only. Guide, sign-in options and every port, key and limit in `docs/private-mode.md`.
+- **Cold starts never hold a request longer than `AMOEBA_COLD_START_MAX_WAIT_SECS`** (default 100 s, under the OpenAI tunnel's 120 s deadline). Plain HTTP gets 503 `cold-start-pending` with `Retry-After`; the hub's `call_tool` gets retryable JSON-RPC error `-32001`. The app keeps starting, and retries join that start instead of starting it twice.
+- "App not ready" 503s now carry `Retry-After`.
+
+### Least-privilege Docker access
+
+- **`docker-compose.hardened.yml`**: the gateway reaches Docker through `tecnativa/docker-socket-proxy` on an internal network, with no socket mounted. Containers, images, networks, start and stop are on; exec, secrets, swarm, system, volumes and the rest return 403. Source builds (`AMOEBA_SOCKET_PROXY_BUILD=1`) and compose apps (`AMOEBA_SOCKET_PROXY_VOLUMES=1`) are opt-in.
+- `SECURITY.md` lists each API section that is on, the feature that needs it, and the limit that remains.
+
+### Health checks, upgrades and backups
+
+- **`/healthz`** (process up) and **`/readyz`** (catalog loads, JWKS keys cached, Docker answers when used), unauthenticated. The image has a `HEALTHCHECK`; Compose files have health checks, and Caddy waits for a healthy gateway. The nightly e2e waits on `/readyz`.
+- **Graceful shutdown:** on SIGTERM the gateway stops accepting, drains open requests for `AMOEBA_DRAIN_SECONDS` (25 s), writes open MCP tasks to disk, and leaves app containers running. Compose sets `stop_grace_period: 30s`.
+- **`amoeba-admin backup` / `restore`**: the whole state directory as one age-encrypted file (passphrase or age key; never unencrypted; `-` for stdout/stdin).
+- **`amoeba-admin doctor`**: checks the config, signing secret, file permissions, Docker access (warns on the raw socket), Docker version skew and the certificate cache.
+
+### Releases
+
+- Images for **linux/amd64 and linux/arm64**, built natively, **signed with keyless cosign**, with **SBOM and SLSA provenance**; new `:X.Y` tags.
+- New image **`ghcr.io/dickyj-grc/amoeba-mcp`**; `Dockerfile.mcp` now builds (it missed the embedded app library) and moves to Alpine.
+- **Static release binaries** (`amoeba`, `amoeba-mcp`, `amoeba-admin`) for Linux x86_64/aarch64 (musl) and macOS aarch64 on every GitHub release, with checksums, build provenance and `scripts/install-binaries.sh`.
+- Base images pinned (`rust:1.100-alpine3.22`, `alpine:3.22`) and kept current by Dependabot (docker and GitHub Actions).
+- `CONTRIBUTING.md`.
 ## Unreleased
 
 - **Sleep countdown in the console:** a running service with an idle shutdown shows how long it has before it is scaled to zero ("Sleeps in 4:32"), "Held awake by a running task" while an MCP task keeps it up, or "Always on". `GET /admin/apps/<name>` adds `sleeps_at`, `held_by_task` and the gateway's `now` to `runtime`.

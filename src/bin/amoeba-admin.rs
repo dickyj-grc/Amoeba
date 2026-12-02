@@ -1,12 +1,17 @@
-//! Local admin CLI for managing `/etc/amoeba/users.json`.
+//! Local admin CLI: users in `/etc/amoeba/users.json`, encrypted backups of
+//! `/etc/amoeba`, and a setup check.
 //!
 //! Usage:
 //!   amoeba-admin add-user <username> <password> --roles r1,r2 --org <org_id> [--users-file <path>]
 //!   amoeba-admin delete-user <username> [--users-file <path>]
 //!   amoeba-admin update-user <username> [--password <new>] [--roles r1,r2] [--org <org_id>] [--users-file <path>]
+//!   amoeba-admin backup <file|-> [--dir /etc/amoeba] [--passphrase-file <f> | --recipient <age1…>]
+//!   amoeba-admin restore <file|-> [--dir /etc/amoeba] [--passphrase-file <f> | --identity <keyfile>] [--force]
+//!   amoeba-admin doctor [--dir /etc/amoeba] [--no-docker]
 
 use amoeba::auth::users::UserStore;
 use std::env;
+use std::io::{Read, Write};
 use std::process::ExitCode;
 
 const DEFAULT_USERS_FILE: &str = "/etc/amoeba/users.json";
@@ -18,6 +23,9 @@ fn main() -> ExitCode {
         Some("add-user") => run_add_user(&args[1..]),
         Some("delete-user") => run_delete_user(&args[1..]),
         Some("update-user") => run_update_user(&args[1..]),
+        Some("backup") => run_backup(&args[1..]),
+        Some("restore") => run_restore(&args[1..]),
+        Some("doctor") => return run_doctor(&args[1..]),
         _ => {
             print_usage();
             return ExitCode::FAILURE;
@@ -38,7 +46,12 @@ fn print_usage() {
         "Usage:\n\
          \x20 amoeba-admin add-user <username> <password> --roles r1,r2 --org <org_id> [--users-file <path>]\n\
          \x20 amoeba-admin delete-user <username> [--users-file <path>]\n\
-         \x20 amoeba-admin update-user <username> [--password <new>] [--roles r1,r2] [--org <org_id>] [--users-file <path>]"
+         \x20 amoeba-admin update-user <username> [--password <new>] [--roles r1,r2] [--org <org_id>] [--users-file <path>]\n\
+         \x20 amoeba-admin backup <file|-> [--dir /etc/amoeba] [--passphrase-file <f> | --recipient <age1...>]\n\
+         \x20 amoeba-admin restore <file|-> [--dir /etc/amoeba] [--passphrase-file <f> | --identity <keyfile>] [--force]\n\
+         \x20 amoeba-admin doctor [--dir /etc/amoeba] [--no-docker]\n\
+         \n\
+         backup/restore read the passphrase from AMOEBA_BACKUP_PASSPHRASE when no key option is given."
     );
 }
 
@@ -195,4 +208,189 @@ mod tests {
         let err = run_update_user(&args(&["dicky"])).unwrap_err();
         assert!(err.contains("nothing to update"));
     }
+}
+
+const DEFAULT_STATE_DIR: &str = "/etc/amoeba";
+
+/// Options shared by backup, restore and doctor.
+#[derive(Default)]
+struct OpsFlags {
+    positional: Vec<String>,
+    dir: Option<String>,
+    passphrase_file: Option<String>,
+    recipient: Option<String>,
+    identity: Option<String>,
+    force: bool,
+    no_docker: bool,
+}
+
+fn parse_ops_flags(args: &[String]) -> Result<OpsFlags, String> {
+    let mut flags = OpsFlags::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dir" => flags.dir = Some(next_value(args, &mut i, "--dir")?),
+            "--passphrase-file" => {
+                flags.passphrase_file = Some(next_value(args, &mut i, "--passphrase-file")?)
+            }
+            "--recipient" => flags.recipient = Some(next_value(args, &mut i, "--recipient")?),
+            "--identity" => flags.identity = Some(next_value(args, &mut i, "--identity")?),
+            "--force" => flags.force = true,
+            "--no-docker" => flags.no_docker = true,
+            other if other.starts_with("--") => return Err(format!("unknown flag {other}")),
+            other => flags.positional.push(other.to_string()),
+        }
+        i += 1;
+    }
+    Ok(flags)
+}
+
+fn state_dir(flags: &OpsFlags) -> std::path::PathBuf {
+    std::path::PathBuf::from(flags.dir.as_deref().unwrap_or(DEFAULT_STATE_DIR))
+}
+
+/// The passphrase from `--passphrase-file` or `AMOEBA_BACKUP_PASSPHRASE`.
+/// Never from the command line, where `ps` and shell history would see it.
+fn passphrase(flags: &OpsFlags) -> Result<Option<String>, String> {
+    if let Some(path) = &flags.passphrase_file {
+        let p = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+        let p = p.trim_end_matches(['\n', '\r']).to_string();
+        if p.is_empty() {
+            return Err(format!("{path} is empty"));
+        }
+        return Ok(Some(p));
+    }
+    Ok(env::var("AMOEBA_BACKUP_PASSPHRASE")
+        .ok()
+        .filter(|p| !p.is_empty()))
+}
+
+fn run_backup(args: &[String]) -> Result<(), String> {
+    use amoeba::ops::backup::{Key, create};
+    let flags = parse_ops_flags(args)?;
+    let [out] = &flags.positional[..] else {
+        return Err("usage: amoeba-admin backup <file|-> [--dir D] [--passphrase-file F | --recipient age1...]".into());
+    };
+    let key = match (&flags.recipient, passphrase(&flags)?) {
+        (Some(r), None) => Key::Recipient(
+            r.parse::<age::x25519::Recipient>()
+                .map_err(|e| format!("--recipient is not an age public key: {e}"))?,
+        ),
+        (None, Some(p)) => {
+            if p.len() < 12 {
+                return Err("use a passphrase of at least 12 characters".into());
+            }
+            Key::Passphrase(p)
+        }
+        (Some(_), Some(_)) => return Err("give a recipient or a passphrase, not both".into()),
+        (None, None) => {
+            return Err(
+                "a backup holds every secret, so it is always encrypted: set \
+                 AMOEBA_BACKUP_PASSPHRASE, or pass --passphrase-file or --recipient"
+                    .into(),
+            );
+        }
+    };
+    let dir = state_dir(&flags);
+    let exclude = (out != "-").then(|| std::path::Path::new(out));
+    let (bytes, count) = create(&dir, exclude, key)?;
+    if out == "-" {
+        std::io::stdout()
+            .write_all(&bytes)
+            .map_err(|e| e.to_string())?;
+    } else {
+        write_private(out, &bytes)?;
+    }
+    eprintln!(
+        "backed up {count} files from {} ({} bytes, encrypted)",
+        dir.display(),
+        bytes.len()
+    );
+    Ok(())
+}
+
+fn run_restore(args: &[String]) -> Result<(), String> {
+    use amoeba::ops::backup::{Unlock, restore};
+    let flags = parse_ops_flags(args)?;
+    let [input] = &flags.positional[..] else {
+        return Err("usage: amoeba-admin restore <file|-> [--dir D] [--passphrase-file F | --identity KEYFILE] [--force]".into());
+    };
+    let unlock = match (&flags.identity, passphrase(&flags)?) {
+        (Some(path), None) => {
+            let text =
+                std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+            let key = text
+                .lines()
+                .map(str::trim)
+                .find(|l| l.starts_with("AGE-SECRET-KEY-"))
+                .ok_or_else(|| format!("{path} holds no AGE-SECRET-KEY"))?;
+            Unlock::Identity(key.parse().map_err(|e| format!("{path}: {e}"))?)
+        }
+        (None, Some(p)) => Unlock::Passphrase(p),
+        (Some(_), Some(_)) => return Err("give an identity or a passphrase, not both".into()),
+        (None, None) => {
+            return Err(
+                "set AMOEBA_BACKUP_PASSPHRASE, or pass --passphrase-file or --identity".into(),
+            );
+        }
+    };
+    let bytes = if input == "-" {
+        let mut b = Vec::new();
+        std::io::stdin()
+            .read_to_end(&mut b)
+            .map_err(|e| e.to_string())?;
+        b
+    } else {
+        std::fs::read(input).map_err(|e| format!("cannot read {input}: {e}"))?
+    };
+    let dir = state_dir(&flags);
+    let count = restore(&bytes, unlock, &dir, flags.force)?;
+    eprintln!(
+        "restored {count} files into {}; start the gateway to use them",
+        dir.display()
+    );
+    Ok(())
+}
+
+fn run_doctor(args: &[String]) -> ExitCode {
+    use amoeba::ops::doctor::{Level, Setup, run};
+    let flags = match parse_ops_flags(args) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let setup = Setup::from_env(state_dir(&flags));
+    let findings = run(&setup, !flags.no_docker);
+    println!("amoeba {}", env!("CARGO_PKG_VERSION"));
+    for f in &findings {
+        let tag = match f.level {
+            Level::Ok => "ok  ",
+            Level::Warn => "warn",
+            Level::Fail => "FAIL",
+        };
+        println!("{tag}  {:<16} {}", f.check, f.detail);
+    }
+    if findings.iter().any(|f| f.level == Level::Fail) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Writes `bytes` readable by the owner only.
+fn write_private(path: &str, bytes: &[u8]) -> Result<(), String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|e| format!("cannot write {path}: {e}"))?;
+    file.write_all(bytes)
+        .map_err(|e| format!("cannot write {path}: {e}"))
 }

@@ -1,0 +1,89 @@
+# Contributing to Amoeba
+
+Thanks for helping. This page covers running Amoeba locally, the checks a pull
+request must pass, and how pull requests are written and merged.
+
+## Prerequisites
+
+- Rust (stable; the crate uses edition 2024) and `cargo`
+- Node.js 22 and npm, for the web console in `web/`
+- Docker, for docker mode and for compose apps
+- On macOS, optionally Apple's [`container`](https://github.com/apple/container) CLI for native mode
+- [`lat`](https://www.npmjs.com/package/lat.md) for the knowledge graph: `npm i -g lat.md`
+
+## Run it locally
+
+`scripts/dev.sh` starts the API on <http://localhost:8064> and the web console on
+<http://localhost:3064>. The first run creates `.env` with a random JWT secret, an
+empty service catalog and an `admin` user, and prints the admin password.
+
+```bash
+scripts/dev.sh               # auto: native on macOS with `container` + cargo, docker elsewhere
+scripts/dev.sh --native      # macOS: amoeba runs as a native binary, apps run as Apple container micro-VMs
+scripts/dev.sh --docker      # orchestrator in Docker Compose, apps as Docker containers
+scripts/dev.sh --docker --build  # docker mode with an image built from this checkout
+scripts/dev.sh --down        # stop everything
+scripts/dev.sh --help        # all flags
+```
+
+Native mode keeps its state in `.dev/native/`, docker mode in `config/`, so the two
+never share a catalog. Compose apps (`app.type: compose`) need docker mode.
+See `lat.md/dev.md` for the details.
+
+## Checks
+
+Run these before you open a pull request; CI runs the first two on every PR.
+
+```bash
+cargo test                    # Rust unit and integration tests
+cd web && npm ci && npm test  # web console (vitest)
+lat check                     # lat.md links and code refs
+```
+
+The database service has its own crate and needs Postgres:
+
+```bash
+cd services/amoeba-db
+AMOEBA_DB_TEST_URL=postgres://postgres:test@localhost:5432/postgres cargo test
+```
+
+The end-to-end suite in `scripts/e2e/` runs nightly against a DigitalOcean droplet
+(`.github/workflows/nightly-e2e.yml`); you can run it on a branch with
+`gh workflow run nightly-e2e.yml --ref <branch>` if you have access.
+
+## lat.md
+
+`lat.md/` describes what Amoeba does and why, linked to the code. Before you
+start, `lat search "<topic>"` (or `lat locate "<section>"`) finds the relevant
+sections. When you change behaviour, architecture or tests, update the matching
+section in the same pull request and make sure `lat check` passes. Each section
+needs a short leading paragraph (250 characters at most).
+
+## Pull requests
+
+- **Branch** from `main`; one topic per pull request.
+- **Title** in [Conventional Commits](https://www.conventionalcommits.org/) style,
+  because it becomes the squash commit on `main`: `feat: ...`, `fix: ...`,
+  `docs: ...`, `chore: ...`, with an optional scope such as `feat(console): ...`.
+  Releases are `chore: release X.Y.Z`.
+- **Body** with two sections:
+  - `## Summary`: what changed and why, as a few bullets. Call out upgrade notes
+    (renamed settings, changed defaults) explicitly.
+  - `## Test plan`: a checklist of what you ran and what it showed, for example
+    `- [x] cargo test`, `- [x] vitest`, `- [x] lat check`, plus any manual checks
+    against a running gateway. Say what you did not run.
+- Update `CHANGELOG.md` under *Unreleased* for user-visible changes.
+- `main` requires one approving review. Pull requests are **squash-merged**, so
+  the title and body are what stays in history.
+
+## Releases
+
+A maintainer bumps the version in `Cargo.toml` and `CHANGELOG.md`
+(`chore: release X.Y.Z`), tags `vX.Y.Z` and creates the GitHub release with
+`gh release create vX.Y.Z`. The tag builds and signs the multi-arch images and
+attaches the binaries to the release; see `lat.md/release.md`.
+
+## Security
+
+Please report vulnerabilities privately as described in [SECURITY.md](SECURITY.md),
+not in a public issue.

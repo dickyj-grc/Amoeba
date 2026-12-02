@@ -214,3 +214,14 @@ export interface LibraryEntry {
   env: Record<string, LibraryField>;
   secrets: Record<string, LibraryField>;
 }
+
+/** `GET /admin/server`: what the "Connect ChatGPT or Claude" card shows. */
+export interface ServerInfo {
+  version: string;
+  /** The tool hub as a connector must address it. */
+  hub_url: string;
+  /** Connectors in ChatGPT and Claude need HTTPS. */
+  https: boolean;
+  /** Amoeba's own sign-in for connectors is on. */
+  oauth: boolean;
+}
