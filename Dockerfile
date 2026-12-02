@@ -1,5 +1,5 @@
 # --- Stage 1: Web console ---
-FROM node:22-alpine AS web
+FROM node:25-alpine AS web
 
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
@@ -23,7 +23,7 @@ COPY examples/app-packages ./examples/app-packages
 RUN cargo build --release --bin amoeba --bin amoeba-admin
 
 # --- Stage 3: Minimal Runtime Stage ---
-FROM alpine:3.22
+FROM alpine:3.24
 
 WORKDIR /app
 
