@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.8 — 2026-12-02
 
 Production-ready on one VM: public HTTPS in one command, a private mode with no open ports, narrower Docker access, health checks and safe upgrades, and signed multi-arch releases.
 
