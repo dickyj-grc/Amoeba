@@ -36,7 +36,7 @@ The SBOM and provenance can be read with `docker buildx imagetools inspect ghcr.
 
 A tag whose image run failed is finished with a manual run of the workflow on `main` (`gh workflow run docker-release.yml -f tag=v0.1.8`), never by moving the tag.
 
-Re-running the failed jobs would reuse the workflow file as it was at the tag, bug included. The manual run checks out the tag's code, builds it with the current workflow, and pushes `:X.Y.Z`, `:X.Y` and `:latest`, signed. Its certificate names `refs/heads/main`, which the verify pattern above already allows. Action versions must exist as tags: `sigstore/cosign-installer` publishes only full versions (`v4.1.4`), not a floating `v4`, which is what broke the first 0.1.8 run.
+Re-running the failed jobs would reuse the workflow file as it was at the tag, bug included. The manual run checks out the tag's code, builds it with the current workflow, and pushes `:X.Y.Z`, `:X.Y` and `:latest`, signed. Its certificate names `refs/heads/main`, which the verify pattern above already allows. Action versions must exist as tags: `sigstore/cosign-installer` publishes only full versions (`v4.1.4`), not a floating `v4`, which is what broke the first 0.1.8 run. The second broke on the digest download: `digests-amoeba-*` also matched `amoeba-mcp`'s and `amoeba-db`'s artifacts, so the gateway's merge job asked for their digests under its own name; the pattern now includes the platform (`digests-<image>-linux-*`).
 
 ## Binaries
 

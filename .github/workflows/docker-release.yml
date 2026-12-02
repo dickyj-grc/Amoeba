@@ -142,7 +142,9 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/digests
-          pattern: digests-${{ matrix.image }}-*
+          # PLATFORM_PAIR starts with "linux-", so "amoeba" does not also
+          # pick up amoeba-mcp's and amoeba-db's digests.
+          pattern: digests-${{ matrix.image }}-linux-*
           merge-multiple: true
 
       - name: Set up Docker Buildx
