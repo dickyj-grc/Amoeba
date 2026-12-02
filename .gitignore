@@ -25,6 +25,7 @@ yarn-error.log*
 .eslintcache
 .claude
 .mcp.json
+.cursor/mcp.json
 lat.md/.cache
 
 # Local state written by scripts/dev.sh and the running orchestrator

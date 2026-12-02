@@ -1,0 +1,22 @@
+api_version: v1
+name: imgproxy
+description: "imgproxy image processing server."
+author: Amoeba app library
+app:
+  type: image
+  image: ghcr.io/imgproxy/imgproxy:latest
+placement:
+  port: 8080
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:imgproxy]
+  add: [admin, mcp:imgproxy]
+  delete: [admin, mcp:imgproxy]
+interface:
+  type: http
+  path: /health
+  summary: "Resize, crop and convert images by URL."
+  docs: https://docs.imgproxy.net/latest/installation
+  try:
+    method: GET
+    path: /health

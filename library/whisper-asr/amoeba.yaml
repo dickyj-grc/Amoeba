@@ -1,0 +1,38 @@
+api_version: v1
+name: whisper-asr
+description: "Whisper ASR webservice, CPU image. POST audio to /asr."
+author: Amoeba app library
+app:
+  type: image
+  image: onerahmet/openai-whisper-asr-webservice:latest
+placement:
+  port: 9000
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:whisper-asr]
+  add: [admin, mcp:whisper-asr]
+  delete: [admin, mcp:whisper-asr]
+resources:
+  memory: 2Gi
+schema:
+    env:
+      ASR_ENGINE:
+        description: "Whisper engine."
+        default: "faster_whisper"
+        options: ["faster_whisper", "openai_whisper"]
+      ASR_MODEL:
+        description: "Model size. tiny starts fastest."
+        default: "tiny"
+        options: ["tiny", "base", "small"]
+      ASR_DEVICE:
+        description: "cpu matches this image. A GPU image is a different tag."
+        default: "cpu"
+        options: ["cpu"]
+interface:
+  type: http
+  path: /docs
+  summary: "Transcribe audio over HTTP. The first start downloads the selected model."
+  docs: https://ahmetoner.github.io/whisper-asr-webservice/
+  try:
+    method: GET
+    path: /docs

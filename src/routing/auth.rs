@@ -112,6 +112,66 @@ pub async fn login(
     }
 }
 
+/// How long an MCP admin token may live. `0` means no calendar expiry: the
+/// JWT still carries a far `exp`, because verifiers require one.
+const MCP_NEVER_TTL: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+const MCP_MIN_TTL: Duration = Duration::from_secs(60);
+const MCP_MAX_TTL: Duration = Duration::from_secs(366 * 24 * 60 * 60);
+
+#[derive(Debug, Deserialize)]
+pub struct McpTokenRequest {
+    /// Lifetime in seconds. `0` does not expire. Anything else is 1 minute to 366 days.
+    pub ttl_seconds: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct McpTokenResponse {
+    pub token: String,
+    /// Unix seconds, or absent when the caller chose no expiry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+}
+
+/// Mints a token with the signed-in user's roles for the gateway MCP.
+/// The one-hour login token stays the console session; this one is what an
+/// AI client keeps.
+pub async fn issue_mcp_token(
+    State(state): State<Arc<AppState>>,
+    claims: axum::extract::Extension<Claims>,
+    Json(body): Json<McpTokenRequest>,
+) -> Result<Json<McpTokenResponse>, (StatusCode, String)> {
+    let never = body.ttl_seconds == 0;
+    let ttl = if never {
+        MCP_NEVER_TTL
+    } else {
+        let ttl = Duration::from_secs(body.ttl_seconds);
+        if !(MCP_MIN_TTL..=MCP_MAX_TTL).contains(&ttl) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "ttl_seconds must be 0 (no expiry) or between {} and {}",
+                    MCP_MIN_TTL.as_secs(),
+                    MCP_MAX_TTL.as_secs()
+                ),
+            ));
+        }
+        ttl
+    };
+
+    let token = state
+        .jwt_engine
+        .issue_token(&claims.sub, claims.org_id.as_deref(), &claims.roles, ttl)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let expires_at = if never {
+        None
+    } else {
+        Some(
+            crate::auth::jwt::exp_from_now(ttl).map_err(|e| (StatusCode::BAD_REQUEST, e))? as u64,
+        )
+    };
+    Ok(Json(McpTokenResponse { token, expires_at }))
+}
+
 /// Revokes the JWT presented in the request. Requires a valid token with the
 /// "admin" role. The revocation is persisted (default `/etc/amoeba/revoked_tokens.json`)
 /// so it survives process restarts.

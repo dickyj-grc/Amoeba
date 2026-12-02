@@ -85,6 +85,8 @@ Each sandboxed app gets a Docker network of its own, shared only with the gatewa
 
 Before this, every app shared `amoeba-net`, so an AI-built app could call the database service directly with made-up identity headers. [[src/lifecycle/docker_container.rs#DockerContainerDriver]] creates `amoeba-app-<name>`, always internal, and attaches the gateway's container to it (`AMOEBA_SELF_CONTAINER`, else its hostname). An app with egress also joins the shared `amoeba-egress` network, whose bridge has inter-container traffic off; the gateway never joins it. An earlier draft made egress apps' own networks non-internal, and Docker then picked one as the gateway's default route, so removing it cut the gateway's connections. Without a gateway container to attach (native mode), it falls back to the shared network with a warning. Apple containers get a host-only network per app instead. Services without a sandbox (written by hand, or installed before this) stay on the shared network until reinstalled. Uninstalling removes the network. Each network takes an address range from Docker's pools, which by default allow about 30 bridge networks per host.
 
+Rebuilding the gateway creates a new container, which is no longer on those networks. [[src/lifecycle/docker_container.rs#DockerContainerDriver#ensure_started]] attaches it again before the port is checked, including when the app container is already running.
+
 ### Compose apps get their own network
 
 At install, a compose app's external `amoeba-net` network is renamed to the app's own ([[src/lifecycle/sandbox.rs#isolate_compose_network]]); the compose driver creates it and attaches the gateway before `up`.
@@ -324,3 +326,23 @@ rustls-acme writes its files with the default umask, which left the certificate'
 The console's home shows "Connect ChatGPT or Claude" with the tool hub's URL and a copy button, from `GET /admin/server`.
 
 [[src/routing/admin.rs#server_info]] reports the version, the hub URL (from the OAuth issuer, else forwarded headers), and whether it is HTTPS and OAuth is on. [[web/src/lib/connect.ts#connectAdvice]] words the advice: without HTTPS it points to `AMOEBA_DOMAIN` or a tunnel, since ChatGPT and Claude only connect over HTTPS.
+
+## Installed-service MCP
+
+`POST /mcp` is one MCP server for every service already installed. A client registers Amoeba once and then sees those services' tools.
+
+[[src/routing/installed_mcp.rs#mcp_handler]] checks the bearer token, lists the MCP tools the caller may use (named `service__tool`), and offers one HTTP tool for each other service. `tools/call` goes through [[src/routing/proxy.rs#proxy_handler]], so the same role check and scale-to-zero wake apply. The list is cached for about a minute. `GET /mcp` returns 405 because this server does not stream unsolicited messages.
+
+### Tool names
+
+Upstream tool `browser_navigate` on `playwright-mcp` is exposed as `playwright-mcp__browser_navigate`. A name with no separator is that service's HTTP tool.
+
+### Responses
+
+An upstream MCP reply may be a JSON object or an SSE `data:` line. The hub reads the last JSON message in the stream.
+
+### Console token
+
+The CLI & MCP button mints an admin token for `/mcp`, for 30 days, 90 days, or Permanen (no expiry). The one-hour sign-in token is not the one pasted into Claude.
+
+[[src/routing/auth.rs#issue_mcp_token]] signs it with the signed-in user's roles. [[web/src/components/CliInfoModal.tsx#CliInfoModal]] shows the `Bearer` value. A service row's Token button stays limited to that one service.

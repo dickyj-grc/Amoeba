@@ -1,0 +1,32 @@
+api_version: v1
+name: postgrest
+description: "PostgREST. It listens after it connects to PGRST_DB_URI."
+author: Amoeba app library
+app:
+  type: image
+  image: postgrest/postgrest:latest
+placement:
+  port: 3000
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:postgrest]
+  add: [admin, mcp:postgrest]
+  delete: [admin, mcp:postgrest]
+schema:
+    env:
+      PGRST_SERVER_HOST:
+        description: "Bind address. Keep 0.0.0.0 so the gateway can reach it."
+        default: "0.0.0.0"
+    secrets:
+      PGRST_DB_URI:
+        description: "PostgreSQL URI, for example postgres://user:pass@host:5432/db."
+        required: true
+        validation_pattern: "^postgres(ql)?://"
+interface:
+  type: openapi
+  path: /
+  summary: "Turn a PostgreSQL schema into a REST API. The database must be reachable from this container."
+  docs: https://docs.postgrest.org/en/stable/explanations/install.html
+  try:
+    method: GET
+    path: /

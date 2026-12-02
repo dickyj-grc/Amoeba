@@ -2,6 +2,8 @@
 
 The `amoeba-mcp` server lets AI agents (Claude, ChatGPT, Gemini) deploy and manage microservices on an Amoeba gateway through the [Model Context Protocol](https://modelcontextprotocol.io/) (MCP).
 
+To *use* services that are already installed, register the gateway itself once. `POST /mcp` on the gateway lists those services' tools and runs them. For this dev stack that URL is `http://127.0.0.1:8064/mcp`, with the admin JWT in an `Authorization: Bearer` header. The program described below does not list those tools; it only deploys and administers.
+
 ## How it works
 
 ```

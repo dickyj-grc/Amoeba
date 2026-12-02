@@ -17,56 +17,10 @@ const INDEX: &str = include_str!("../../library/index.json");
 /// A package's files: (name inside the package, contents).
 type PackageFiles = &'static [(&'static str, &'static [u8])];
 
-/// The files of each package folder named in the index.
-const PACKAGES: &[(&str, PackageFiles)] = &[
-    (
-        "library/lightpanda-mcp",
-        &[(
-            "amoeba.yaml",
-            include_bytes!("../../library/lightpanda-mcp/amoeba.yaml"),
-        )],
-    ),
-    (
-        "examples/app-packages/obscura",
-        &[
-            (
-                "amoeba.yaml",
-                include_bytes!("../../examples/app-packages/obscura/amoeba.yaml"),
-            ),
-            (
-                "compose.yaml",
-                include_bytes!("../../examples/app-packages/obscura/compose.yaml"),
-            ),
-        ],
-    ),
-    (
-        "examples/app-packages/finance-db",
-        &[(
-            "amoeba.yaml",
-            include_bytes!("../../examples/app-packages/finance-db/amoeba.yaml"),
-        )],
-    ),
-    (
-        "examples/app-packages/hello-world",
-        &[(
-            "amoeba.yaml",
-            include_bytes!("../../examples/app-packages/hello-world/amoeba.yaml"),
-        )],
-    ),
-    (
-        "examples/app-packages/streaming-echo",
-        &[
-            (
-                "amoeba.yaml",
-                include_bytes!("../../examples/app-packages/streaming-echo/amoeba.yaml"),
-            ),
-            (
-                "compose.yaml",
-                include_bytes!("../../examples/app-packages/streaming-echo/compose.yaml"),
-            ),
-        ],
-    ),
-];
+// `amoeba.yaml` and, when present, `compose.yaml` for every package named in
+// the index. Generated so a new library folder does not need a hand-written
+// `include_bytes!`.
+include!(concat!(env!("OUT_DIR"), "/packages.rs"));
 
 #[derive(Debug, Deserialize)]
 struct Index {

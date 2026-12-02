@@ -1,0 +1,24 @@
+api_version: v1
+name: crawl4ai
+description: "Crawl4AI HTTP API. Large pages can crash Chromium because this install cannot raise Docker shared memory."
+author: Amoeba app library
+app:
+  type: image
+  image: unclecode/crawl4ai:latest
+placement:
+  port: 11235
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:crawl4ai]
+  add: [admin, mcp:crawl4ai]
+  delete: [admin, mcp:crawl4ai]
+resources:
+  memory: 2Gi
+interface:
+  type: http
+  path: /playground
+  summary: "Crawl a page and return markdown. Chromium needs more shared memory than Docker gives by default."
+  docs: https://github.com/unclecode/crawl4ai
+  try:
+    method: GET
+    path: /health

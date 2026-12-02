@@ -1,0 +1,53 @@
+api_version: v1
+name: mcp-atlassian
+description: "Jira and Confluence MCP server. Streamable HTTP at /mcp. Provide at least one product's URL and token."
+author: Amoeba app library
+app:
+  type: image
+  image: ghcr.io/sooperset/mcp-atlassian:latest
+  command:
+    - "--transport"
+    - "streamable-http"
+    - "--port"
+    - "${PORT}"
+placement:
+  port: 9000
+  cooldown_seconds: 300
+local_upstream: true
+permissions:
+  read: [admin, mcp:mcp-atlassian]
+  add: [admin, mcp:mcp-atlassian]
+  delete: [admin, mcp:mcp-atlassian]
+schema:
+    env:
+      JIRA_URL:
+        description: "Jira site URL. Leave empty to skip Jira."
+      JIRA_USERNAME:
+        description: "Jira Cloud email. Leave empty for Confluence only."
+      CONFLUENCE_URL:
+        description: "Confluence site URL, often https://site.atlassian.net/wiki."
+      CONFLUENCE_USERNAME:
+        description: "Confluence Cloud email."
+    secrets:
+      JIRA_API_TOKEN:
+        description: "Jira Cloud API token. Leave empty to skip Jira."
+        required: false
+      CONFLUENCE_API_TOKEN:
+        description: "Confluence Cloud API token. Leave empty to skip Confluence."
+        required: false
+interface:
+  type: mcp
+  path: /mcp
+  summary: "Use Jira and Confluence over MCP. Fill the site you have; the other can stay empty."
+  docs: https://github.com/sooperset/mcp-atlassian
+  try:
+    method: POST
+    path: /mcp
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: initialize
+      params:
+        protocolVersion: "2025-03-26"
+        capabilities: {}
+        clientInfo: {name: amoeba-console, version: "1"}

@@ -1,0 +1,26 @@
+api_version: v1
+name: imaginary
+description: "imaginary image processing server with URL sources enabled."
+author: Amoeba app library
+app:
+  type: image
+  image: h2non/imaginary:latest
+  command:
+    - "-enable-url-source"
+    - "-p"
+    - "${PORT}"
+placement:
+  port: 9000
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:imaginary]
+  add: [admin, mcp:imaginary]
+  delete: [admin, mcp:imaginary]
+interface:
+  type: http
+  path: /health
+  summary: "Resize and convert images with libvips, including remote URLs."
+  docs: https://github.com/h2non/imaginary
+  try:
+    method: GET
+    path: /health

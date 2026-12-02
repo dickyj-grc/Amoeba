@@ -1,0 +1,50 @@
+api_version: v1
+name: n8n-mcp
+description: "n8n MCP server over HTTP. Callers are authenticated by Amoeba; the server token is injected for you."
+author: Amoeba app library
+app:
+  type: image
+  image: ghcr.io/czlonkowski/n8n-mcp:latest
+placement:
+  port: 3000
+  cooldown_seconds: 300
+local_upstream: true
+permissions:
+  read: [admin, mcp:n8n-mcp]
+  add: [admin, mcp:n8n-mcp]
+  delete: [admin, mcp:n8n-mcp]
+upstream_auth:
+  type: bearer_static
+  secret: AUTH_TOKEN
+schema:
+    env:
+      MCP_MODE:
+        description: "Keep http so the server listens for MCP clients."
+        default: "http"
+        options: ["http"]
+      N8N_API_URL:
+        description: "Optional n8n base URL. Enables workflow tools."
+    secrets:
+      AUTH_TOKEN:
+        description: "Bearer token the server requires. At least 32 characters."
+        required: true
+        validation_pattern: "^.{32,}$"
+      N8N_API_KEY:
+        description: "Optional n8n API key for workflow tools."
+        required: false
+interface:
+  type: mcp
+  path: /mcp
+  summary: "Look up n8n nodes over MCP, and manage workflows when an n8n API key is set."
+  docs: https://github.com/czlonkowski/n8n-mcp
+  try:
+    method: POST
+    path: /mcp
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: initialize
+      params:
+        protocolVersion: "2025-03-26"
+        capabilities: {}
+        clientInfo: {name: amoeba-console, version: "1"}

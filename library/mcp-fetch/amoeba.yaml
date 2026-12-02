@@ -1,0 +1,39 @@
+api_version: v1
+name: mcp-fetch
+description: "Reference MCP fetch server. Reads a URL and extracts readable content."
+author: Amoeba app library
+app:
+  type: image
+  image: mcp/fetch:latest
+  command:
+    - "--transport"
+    - "streamable-http"
+placement:
+  port: 3001
+  cooldown_seconds: 300
+local_upstream: true
+permissions:
+  read: [admin, mcp:mcp-fetch]
+  add: [admin, mcp:mcp-fetch]
+  delete: [admin, mcp:mcp-fetch]
+schema:
+    env:
+      HOST:
+        description: "Bind address. Keep 0.0.0.0 so the gateway can reach the server."
+        default: "0.0.0.0"
+interface:
+  type: mcp
+  path: /mcp
+  summary: "Fetch a URL and return the page as markdown for an agent."
+  docs: https://github.com/modelcontextprotocol/servers/tree/main/src/fetch
+  try:
+    method: POST
+    path: /mcp
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: initialize
+      params:
+        protocolVersion: "2025-03-26"
+        capabilities: {}
+        clientInfo: {name: amoeba-console, version: "1"}

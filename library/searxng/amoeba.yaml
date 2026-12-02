@@ -1,0 +1,22 @@
+api_version: v1
+name: searxng
+description: "SearXNG meta search. JSON is at /search?q=hello&format=json."
+author: Amoeba app library
+app:
+  type: image
+  image: searxng/searxng:latest
+placement:
+  port: 8080
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:searxng]
+  add: [admin, mcp:searxng]
+  delete: [admin, mcp:searxng]
+interface:
+  type: http
+  path: /search
+  summary: "Meta search across public engines, with JSON results."
+  docs: https://docs.searxng.org/admin/installation-docker.html
+  try:
+    method: GET
+    path: /

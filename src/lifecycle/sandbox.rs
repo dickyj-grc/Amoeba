@@ -89,7 +89,8 @@ pub fn isolate_compose_network(
                     .iter()
                     .any(|n| n.as_str() == Some(gateway_key.as_str()))
                 {
-                    list.push(EGRESS_NETWORK.into());
+                    // First, so Compose uses it as the default route.
+                    list.insert(0, EGRESS_NETWORK.into());
                 }
             } else if let Some(map) = nets.as_mapping_mut()
                 && map.contains_key(gateway_key.as_str())
@@ -111,6 +112,18 @@ pub const NO_ICC_OPTION: (&str, &str) = ("com.docker.network.bridge.enable_icc",
 /// The network only this app and the gateway share. Always internal.
 pub fn network_name(service: &str) -> String {
     format!("amoeba-app-{service}")
+}
+
+/// The network a container is created on, which Docker uses as its default
+/// route. An app that may call out is created on [`EGRESS_NETWORK`] first;
+/// its private network is attached afterwards, so the gateway can still
+/// reach it and the internet stays the default route.
+pub fn primary_network(app_network: Option<&str>, shared: &str, egress: bool) -> String {
+    match (app_network, egress) {
+        (Some(_), true) => EGRESS_NETWORK.to_string(),
+        (Some(app), false) => app.to_string(),
+        (None, _) => shared.to_string(),
+    }
 }
 
 /// Settings every app container gets: the gateway's public key, to verify
@@ -174,6 +187,19 @@ pub async fn run_as_user(image: &str, apple: bool, run_as_root: bool) -> Option<
 mod tests {
     use super::*;
 
+    #[test]
+    fn egress_is_the_default_route() {
+        assert_eq!(
+            primary_network(Some("amoeba-app-web"), "amoeba-net", true),
+            EGRESS_NETWORK
+        );
+        assert_eq!(
+            primary_network(Some("amoeba-app-web"), "amoeba-net", false),
+            "amoeba-app-web"
+        );
+        assert_eq!(primary_network(None, "amoeba-net", true), "amoeba-net");
+    }
+
     // @lat: [[gateway#Gateway is the only way in#Compose apps get their own network]]
     #[test]
     fn compose_apps_are_moved_off_the_shared_network() {
@@ -195,7 +221,8 @@ mod tests {
         let online = isolate_compose_network(compose, "amoeba-app-web", true).unwrap();
         let doc: serde_yaml::Value = serde_yaml::from_str(&online).unwrap();
         assert_eq!(doc["networks"][EGRESS_NETWORK]["name"], EGRESS_NETWORK);
-        assert_eq!(doc["services"]["web"]["networks"][1], EGRESS_NETWORK);
+        assert_eq!(doc["services"]["web"]["networks"][0], EGRESS_NETWORK);
+        assert_eq!(doc["services"]["web"]["networks"][1], "amoeba-net");
     }
 
     #[test]

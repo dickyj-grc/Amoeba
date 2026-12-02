@@ -1,0 +1,24 @@
+api_version: v1
+name: apache-tika
+description: "Apache Tika server, full image, REST on port 9998."
+author: Amoeba app library
+app:
+  type: image
+  image: apache/tika:latest-full
+placement:
+  port: 9998
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:apache-tika]
+  add: [admin, mcp:apache-tika]
+  delete: [admin, mcp:apache-tika]
+resources:
+  memory: 1Gi
+interface:
+  type: http
+  path: /tika
+  summary: "Detect and extract text from documents. The full image includes OCR tools."
+  docs: https://tika.apache.org/docs/4.2.x/using-tika/docker.html
+  try:
+    method: GET
+    path: /version

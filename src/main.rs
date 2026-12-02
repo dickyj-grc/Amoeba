@@ -16,7 +16,8 @@ use amoeba::routing::apps_admin::{
     list_library, list_service_tokens, revoke_service_token, uninstall_app, update_app_policy,
     update_app_settings,
 };
-use amoeba::routing::auth::{login, revoke};
+use amoeba::routing::auth::{issue_mcp_token, login, revoke};
+use amoeba::routing::installed_mcp::{mcp_delete, mcp_get, mcp_handler};
 use amoeba::routing::proxy::{proxy_handler, proxy_handler_root};
 use amoeba::routing::{health, hub, oauth, resource_metadata};
 use amoeba::state::AppState;
@@ -238,10 +239,14 @@ async fn main() {
         .route("/register", post(oauth::register));
 
     let shutdown_state = app_state.clone();
+    // One MCP for every installed service. The handler checks the bearer
+    // token itself, the same way the proxy does, because a service-scoped
+    // token may list only the services it is allowed to call.
     let app = Router::new()
         // Unauthenticated probes, ahead of the console fallback.
         .route("/healthz", get(health::healthz))
         .route("/readyz", get(health::readyz))
+        .route("/mcp", post(mcp_handler).get(mcp_get).delete(mcp_delete))
         .route(
             "/.well-known/oauth-protected-resource/v1/:service_name",
             get(resource_metadata::metadata_root),

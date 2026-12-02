@@ -85,7 +85,9 @@ Between refreshes only the sleep countdown moves: the table ticks once a second 
 
 Ready-made app packages for known images, so a user deploys one without knowing its port, start command or API. The console's first deploy tab searches it.
 
-`library/index.json` lists each app's title, summary, tags, the image names and GitHub repos that find it, and its package folder. [[src/apps/library.rs]] compiles the index and every package's files into the gateway, so it works offline and ships with each release; the Dockerfile copies `library/` and `examples/app-packages/` for that.
+`library/index.json` lists each app's title, summary, tags, the image names and GitHub repos that find it, and its package folder. `build.rs` embeds each package's `amoeba.yaml` and compose file, and [[src/apps/library.rs]] serves that bundle, so the library works offline and ships with each release. The Dockerfile copies `build.rs`, `library/` and `examples/app-packages/` for that.
+
+A mock API is the same kind of package. `library/twilio-preview` runs `mockoon/cli` against Mockoon's Twilio Preview sample, with `sandbox.egress` so the container can download that file. The responses are sample data, not Twilio's.
 
 - `GET /admin/library` ([[src/routing/apps_admin.rs#list_library]]) lists entries with what the console needs: image, command, port, interface, and the env and secret inputs from the manifest's `schema`.
 - `GET /admin/library/<id>` returns one entry.
@@ -132,6 +134,10 @@ Types are `string`, `number`, `integer` and `boolean` ([[src/apps/schema.rs#EnvF
 A test keeps the library honest: every index entry is bundled, its manifest validates, declares an `interface`, lists its image, and each bundled file equals the file on disk.
 
 Every folder under `library/` must be in the index. Example packages are reused from `examples/app-packages/` rather than copied.
+
+### Extra catalog
+
+Further one-click apps live under `library/`. Each is a published HTTP image with its port, command and secrets filled in. Apps that need a host folder, a GPU, or have no such image are left out.
 
 ### Manifest reference
 

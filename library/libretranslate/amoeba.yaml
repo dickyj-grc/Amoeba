@@ -1,0 +1,32 @@
+api_version: v1
+name: libretranslate
+description: "LibreTranslate machine translation API."
+author: Amoeba app library
+app:
+  type: image
+  image: libretranslate/libretranslate:latest
+placement:
+  port: 5000
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:libretranslate]
+  add: [admin, mcp:libretranslate]
+  delete: [admin, mcp:libretranslate]
+resources:
+  memory: 2Gi
+schema:
+    env:
+      LT_HOST:
+        description: "Bind address. Keep 0.0.0.0 so the gateway can reach it."
+        default: "0.0.0.0"
+      LT_LOAD_ONLY:
+        description: "Comma-separated language codes to load. Empty loads all and is slow."
+        default: "en,id"
+interface:
+  type: http
+  path: /translate
+  summary: "Translate text on your own server. The first start downloads the selected languages."
+  docs: https://github.com/LibreTranslate/LibreTranslate
+  try:
+    method: GET
+    path: /languages

@@ -1,0 +1,30 @@
+api_version: v1
+name: rembg
+description: "rembg HTTP server. GET /api/remove?url=... or POST an image."
+author: Amoeba app library
+app:
+  type: image
+  image: danielgatis/rembg:latest
+  command:
+    - "s"
+    - "--host"
+    - "0.0.0.0"
+    - "--port"
+    - "${PORT}"
+placement:
+  port: 7000
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:rembg]
+  add: [admin, mcp:rembg]
+  delete: [admin, mcp:rembg]
+resources:
+  memory: 2Gi
+interface:
+  type: http
+  path: /api
+  summary: "Remove an image background over HTTP."
+  docs: https://github.com/danielgatis/rembg
+  try:
+    method: GET
+    path: /api

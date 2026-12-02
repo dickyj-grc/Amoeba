@@ -1,0 +1,24 @@
+api_version: v1
+name: ollama
+description: "Ollama model server, CPU image. Models downloaded after start stay until the container is recreated."
+author: Amoeba app library
+app:
+  type: image
+  image: ollama/ollama:latest
+placement:
+  port: 11434
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:ollama]
+  add: [admin, mcp:ollama]
+  delete: [admin, mcp:ollama]
+resources:
+  memory: 4Gi
+interface:
+  type: http
+  path: /api/tags
+  summary: "Run local language models. The server starts empty; pull a model with POST /api/pull."
+  docs: https://docs.ollama.com/docker
+  try:
+    method: GET
+    path: /api/tags

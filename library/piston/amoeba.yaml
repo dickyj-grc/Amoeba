@@ -1,0 +1,22 @@
+api_version: v1
+name: piston
+description: "Piston code execution API. GET /api/v2/runtimes is empty until runtimes are installed."
+author: Amoeba app library
+app:
+  type: image
+  image: ghcr.io/engineer-man/piston:latest
+placement:
+  port: 2000
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:piston]
+  add: [admin, mcp:piston]
+  delete: [admin, mcp:piston]
+interface:
+  type: http
+  path: /api/v2/runtimes
+  summary: "Run untrusted code in a sandbox. Language runtimes are installed after the API is up."
+  docs: https://github.com/engineer-man/piston
+  try:
+    method: GET
+    path: /api/v2/runtimes

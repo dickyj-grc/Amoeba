@@ -1,0 +1,24 @@
+api_version: v1
+name: gotenberg
+description: "Gotenberg document conversion API."
+author: Amoeba app library
+app:
+  type: image
+  image: gotenberg/gotenberg:9
+placement:
+  port: 3000
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:gotenberg]
+  add: [admin, mcp:gotenberg]
+  delete: [admin, mcp:gotenberg]
+resources:
+  memory: 1Gi
+interface:
+  type: http
+  path: /forms/chromium/convert/url
+  summary: "HTTP API on port 3000. GET /health, then POST a document to /forms/chromium/convert/url or /forms/libreoffice/convert."
+  docs: https://gotenberg.dev/docs/getting-started/installation
+  try:
+    method: GET
+    path: /health

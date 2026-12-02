@@ -1,0 +1,36 @@
+api_version: v1
+name: twilio-preview
+description: "Mockoon sample of the Twilio Preview REST API. Responses are fake data for development, not a real Twilio account."
+author: Amoeba app library
+app:
+  type: image
+  image: mockoon/cli:latest
+  # The image entrypoint is `mockoon-cli start`. This points it at Mockoon's
+  # published Twilio Preview sample and the gateway's port.
+  command:
+    - "--data"
+    - "https://raw.githubusercontent.com/mockoon/mock-samples/main/mock-apis/data/twiliocom-twilio-preview.json"
+    - "--port"
+    - "${PORT}"
+    - "--hostname"
+    - "0.0.0.0"
+placement:
+  port: 3000
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:twilio-preview]
+  add: [admin, mcp:twilio-preview]
+  delete: [admin, mcp:twilio-preview]
+# The sample file is downloaded when the container starts.
+sandbox:
+  egress: true
+resources:
+  memory: 256Mi
+interface:
+  type: http
+  path: /DeployedDevices/Fleets
+  summary: "Fake Twilio Preview API. GET /DeployedDevices/Fleets returns sample JSON. Nothing is sent to Twilio."
+  docs: https://mockoon.com/mock-samples/twiliocom-twilio-preview/
+  try:
+    method: GET
+    path: /DeployedDevices/Fleets
