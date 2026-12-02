@@ -1,0 +1,29 @@
+api_version: v1
+name: unstructured-api
+description: "Self-hosted Unstructured partition API."
+author: Amoeba app library
+app:
+  type: image
+  image: quay.io/unstructured-io/unstructured-api:latest
+placement:
+  port: 8000
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:unstructured-api]
+  add: [admin, mcp:unstructured-api]
+  delete: [admin, mcp:unstructured-api]
+resources:
+  memory: 4Gi
+schema:
+    env:
+      UNSTRUCTURED_MEMORY_FREE_MINIMUM_MB:
+        description: "Reject work below this many free megabytes. 0 disables the check."
+        default: "0"
+interface:
+  type: http
+  path: /general/v0/general
+  summary: "Partition documents into structured elements over HTTP."
+  docs: https://github.com/Unstructured-IO/unstructured-api
+  try:
+    method: GET
+    path: /healthcheck

@@ -1,0 +1,24 @@
+api_version: v1
+name: stirling-pdf
+description: "Stirling-PDF web app."
+author: Amoeba app library
+app:
+  type: image
+  image: stirlingtools/stirling-pdf:latest
+placement:
+  port: 8080
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:stirling-pdf]
+  add: [admin, mcp:stirling-pdf]
+  delete: [admin, mcp:stirling-pdf]
+resources:
+  memory: 2Gi
+interface:
+  type: http
+  path: /
+  summary: "Web app for merging, splitting, converting and OCR of PDFs."
+  docs: https://docs.stirlingpdf.com/Server/Install/Docker/
+  try:
+    method: GET
+    path: /

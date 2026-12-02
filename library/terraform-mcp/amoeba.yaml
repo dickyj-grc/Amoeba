@@ -1,0 +1,34 @@
+api_version: v1
+name: terraform-mcp
+description: "HashiCorp Terraform MCP server. Streamable HTTP at /mcp. A Terraform Enterprise token is optional."
+author: Amoeba app library
+app:
+  type: image
+  image: hashicorp/terraform-mcp-server:latest
+  command:
+    - "streamable-http"
+    - "--transport-port"
+    - "${PORT}"
+    - "--transport-host"
+    - "0.0.0.0"
+placement:
+  port: 8080
+  cooldown_seconds: 300
+local_upstream: true
+permissions:
+  read: [admin, mcp:terraform-mcp]
+  add: [admin, mcp:terraform-mcp]
+  delete: [admin, mcp:terraform-mcp]
+schema:
+    secrets:
+      TFE_TOKEN:
+        description: "Optional HCP Terraform or Terraform Enterprise token."
+        required: false
+interface:
+  type: mcp
+  path: /mcp
+  summary: "Search Terraform providers, modules and registry docs over MCP."
+  docs: https://github.com/hashicorp/terraform-mcp-server
+  try:
+    method: GET
+    path: /health

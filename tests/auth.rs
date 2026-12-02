@@ -4,7 +4,7 @@ use amoeba::auth::jwt::local_engine_with_revocation;
 use amoeba::auth::middleware::{require_admin_role, unified_auth_middleware};
 use amoeba::auth::revocation::RevocationStore;
 use amoeba::auth::users::UserStore;
-use amoeba::routing::auth::{login, revoke};
+use amoeba::routing::auth::{issue_mcp_token, login, revoke};
 use amoeba::state::AppState;
 use axum::{
     Router,
@@ -57,6 +57,7 @@ fn build_app(users_file: &str) -> Router {
 
     let revoke_route = Router::new()
         .route("/revoke", post(revoke))
+        .route("/mcp-token", post(issue_mcp_token))
         .route_layer(middleware::from_fn(require_admin_role))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -188,6 +189,77 @@ async fn admin_can_revoke_a_token() {
         .await
         .unwrap();
     assert_eq!(reuse_res.status(), StatusCode::UNAUTHORIZED);
+
+    std::fs::remove_file(&path).ok();
+}
+
+// @lat: [[gateway#Installed-service MCP#Console token]]
+#[tokio::test]
+async fn mcp_token_lasts_thirty_days_and_always_expires() {
+    let path = temp_users_file("mcp-token");
+    seed_user(&path);
+    let app = build_app(&path);
+
+    let login_res = app
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            "/login",
+            None,
+            json!({"username": "dicky", "password": "hunter2"}),
+        ))
+        .await
+        .unwrap();
+    let body = axum::body::to_bytes(login_res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let login_payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let session = login_payload["token"].as_str().unwrap().to_string();
+
+    let thirty = app
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            "/mcp-token",
+            Some(&session),
+            json!({"ttl_seconds": 30 * 24 * 60 * 60}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(thirty.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(thirty.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let issued: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let exp = issued["expires_at"].as_u64().unwrap();
+    assert!(exp >= now + 30 * 24 * 60 * 60 - 5 && exp <= now + 30 * 24 * 60 * 60 + 5);
+
+    let token = issued["token"].as_str().unwrap().to_string();
+
+    // No never-expiring admin tokens: 0 and anything over 366 days are refused.
+    for ttl in [0, 367 * 24 * 60 * 60] {
+        let refused = app
+            .clone()
+            .oneshot(json_request(
+                "POST",
+                "/mcp-token",
+                Some(&session),
+                json!({ "ttl_seconds": ttl }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "ttl {ttl}");
+    }
+
+    let accepted = app
+        .oneshot(json_request("POST", "/revoke", Some(&token), json!({})))
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
 
     std::fs::remove_file(&path).ok();
 }

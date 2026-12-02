@@ -14,6 +14,7 @@ WORKDIR /usr/src/amoeba
 RUN apk add --no-cache musl-dev build-base
 
 COPY Cargo.toml Cargo.lock ./
+COPY build.rs ./
 COPY src ./src
 # The app library is compiled into the gateway.
 COPY library ./library

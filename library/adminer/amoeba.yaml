@@ -1,0 +1,26 @@
+api_version: v1
+name: adminer
+description: "Adminer database UI."
+author: Amoeba app library
+app:
+  type: image
+  image: adminer:latest
+placement:
+  port: 8080
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:adminer]
+  add: [admin, mcp:adminer]
+  delete: [admin, mcp:adminer]
+schema:
+    env:
+      ADMINER_DEFAULT_SERVER:
+        description: "Optional database host shown in the login form."
+interface:
+  type: http
+  path: /
+  summary: "Web UI for MySQL, PostgreSQL and other databases."
+  docs: https://github.com/vrana/adminer
+  try:
+    method: GET
+    path: /

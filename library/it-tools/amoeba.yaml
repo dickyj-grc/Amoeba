@@ -1,0 +1,22 @@
+api_version: v1
+name: it-tools
+description: "IT Tools static web app."
+author: Amoeba app library
+app:
+  type: image
+  image: corentinth/it-tools:latest
+placement:
+  port: 80
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:it-tools]
+  add: [admin, mcp:it-tools]
+  delete: [admin, mcp:it-tools]
+interface:
+  type: http
+  path: /
+  summary: "Browser tools for encoding, hashing, tokens and other small developer jobs."
+  docs: https://github.com/CorentinTh/it-tools
+  try:
+    method: GET
+    path: /

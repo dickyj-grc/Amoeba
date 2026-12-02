@@ -86,8 +86,15 @@ impl DockerContainerDriver {
         Some(sandbox::network_name(&self.container_name))
     }
 
-    fn network(&self) -> String {
-        self.app_network().unwrap_or_else(|| self.network.clone())
+    /// Where the container is created. Docker keeps that network as the
+    /// default route, so an app with egress is created on [`EGRESS_NETWORK`]
+    /// and joined to its private network afterwards.
+    fn primary_network(&self) -> String {
+        sandbox::primary_network(
+            self.app_network().as_deref(),
+            &self.network,
+            self.sandbox.as_ref().is_some_and(|s| s.egress),
+        )
     }
 
     /// Creates the app's network, internal so it reaches nothing but the
@@ -235,6 +242,10 @@ impl DockerContainerDriver {
                     self.prepare_network().await?;
                     return self.create_and_start(config).await;
                 }
+                // A rebuilt gateway is a new container and has left this
+                // app's network. Reattach before the readiness probe, or a
+                // container that is already listening looks stopped.
+                self.prepare_network().await?;
                 let running = inspect
                     .state
                     .as_ref()
@@ -277,7 +288,7 @@ impl DockerContainerDriver {
         let mut env: Vec<String> = env.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
         env.sort();
 
-        let network = self.network();
+        let network = self.primary_network();
         let memory_limit = self.memory_limit_bytes.or(self
             .sandbox
             .as_ref()
@@ -346,17 +357,22 @@ impl DockerContainerDriver {
         };
 
         docker.create_container(Some(options), config).await?;
-        // Outbound access, and extra networks the app may use, such as one
-        // holding its database.
-        let egress = self
-            .app_network()
-            .and(self.sandbox.as_ref())
-            .filter(|s| s.egress)
-            .map(|_| EGRESS_NETWORK.to_string());
-        for network in egress
-            .iter()
-            .chain(self.sandbox.iter().flat_map(|s| &s.networks))
+        // The private network (when egress took the default route) and any
+        // extra networks the app may use, such as one holding its database.
+        let primary = self.primary_network();
+        let mut extra = Vec::new();
+        if let Some(app) = self.app_network()
+            && app != primary
         {
+            extra.push(app);
+        }
+        if self.sandbox.as_ref().is_some_and(|s| s.egress) && primary != EGRESS_NETWORK {
+            extra.push(EGRESS_NETWORK.to_string());
+        }
+        if let Some(sandbox) = &self.sandbox {
+            extra.extend(sandbox.networks.iter().cloned());
+        }
+        for network in &extra {
             docker
                 .connect_network(
                     network,

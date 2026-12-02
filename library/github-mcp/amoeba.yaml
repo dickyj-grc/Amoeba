@@ -1,0 +1,38 @@
+api_version: v1
+name: github-mcp
+description: "Official GitHub MCP server over streamable HTTP. Uses a personal access token for GitHub API calls."
+author: Amoeba app library
+app:
+  type: image
+  image: ghcr.io/github/github-mcp-server:latest
+  command:
+    - "http"
+placement:
+  port: 8082
+  cooldown_seconds: 300
+local_upstream: true
+permissions:
+  read: [admin, mcp:github-mcp]
+  add: [admin, mcp:github-mcp]
+  delete: [admin, mcp:github-mcp]
+schema:
+    secrets:
+      GITHUB_PERSONAL_ACCESS_TOKEN:
+        description: "GitHub personal access token used for API calls."
+        required: true
+interface:
+  type: mcp
+  path: /
+  summary: "Work with GitHub repos, issues and pull requests. A personal access token is required."
+  docs: https://github.com/github/github-mcp-server
+  try:
+    method: POST
+    path: /
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: initialize
+      params:
+        protocolVersion: "2025-03-26"
+        capabilities: {}
+        clientInfo: {name: amoeba-console, version: "1"}

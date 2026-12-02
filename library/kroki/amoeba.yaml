@@ -1,0 +1,22 @@
+api_version: v1
+name: kroki
+description: "Kroki gateway. Diagram types that live in companion containers are unavailable until those containers are added."
+author: Amoeba app library
+app:
+  type: image
+  image: yuzutech/kroki:latest
+placement:
+  port: 8000
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:kroki]
+  add: [admin, mcp:kroki]
+  delete: [admin, mcp:kroki]
+interface:
+  type: http
+  path: /
+  summary: "Render diagrams from text. Companion engines such as Mermaid are not started by this single image."
+  docs: https://docs.kroki.io/kroki/setup/use-docker-or-podman/
+  try:
+    method: GET
+    path: /health

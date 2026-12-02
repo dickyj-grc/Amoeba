@@ -1,0 +1,34 @@
+api_version: v1
+name: postgres-mcp
+description: "Crystal DBA Postgres MCP Pro. SSE at /sse. Access mode is unrestricted, so the database role should be limited."
+author: Amoeba app library
+app:
+  type: image
+  image: crystaldba/postgres-mcp:latest
+  command:
+    - "--access-mode=unrestricted"
+    - "--transport=sse"
+    - "--sse-host=0.0.0.0"
+    - "--sse-port=${PORT}"
+placement:
+  port: 8000
+  cooldown_seconds: 300
+local_upstream: true
+permissions:
+  read: [admin, mcp:postgres-mcp]
+  add: [admin, mcp:postgres-mcp]
+  delete: [admin, mcp:postgres-mcp]
+schema:
+    secrets:
+      DATABASE_URI:
+        description: "PostgreSQL URI, for example postgresql://user:pass@host:5432/db."
+        required: true
+        validation_pattern: "^postgres(ql)?://"
+interface:
+  type: mcp
+  path: /sse
+  summary: "Inspect and query a PostgreSQL database over MCP. Unrestricted mode can run SQL."
+  docs: https://github.com/crystaldba/postgres-mcp
+  try:
+    method: GET
+    path: /sse

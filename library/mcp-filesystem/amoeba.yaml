@@ -1,0 +1,40 @@
+api_version: v1
+name: mcp-filesystem
+description: "Reference MCP filesystem server limited to /tmp inside the container. Amoeba cannot mount a host directory."
+author: Amoeba app library
+app:
+  type: image
+  image: mcp/filesystem:latest
+  command:
+    - "--transport"
+    - "streamable-http"
+    - "/tmp"
+placement:
+  port: 3001
+  cooldown_seconds: 300
+local_upstream: true
+permissions:
+  read: [admin, mcp:mcp-filesystem]
+  add: [admin, mcp:mcp-filesystem]
+  delete: [admin, mcp:mcp-filesystem]
+schema:
+    env:
+      HOST:
+        description: "Bind address. Keep 0.0.0.0 so the gateway can reach the server."
+        default: "0.0.0.0"
+interface:
+  type: mcp
+  path: /mcp
+  summary: "Read and write files over MCP. This install only sees the container's own /tmp, not your disk."
+  docs: https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem
+  try:
+    method: POST
+    path: /mcp
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: initialize
+      params:
+        protocolVersion: "2025-03-26"
+        capabilities: {}
+        clientInfo: {name: amoeba-console, version: "1"}

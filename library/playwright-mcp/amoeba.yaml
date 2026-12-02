@@ -1,0 +1,44 @@
+api_version: v1
+name: playwright-mcp
+description: "Microsoft Playwright MCP server. Headless Chromium over streamable HTTP at /mcp."
+author: Amoeba app library
+app:
+  type: image
+  image: mcr.microsoft.com/playwright/mcp:latest
+  command:
+    - "--headless"
+    - "--browser"
+    - "chromium"
+    - "--no-sandbox"
+    - "--port"
+    - "${PORT}"
+    - "--host"
+    - "0.0.0.0"
+    - "--allowed-hosts"
+    - "*"
+placement:
+  port: 8931
+  cooldown_seconds: 300
+local_upstream: true
+permissions:
+  read: [admin, mcp:playwright-mcp]
+  add: [admin, mcp:playwright-mcp]
+  delete: [admin, mcp:playwright-mcp]
+resources:
+  memory: 2Gi
+interface:
+  type: mcp
+  path: /mcp
+  summary: "Drive a headless Chromium over MCP: navigate, click, type, snapshot and screenshot pages."
+  docs: https://playwright.dev/docs/getting-started-mcp
+  try:
+    method: POST
+    path: /mcp
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: initialize
+      params:
+        protocolVersion: "2025-03-26"
+        capabilities: {}
+        clientInfo: {name: amoeba-console, version: "1"}

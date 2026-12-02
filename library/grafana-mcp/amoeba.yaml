@@ -1,0 +1,43 @@
+api_version: v1
+name: grafana-mcp
+description: "Official Grafana MCP server. Streamable HTTP at /mcp."
+author: Amoeba app library
+app:
+  type: image
+  image: grafana/mcp-grafana:latest
+  command:
+    - "-t"
+    - "streamable-http"
+placement:
+  port: 8000
+  cooldown_seconds: 300
+local_upstream: true
+permissions:
+  read: [admin, mcp:grafana-mcp]
+  add: [admin, mcp:grafana-mcp]
+  delete: [admin, mcp:grafana-mcp]
+schema:
+    env:
+      GRAFANA_URL:
+        description: "Grafana base URL, for example https://myinstance.grafana.net."
+        required: true
+    secrets:
+      GRAFANA_SERVICE_ACCOUNT_TOKEN:
+        description: "Grafana service account token."
+        required: true
+interface:
+  type: mcp
+  path: /mcp
+  summary: "Query Grafana dashboards, datasources and alerts over MCP."
+  docs: https://grafana.com/docs/grafana/latest/ai-tools/mcp/set-up/install-with-docker/
+  try:
+    method: POST
+    path: /mcp
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: initialize
+      params:
+        protocolVersion: "2025-03-26"
+        capabilities: {}
+        clientInfo: {name: amoeba-console, version: "1"}

@@ -1,5 +1,7 @@
-import React from 'react';
-import { Bot, Terminal, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { Bot, Check, Copy, Terminal, X } from 'lucide-react';
+import { api } from '../api/client';
+import { MCP_TOKEN_LIFETIMES, copyText } from '../lib/serviceToken';
 
 interface CliInfoModalProps {
   isOpen: boolean;
@@ -7,7 +9,35 @@ interface CliInfoModalProps {
 }
 
 export const CliInfoModal: React.FC<CliInfoModalProps> = ({ isOpen, onClose }) => {
+  const [copied, setCopied] = useState(false);
+  const [ttlSeconds, setTtlSeconds] = useState(MCP_TOKEN_LIFETIMES[0].seconds);
+  const [bearer, setBearer] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   if (!isOpen) return null;
+
+  const mcpUrl = `${window.location.origin}/mcp`;
+  const lifetime = MCP_TOKEN_LIFETIMES.find((item) => item.seconds === ttlSeconds)?.label ?? '';
+
+  const createToken = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const issued = await api.issueMcpToken(ttlSeconds);
+      setBearer(`Bearer ${issued.token}`);
+    } catch (err: any) {
+      setBearer('');
+      setError(err.message || 'Could not create the token');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copyBearer = async () => {
+    if (!bearer || !(await copyText(bearer))) return;
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
@@ -19,7 +49,7 @@ export const CliInfoModal: React.FC<CliInfoModalProps> = ({ isOpen, onClose }) =
             </div>
             <div>
               <h3 className="text-base font-semibold text-foreground">AI & CLI Integration</h3>
-              <p className="text-xs text-muted-foreground">Model Context Protocol (MCP) & Amoeba Admin CLI</p>
+              <p className="text-xs text-muted-foreground">One Amoeba MCP for every installed service</p>
             </div>
           </div>
           <button
@@ -34,24 +64,65 @@ export const CliInfoModal: React.FC<CliInfoModalProps> = ({ isOpen, onClose }) =
           <div>
             <h4 className="font-semibold text-foreground mb-1 flex items-center gap-1.5">
               <Bot className="h-4 w-4 text-blue-400" />
-              Configure AI MCP Server (Claude, Gemini, Cursor)
+              Amoeba MCP for Claude
             </h4>
             <p className="text-muted-foreground mb-2">
-              Add the Amoeba MCP server to your AI client configuration:
+              This token can use every installed service. The Token button on a service row is only for that one service. The console sign-in itself still lasts about an hour.
             </p>
+            <label className="block text-muted-foreground mb-1" htmlFor="mcp-token-ttl">
+              Expires after
+            </label>
+            <div className="flex items-center gap-2">
+              <select
+                id="mcp-token-ttl"
+                value={ttlSeconds}
+                onChange={(e) => setTtlSeconds(Number(e.target.value))}
+                className="rounded-md border border-border bg-background px-2 py-1.5 text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+              >
+                {MCP_TOKEN_LIFETIMES.map((item) => (
+                  <option key={item.label} value={item.seconds}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={createToken}
+                disabled={busy || !api.getToken()}
+                className="rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              >
+                {busy ? 'Creating...' : 'Create token'}
+              </button>
+            </div>
+            <p className="text-muted-foreground mb-1 mt-3">Connector URL</p>
             <pre className="p-3 rounded-lg bg-background border border-border font-mono text-[11px] overflow-x-auto text-blue-300">
-{`{
-  "mcpServers": {
-    "amoeba": {
-      "command": "/path/to/target/release/amoeba-mcp",
-      "env": {
-        "AMOEBA_URL": "http://localhost:8080",
-        "AMOEBA_TOKEN": "<YOUR_ADMIN_JWT>"
-      }
-    }
-  }
-}`}
+              {mcpUrl}
             </pre>
+            <div className="mt-3 flex items-center justify-between gap-2">
+              <p className="text-muted-foreground">Claude header value</p>
+              <button
+                type="button"
+                onClick={copyBearer}
+                disabled={!bearer}
+                className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:text-primary/80 disabled:opacity-40"
+              >
+                {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                <span>{copied ? 'Copied!' : 'Copy'}</span>
+              </button>
+            </div>
+            <textarea
+              readOnly
+              value={bearer || 'Choose a lifetime, then create a token.'}
+              rows={3}
+              onFocus={(e) => e.target.select()}
+              className="mt-1 w-full rounded-md border border-border bg-background p-2 font-mono text-[11px] text-foreground focus:outline-none"
+            />
+            {bearer && (
+              <p className="mt-1 text-muted-foreground">
+                {`This token expires after ${lifetime.toLowerCase()}.`}
+              </p>
+            )}
+            {error && <p className="mt-1 text-red-400">{error}</p>}
           </div>
 
           <div>

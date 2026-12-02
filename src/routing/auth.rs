@@ -112,6 +112,53 @@ pub async fn login(
     }
 }
 
+/// How long an MCP admin token may live. There is no "never": the token
+/// carries the user's full roles, so a leaked one must run out on its own.
+const MCP_MIN_TTL: Duration = Duration::from_secs(60);
+const MCP_MAX_TTL: Duration = Duration::from_secs(366 * 24 * 60 * 60);
+
+#[derive(Debug, Deserialize)]
+pub struct McpTokenRequest {
+    /// Lifetime in seconds, 1 minute to 366 days.
+    pub ttl_seconds: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct McpTokenResponse {
+    pub token: String,
+    /// Unix seconds.
+    pub expires_at: u64,
+}
+
+/// Mints a token with the signed-in user's roles for the gateway MCP.
+/// The one-hour login token stays the console session; this one is what an
+/// AI client keeps.
+pub async fn issue_mcp_token(
+    State(state): State<Arc<AppState>>,
+    claims: axum::extract::Extension<Claims>,
+    Json(body): Json<McpTokenRequest>,
+) -> Result<Json<McpTokenResponse>, (StatusCode, String)> {
+    let ttl = Duration::from_secs(body.ttl_seconds);
+    if !(MCP_MIN_TTL..=MCP_MAX_TTL).contains(&ttl) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "ttl_seconds must be between {} and {}",
+                MCP_MIN_TTL.as_secs(),
+                MCP_MAX_TTL.as_secs()
+            ),
+        ));
+    }
+
+    let token = state
+        .jwt_engine
+        .issue_token(&claims.sub, claims.org_id.as_deref(), &claims.roles, ttl)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let expires_at =
+        crate::auth::jwt::exp_from_now(ttl).map_err(|e| (StatusCode::BAD_REQUEST, e))? as u64;
+    Ok(Json(McpTokenResponse { token, expires_at }))
+}
+
 /// Revokes the JWT presented in the request. Requires a valid token with the
 /// "admin" role. The revocation is persisted (default `/etc/amoeba/revoked_tokens.json`)
 /// so it survives process restarts.

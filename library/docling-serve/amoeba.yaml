@@ -1,0 +1,29 @@
+api_version: v1
+name: docling-serve
+description: "Docling document conversion API and UI, CPU image."
+author: Amoeba app library
+app:
+  type: image
+  image: quay.io/docling-project/docling-serve-cpu:latest
+placement:
+  port: 5001
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:docling-serve]
+  add: [admin, mcp:docling-serve]
+  delete: [admin, mcp:docling-serve]
+resources:
+  memory: 4Gi
+schema:
+    env:
+      DOCLING_SERVE_ENABLE_UI:
+        description: "1 shows the playground at /ui."
+        default: "1"
+interface:
+  type: http
+  path: /docs
+  summary: "Convert documents to markdown or JSON, with a small web UI."
+  docs: https://github.com/docling-project/docling-serve
+  try:
+    method: GET
+    path: /health

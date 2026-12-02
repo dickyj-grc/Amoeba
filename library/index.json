@@ -5,17 +5,33 @@
       "id": "lightpanda-mcp",
       "title": "Lightpanda (MCP)",
       "summary": "Headless browser for AI agents over MCP: open pages, read them as markdown, click, fill and extract.",
-      "tags": ["browser", "mcp", "scraping", "ai"],
-      "images": ["lightpanda/browser"],
-      "repos": ["github.com/lightpanda-io/browser"],
+      "tags": [
+        "browser",
+        "mcp",
+        "scraping",
+        "ai"
+      ],
+      "images": [
+        "lightpanda/browser"
+      ],
+      "repos": [
+        "github.com/lightpanda-io/browser"
+      ],
       "package": "library/lightpanda-mcp"
     },
     {
       "id": "obscura",
       "title": "Obscura (MCP)",
       "summary": "Headless browser MCP server for AI agents and web scraping.",
-      "tags": ["browser", "mcp", "scraping", "ai"],
-      "images": ["h4ckf0r0day/obscura"],
+      "tags": [
+        "browser",
+        "mcp",
+        "scraping",
+        "ai"
+      ],
+      "images": [
+        "h4ckf0r0day/obscura"
+      ],
       "repos": [],
       "package": "examples/app-packages/obscura"
     },
@@ -23,17 +39,31 @@
       "id": "finance-db",
       "title": "Database service (PostgreSQL)",
       "summary": "Approved queries and table access to a PostgreSQL database, with per-role column masking, over REST and MCP.",
-      "tags": ["database", "postgres", "mcp", "sql"],
-      "images": ["ghcr.io/dickyj-grc/amoeba-db"],
-      "repos": ["github.com/dickyj-grc/amoeba"],
+      "tags": [
+        "database",
+        "postgres",
+        "mcp",
+        "sql"
+      ],
+      "images": [
+        "ghcr.io/dickyj-grc/amoeba-db"
+      ],
+      "repos": [
+        "github.com/dickyj-grc/amoeba"
+      ],
       "package": "examples/app-packages/finance-db"
     },
     {
       "id": "hello-world",
       "title": "Hello world",
       "summary": "A tiny web app that returns a greeting; good for a first deploy.",
-      "tags": ["example", "http"],
-      "images": ["hashicorp/http-echo"],
+      "tags": [
+        "example",
+        "http"
+      ],
+      "images": [
+        "hashicorp/http-echo"
+      ],
       "repos": [],
       "package": "examples/app-packages/hello-world"
     },
@@ -41,10 +71,555 @@
       "id": "streaming-echo",
       "title": "Streaming echo",
       "summary": "A small server-sent events stream, for testing streaming through the gateway.",
-      "tags": ["example", "sse", "http"],
+      "tags": [
+        "example",
+        "sse",
+        "http"
+      ],
       "images": [],
       "repos": [],
       "package": "examples/app-packages/streaming-echo"
+    },
+    {
+      "id": "playwright-mcp",
+      "title": "Playwright MCP",
+      "summary": "Drive a headless Chromium over MCP: navigate, click, type, snapshot and screenshot pages.",
+      "tags": [
+        "browser",
+        "mcp",
+        "playwright",
+        "scraping"
+      ],
+      "images": [
+        "mcr.microsoft.com/playwright/mcp"
+      ],
+      "repos": [
+        "github.com/microsoft/playwright-mcp"
+      ],
+      "package": "library/playwright-mcp"
+    },
+    {
+      "id": "mcp-fetch",
+      "title": "MCP Fetch",
+      "summary": "Fetch a URL and return the page as markdown for an agent.",
+      "tags": [
+        "mcp",
+        "fetch",
+        "http"
+      ],
+      "images": [
+        "mcp/fetch"
+      ],
+      "repos": [
+        "github.com/modelcontextprotocol/servers"
+      ],
+      "package": "library/mcp-fetch"
+    },
+    {
+      "id": "mcp-filesystem",
+      "title": "MCP Filesystem",
+      "summary": "Read and write files over MCP. This install only sees the container's own /tmp, not your disk.",
+      "tags": [
+        "mcp",
+        "filesystem",
+        "files"
+      ],
+      "images": [
+        "mcp/filesystem"
+      ],
+      "repos": [
+        "github.com/modelcontextprotocol/servers"
+      ],
+      "package": "library/mcp-filesystem"
+    },
+    {
+      "id": "github-mcp",
+      "title": "GitHub MCP Server",
+      "summary": "Work with GitHub repos, issues and pull requests. A personal access token is required.",
+      "tags": [
+        "mcp",
+        "github",
+        "git"
+      ],
+      "images": [
+        "ghcr.io/github/github-mcp-server"
+      ],
+      "repos": [
+        "github.com/github/github-mcp-server"
+      ],
+      "package": "library/github-mcp"
+    },
+    {
+      "id": "postgres-mcp",
+      "title": "Postgres MCP Pro",
+      "summary": "Inspect and query a PostgreSQL database over MCP. Unrestricted mode can run SQL.",
+      "tags": [
+        "mcp",
+        "postgres",
+        "database"
+      ],
+      "images": [
+        "crystaldba/postgres-mcp"
+      ],
+      "repos": [
+        "github.com/crystaldba/postgres-mcp"
+      ],
+      "package": "library/postgres-mcp"
+    },
+    {
+      "id": "elasticsearch-mcp",
+      "title": "Elasticsearch MCP",
+      "summary": "Search and inspect an Elasticsearch cluster over MCP.",
+      "tags": [
+        "mcp",
+        "elasticsearch",
+        "search"
+      ],
+      "images": [
+        "docker.elastic.co/mcp/elasticsearch"
+      ],
+      "repos": [
+        "github.com/elastic/mcp-server-elasticsearch"
+      ],
+      "package": "library/elasticsearch-mcp"
+    },
+    {
+      "id": "grafana-mcp",
+      "title": "Grafana MCP",
+      "summary": "Query Grafana dashboards, datasources and alerts over MCP.",
+      "tags": [
+        "mcp",
+        "grafana",
+        "observability"
+      ],
+      "images": [
+        "grafana/mcp-grafana"
+      ],
+      "repos": [
+        "github.com/grafana/mcp-grafana"
+      ],
+      "package": "library/grafana-mcp"
+    },
+    {
+      "id": "mcp-atlassian",
+      "title": "MCP Atlassian",
+      "summary": "Use Jira and Confluence over MCP. Fill the site you have; the other can stay empty.",
+      "tags": [
+        "mcp",
+        "jira",
+        "confluence",
+        "atlassian"
+      ],
+      "images": [
+        "ghcr.io/sooperset/mcp-atlassian"
+      ],
+      "repos": [
+        "github.com/sooperset/mcp-atlassian"
+      ],
+      "package": "library/mcp-atlassian"
+    },
+    {
+      "id": "n8n-mcp",
+      "title": "n8n MCP",
+      "summary": "Look up n8n nodes over MCP, and manage workflows when an n8n API key is set.",
+      "tags": [
+        "mcp",
+        "n8n",
+        "automation"
+      ],
+      "images": [
+        "ghcr.io/czlonkowski/n8n-mcp"
+      ],
+      "repos": [
+        "github.com/czlonkowski/n8n-mcp"
+      ],
+      "package": "library/n8n-mcp"
+    },
+    {
+      "id": "terraform-mcp",
+      "title": "Terraform MCP Server",
+      "summary": "Search Terraform providers, modules and registry docs over MCP.",
+      "tags": [
+        "mcp",
+        "terraform",
+        "iac"
+      ],
+      "images": [
+        "hashicorp/terraform-mcp-server"
+      ],
+      "repos": [
+        "github.com/hashicorp/terraform-mcp-server"
+      ],
+      "package": "library/terraform-mcp"
+    },
+    {
+      "id": "gotenberg",
+      "title": "Gotenberg",
+      "summary": "Convert HTML and office documents to PDF over HTTP.",
+      "tags": [
+        "pdf",
+        "documents",
+        "http"
+      ],
+      "images": [
+        "gotenberg/gotenberg"
+      ],
+      "repos": [
+        "github.com/gotenberg/gotenberg"
+      ],
+      "package": "library/gotenberg"
+    },
+    {
+      "id": "docling-serve",
+      "title": "Docling Serve",
+      "summary": "Convert documents to markdown or JSON, with a small web UI.",
+      "tags": [
+        "documents",
+        "pdf",
+        "markdown",
+        "http"
+      ],
+      "images": [
+        "quay.io/docling-project/docling-serve-cpu"
+      ],
+      "repos": [
+        "github.com/docling-project/docling-serve"
+      ],
+      "package": "library/docling-serve"
+    },
+    {
+      "id": "apache-tika",
+      "title": "Apache Tika",
+      "summary": "Detect and extract text from documents. The full image includes OCR tools.",
+      "tags": [
+        "documents",
+        "tika",
+        "ocr",
+        "http"
+      ],
+      "images": [
+        "apache/tika"
+      ],
+      "repos": [
+        "github.com/apache/tika"
+      ],
+      "package": "library/apache-tika"
+    },
+    {
+      "id": "stirling-pdf",
+      "title": "Stirling-PDF",
+      "summary": "Web app for merging, splitting, converting and OCR of PDFs.",
+      "tags": [
+        "pdf",
+        "documents",
+        "http"
+      ],
+      "images": [
+        "stirlingtools/stirling-pdf"
+      ],
+      "repos": [
+        "github.com/Stirling-Tools/Stirling-PDF"
+      ],
+      "package": "library/stirling-pdf"
+    },
+    {
+      "id": "unstructured-api",
+      "title": "Unstructured API",
+      "summary": "Partition documents into structured elements over HTTP.",
+      "tags": [
+        "documents",
+        "pdf",
+        "http"
+      ],
+      "images": [
+        "quay.io/unstructured-io/unstructured-api"
+      ],
+      "repos": [
+        "github.com/Unstructured-IO/unstructured-api"
+      ],
+      "package": "library/unstructured-api"
+    },
+    {
+      "id": "kroki",
+      "title": "Kroki",
+      "summary": "Render diagrams from text. Companion engines such as Mermaid are not started by this single image.",
+      "tags": [
+        "diagrams",
+        "http"
+      ],
+      "images": [
+        "yuzutech/kroki"
+      ],
+      "repos": [
+        "github.com/yuzutech/kroki"
+      ],
+      "package": "library/kroki"
+    },
+    {
+      "id": "searxng",
+      "title": "SearXNG",
+      "summary": "Meta search across public engines, with JSON results.",
+      "tags": [
+        "search",
+        "http"
+      ],
+      "images": [
+        "searxng/searxng"
+      ],
+      "repos": [
+        "github.com/searxng/searxng"
+      ],
+      "package": "library/searxng"
+    },
+    {
+      "id": "crawl4ai",
+      "title": "Crawl4AI",
+      "summary": "Crawl a page and return markdown. Chromium needs more shared memory than Docker gives by default.",
+      "tags": [
+        "crawl",
+        "browser",
+        "http"
+      ],
+      "images": [
+        "unclecode/crawl4ai"
+      ],
+      "repos": [
+        "github.com/unclecode/crawl4ai"
+      ],
+      "package": "library/crawl4ai"
+    },
+    {
+      "id": "browserless",
+      "title": "Browserless",
+      "summary": "Headless Chromium for Puppeteer, Playwright and screenshot or PDF HTTP calls.",
+      "tags": [
+        "browser",
+        "http",
+        "chromium"
+      ],
+      "images": [
+        "ghcr.io/browserless/chromium"
+      ],
+      "repos": [
+        "github.com/browserless/browserless"
+      ],
+      "package": "library/browserless"
+    },
+    {
+      "id": "ollama",
+      "title": "Ollama",
+      "summary": "Run local language models. The server starts empty; pull a model with POST /api/pull.",
+      "tags": [
+        "llm",
+        "ai",
+        "http"
+      ],
+      "images": [
+        "ollama/ollama"
+      ],
+      "repos": [
+        "github.com/ollama/ollama"
+      ],
+      "package": "library/ollama"
+    },
+    {
+      "id": "whisper-asr",
+      "title": "Whisper ASR",
+      "summary": "Transcribe audio over HTTP. The first start downloads the selected model.",
+      "tags": [
+        "speech",
+        "whisper",
+        "ai",
+        "http"
+      ],
+      "images": [
+        "onerahmet/openai-whisper-asr-webservice"
+      ],
+      "repos": [
+        "github.com/ahmetoner/whisper-asr-webservice"
+      ],
+      "package": "library/whisper-asr"
+    },
+    {
+      "id": "kokoro",
+      "title": "Kokoro FastAPI",
+      "summary": "Text to speech with an OpenAI-compatible /v1/audio/speech endpoint.",
+      "tags": [
+        "speech",
+        "tts",
+        "ai",
+        "http"
+      ],
+      "images": [
+        "ghcr.io/remsky/kokoro-fastapi-cpu"
+      ],
+      "repos": [
+        "github.com/remsky/Kokoro-FastAPI"
+      ],
+      "package": "library/kokoro"
+    },
+    {
+      "id": "libretranslate",
+      "title": "LibreTranslate",
+      "summary": "Translate text on your own server. The first start downloads the selected languages.",
+      "tags": [
+        "translation",
+        "http"
+      ],
+      "images": [
+        "libretranslate/libretranslate"
+      ],
+      "repos": [
+        "github.com/LibreTranslate/LibreTranslate"
+      ],
+      "package": "library/libretranslate"
+    },
+    {
+      "id": "rembg",
+      "title": "rembg",
+      "summary": "Remove an image background over HTTP.",
+      "tags": [
+        "image",
+        "http"
+      ],
+      "images": [
+        "danielgatis/rembg"
+      ],
+      "repos": [
+        "github.com/danielgatis/rembg"
+      ],
+      "package": "library/rembg"
+    },
+    {
+      "id": "imgproxy",
+      "title": "imgproxy",
+      "summary": "Resize, crop and convert images by URL.",
+      "tags": [
+        "image",
+        "http"
+      ],
+      "images": [
+        "ghcr.io/imgproxy/imgproxy"
+      ],
+      "repos": [
+        "github.com/imgproxy/imgproxy"
+      ],
+      "package": "library/imgproxy"
+    },
+    {
+      "id": "imaginary",
+      "title": "imaginary",
+      "summary": "Resize and convert images with libvips, including remote URLs.",
+      "tags": [
+        "image",
+        "http"
+      ],
+      "images": [
+        "h2non/imaginary"
+      ],
+      "repos": [
+        "github.com/h2non/imaginary"
+      ],
+      "package": "library/imaginary"
+    },
+    {
+      "id": "piston",
+      "title": "Piston",
+      "summary": "Run untrusted code in a sandbox. Language runtimes are installed after the API is up.",
+      "tags": [
+        "code",
+        "sandbox",
+        "http"
+      ],
+      "images": [
+        "ghcr.io/engineer-man/piston"
+      ],
+      "repos": [
+        "github.com/engineer-man/piston"
+      ],
+      "package": "library/piston"
+    },
+    {
+      "id": "postgrest",
+      "title": "PostgREST",
+      "summary": "Turn a PostgreSQL schema into a REST API. The database must be reachable from this container.",
+      "tags": [
+        "postgres",
+        "api",
+        "http"
+      ],
+      "images": [
+        "postgrest/postgrest"
+      ],
+      "repos": [
+        "github.com/PostgREST/postgrest"
+      ],
+      "package": "library/postgrest"
+    },
+    {
+      "id": "adminer",
+      "title": "Adminer",
+      "summary": "Web UI for MySQL, PostgreSQL and other databases.",
+      "tags": [
+        "database",
+        "http"
+      ],
+      "images": [
+        "adminer"
+      ],
+      "repos": [
+        "github.com/vrana/adminer"
+      ],
+      "package": "library/adminer"
+    },
+    {
+      "id": "it-tools",
+      "title": "IT Tools",
+      "summary": "Browser tools for encoding, hashing, tokens and other small developer jobs.",
+      "tags": [
+        "tools",
+        "http"
+      ],
+      "images": [
+        "corentinth/it-tools"
+      ],
+      "repos": [
+        "github.com/CorentinTh/it-tools"
+      ],
+      "package": "library/it-tools"
+    },
+    {
+      "id": "cyberchef",
+      "title": "CyberChef",
+      "summary": "Encode, decode, hash and transform data in the browser.",
+      "tags": [
+        "tools",
+        "http"
+      ],
+      "images": [
+        "ghcr.io/gchq/cyberchef"
+      ],
+      "repos": [
+        "github.com/gchq/CyberChef"
+      ],
+      "package": "library/cyberchef"
+    },
+    {
+      "id": "twilio-preview",
+      "title": "Twilio Preview (mock)",
+      "summary": "Fake Twilio Preview REST API from Mockoon, for development without a Twilio account or API key.",
+      "tags": [
+        "mock",
+        "twilio",
+        "http"
+      ],
+      "images": [
+        "mockoon/cli"
+      ],
+      "repos": [
+        "github.com/mockoon/mock-samples"
+      ],
+      "package": "library/twilio-preview"
     }
   ]
 }

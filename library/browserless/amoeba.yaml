@@ -1,0 +1,33 @@
+api_version: v1
+name: browserless
+description: "Browserless Chromium. Leave the token empty for an open API behind Amoeba, or set one and send it as the token query."
+author: Amoeba app library
+app:
+  type: image
+  image: ghcr.io/browserless/chromium:latest
+placement:
+  port: 3000
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:browserless]
+  add: [admin, mcp:browserless]
+  delete: [admin, mcp:browserless]
+resources:
+  memory: 2Gi
+schema:
+    env:
+      CONCURRENT:
+        description: "Maximum concurrent browser sessions."
+        default: "5"
+    secrets:
+      TOKEN:
+        description: "Optional API token. When set, requests must pass it."
+        required: false
+interface:
+  type: http
+  path: /docs
+  summary: "Headless Chromium for Puppeteer, Playwright and screenshot or PDF HTTP calls."
+  docs: https://docs.browserless.io/enterprise/open-source
+  try:
+    method: GET
+    path: /pressure

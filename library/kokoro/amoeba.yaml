@@ -1,0 +1,24 @@
+api_version: v1
+name: kokoro
+description: "Kokoro FastAPI text-to-speech, CPU image with models included."
+author: Amoeba app library
+app:
+  type: image
+  image: ghcr.io/remsky/kokoro-fastapi-cpu:latest
+placement:
+  port: 8880
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:kokoro]
+  add: [admin, mcp:kokoro]
+  delete: [admin, mcp:kokoro]
+resources:
+  memory: 2Gi
+interface:
+  type: http
+  path: /docs
+  summary: "Text to speech with an OpenAI-compatible /v1/audio/speech endpoint."
+  docs: https://github.com/remsky/Kokoro-FastAPI
+  try:
+    method: GET
+    path: /docs

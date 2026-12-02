@@ -1,0 +1,22 @@
+api_version: v1
+name: cyberchef
+description: "GCHQ CyberChef web app."
+author: Amoeba app library
+app:
+  type: image
+  image: ghcr.io/gchq/cyberchef:latest
+placement:
+  port: 8080
+  cooldown_seconds: 300
+permissions:
+  read: [admin, mcp:cyberchef]
+  add: [admin, mcp:cyberchef]
+  delete: [admin, mcp:cyberchef]
+interface:
+  type: http
+  path: /
+  summary: "Encode, decode, hash and transform data in the browser."
+  docs: https://github.com/gchq/CyberChef
+  try:
+    method: GET
+    path: /
