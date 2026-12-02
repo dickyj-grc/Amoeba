@@ -10,9 +10,17 @@ on:
   push:
     branches: [ "main" ]
     tags: [ "v*.*.*" ]
+  # Re-run a release whose run failed, with this (fixed) workflow from main:
+  # builds the tag's code and pushes :X.Y.Z, :X.Y and :latest, signed.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build, e.g. v0.1.8"
+        required: true
+        type: string
 
 concurrency:
-  group: docker-release-${{ github.ref }}
+  group: docker-release-${{ inputs.tag || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -47,6 +55,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Image name and platform pair
         env:
@@ -147,7 +157,8 @@ jobs:
 
       # v1.2.3 tags push :1.2.3, :1.2 and :latest (the action's latest=auto
       # flavor adds it for semver tags); main pushes :latest. Pre-releases
-      # (v1.2.3-rc.1) get only their exact tag.
+      # (v1.2.3-rc.1) get only their exact tag. A manual run tags the given
+      # release the same way (and moves :latest to it).
       - name: Compute image tags
         id: meta
         uses: docker/metadata-action@v6
@@ -156,6 +167,8 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{version}},value=${{ inputs.tag }},enable=${{ github.event_name == 'workflow_dispatch' }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.tag }},enable=${{ github.event_name == 'workflow_dispatch' }}
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Create manifest list
@@ -174,8 +187,9 @@ jobs:
           digest="$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest}}' | jq -r .digest)"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
+      # cosign-installer publishes only full version tags (no floating v4).
       - name: Install cosign
-        uses: sigstore/cosign-installer@v4
+        uses: sigstore/cosign-installer@v4.1.4
 
       # Signing the manifest list digest covers every tag that points at it.
       - name: Sign manifest list
