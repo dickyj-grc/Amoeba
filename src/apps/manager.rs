@@ -935,6 +935,7 @@ fn build_service_config(
         tools: None,
         source: None,
         overrides: None,
+        flow: Some(manifest.flow_labels()),
     }
 }
 

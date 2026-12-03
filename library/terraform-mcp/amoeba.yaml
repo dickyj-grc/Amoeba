@@ -24,6 +24,9 @@ schema:
       TFE_TOKEN:
         description: "Optional HCP Terraform or Terraform Enterprise token."
         required: false
+# Flow guard: what calls to this app can do with data.
+flow:
+  untrusted_input: true
 interface:
   type: mcp
   path: /mcp

@@ -372,3 +372,34 @@ An upstream MCP reply may be a JSON object or an SSE `data:` line. The hub reads
 The CLI & MCP button mints a token for `/mcp` that lasts 30 days, 90 days or a year. It is distinct from the one-hour sign-in token, and it always expires because it carries the user's full roles.
 
 `POST /admin/mcp-token` ([[src/routing/auth.rs#issue_mcp_token]]) signs it with the signed-in user's roles and accepts 1 minute to 366 days; there is no never-expiring option. [[web/src/components/CliInfoModal.tsx#CliInfoModal]] shows the `Bearer` value. A service row's Token button stays limited to that one service.
+
+## Flow guard
+
+An injected web page can make an agent read private data and send it out. Amoeba knows which apps read the open web, hold private data or can send out, so it refuses the call that would complete that chain.
+
+A leak needs all three in one agent's session: untrusted input (where the injected instruction hides), private data, and a way out. [[src/routing/flow.rs#FlowGuard]] remembers per user when calls last brought in the first two; once both are within the window, a call to anything that sends out is refused. `AMOEBA_FLOW_GUARD` is `enforce` (default), `monitor` (log and record only) or `off`; `AMOEBA_FLOW_WINDOW_MINUTES` sets the window (60).
+
+### The rule
+
+A call that `sends_out` is refused when earlier calls in the window read both `untrusted_input` and `private_data`. Order does not matter; reads are never refused.
+
+Marks are set when a call goes ahead, so a fetch tool (untrusted and sends out) right after a database read is allowed once, and the next one is refused. A single call to an app with all three labels is not refused by itself; give its tools their own labels instead. The refusal (403, reason `flow-blocked`) names the app and the two earlier sources, so the agent can explain it.
+
+### Labels
+
+A manifest's `flow` block sets `private_data`, `untrusted_input` and `sends_out`, with `tools` giving single MCP tools labels that replace the app's ([[src/routing/flow.rs#call_flags]]).
+
+Without a `flow` block, labels are derived at install ([[src/apps/schema.rs#AppManifest#flow_labels]]): declared secrets mean private data, and `sandbox.egress` means untrusted input and sending out, since such an app can fetch and post anywhere. Library apps declare theirs: fetchers, browsers and search read untrusted input and send out; databases, file servers and dashboards hold private data; GitHub and Atlassian do all three. Services written by hand have no labels and are not checked. An unknown label is refused.
+
+### Enforced in the proxy
+
+The check runs in [[src/routing/proxy.rs#proxy_handler]] after the role checks, so `/v1`, `/mcp`, the hub and calls an app makes for its caller are all covered.
+
+The session is the user (`<org>/<user>`), not the token, so a new token or an app calling for the user (`calls`) counts as the same agent. Two chats by one user share it: the guard errs towards refusing. Public services are not checked: their callers carry no identity.
+
+### Admin view
+
+`GET /admin/flow` lists the mode, the window, sessions holding untrusted input or private data (with where each came from) and the last 200 refused calls. `POST /admin/flow/clear` with `{"session": "<org>/<user>"}` lets that user's agent continue.
+
+Clearing is admin-only, so an injected agent cannot clear its own session ([[src/routing/flow.rs#clear_flow_session]]).
+

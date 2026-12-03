@@ -24,6 +24,9 @@ schema:
       ES_API_KEY:
         description: "Elasticsearch API key."
         required: true
+# Flow guard: what calls to this app can do with data.
+flow:
+  private_data: true
 interface:
   type: mcp
   path: /mcp

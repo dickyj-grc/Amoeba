@@ -35,6 +35,11 @@ schema:
       CONFLUENCE_API_TOKEN:
         description: "Confluence Cloud API token. Leave empty to skip Confluence."
         required: false
+# Flow guard: what calls to this app can do with data.
+flow:
+  private_data: true
+  untrusted_input: true
+  sends_out: true
 interface:
   type: mcp
   path: /mcp

@@ -22,6 +22,9 @@ schema:
         description: "PostgreSQL URI, for example postgres://user:pass@host:5432/db."
         required: true
         validation_pattern: "^postgres(ql)?://"
+# Flow guard: what calls to this app can do with data.
+flow:
+  private_data: true
 interface:
   type: openapi
   path: /

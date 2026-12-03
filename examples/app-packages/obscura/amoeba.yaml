@@ -32,6 +32,10 @@ schema:
       required: true
       validation_pattern: "^.{32,}$"
       inject: env
+# Flow guard: what calls to this app can do with data.
+flow:
+  untrusted_input: true
+  sends_out: true
 interface:
   type: mcp
   path: /mcp

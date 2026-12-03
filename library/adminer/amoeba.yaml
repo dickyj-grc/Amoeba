@@ -16,6 +16,9 @@ schema:
     env:
       ADMINER_DEFAULT_SERVER:
         description: "Optional database host shown in the login form."
+# Flow guard: what calls to this app can do with data.
+flow:
+  private_data: true
 interface:
   type: http
   path: /

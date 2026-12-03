@@ -23,6 +23,10 @@ schema:
       TOKEN:
         description: "Optional API token. When set, requests must pass it."
         required: false
+# Flow guard: what calls to this app can do with data.
+flow:
+  untrusted_input: true
+  sends_out: true
 interface:
   type: http
   path: /docs

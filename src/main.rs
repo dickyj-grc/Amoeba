@@ -172,6 +172,11 @@ async fn main() {
             axum::routing::delete(revoke_service_token),
         )
         .route("/server", get(server_info))
+        .route("/flow", get(amoeba::routing::flow::flow_status))
+        .route(
+            "/flow/clear",
+            post(amoeba::routing::flow::clear_flow_session),
+        )
         .route("/oauth/connections", get(oauth::list_connections))
         .route(
             "/oauth/connections/:id",

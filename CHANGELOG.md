@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Flow guard against prompt-injection leaks
+
+- **The gateway refuses the call that would complete a leak**: once a user's recent calls (60 minutes) have read both untrusted input (web pages, search, issues) and private data (databases, files, private repos), calls to apps that send data out are refused with 403 `flow-blocked` and a message naming the sources. Reads are never refused. It covers `/v1`, `/mcp`, the hub and calls apps make for their caller.
+- **Manifest `flow`**: `private_data`, `untrusted_input`, `sends_out`, and per-tool labels. Unset, they are derived from declared secrets and `sandbox.egress`. Library apps declare theirs.
+- `AMOEBA_FLOW_GUARD=enforce|monitor|off` (default `enforce`), `AMOEBA_FLOW_WINDOW_MINUTES` (60). `GET /admin/flow` shows sessions and refused calls; `POST /admin/flow/clear` resets one.
+
 ## 0.1.8 — 2026-12-02
 
 Production-ready on one VM: public HTTPS in one command, a private mode with no open ports, narrower Docker access, health checks and safe upgrades, and signed multi-arch releases.

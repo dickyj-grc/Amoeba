@@ -85,6 +85,7 @@ interface:
 | `calls` | list | no | Other services this app calls on behalf of its caller. See [Calling other services](#calling-other-services). |
 | `sandbox` | object | no | How the app's containers are confined; safe defaults apply when absent. See [`sandbox`](#sandbox). |
 | `rate_limit_per_minute` | integer | no | Requests each caller may make per minute; `0` is unlimited. Default: the gateway's (600). |
+| `flow` | object | no | What calls to the app can do with data, for the flow guard. See [`flow`](#flow). |
 
 ## `app`
 
@@ -270,6 +271,29 @@ Each network takes an address range from Docker's default pools, which allow abo
 ```json
 { "default-address-pools": [{ "base": "10.200.0.0/16", "size": 24 }] }
 ``` Compose apps' `amoeba-net` network is renamed to it at install. On a Mac with Apple containers, each app gets a host-only network. Services written by hand into `services.json`, and apps installed before this, keep the shared network and no sandbox until reinstalled.
+
+## `flow`
+
+Labels for the **flow guard**, which stops prompt-injection leaks. An agent that reads a web page with a hidden instruction, then reads your database, could be told to send the data out. Once a user's recent calls (the last 60 minutes) have read both untrusted input and private data, Amoeba refuses calls to anything that sends data out, with a message naming why.
+
+| Field | Meaning |
+|---|---|
+| `private_data` | Returns data that must not leak: a database, private files or repositories. |
+| `untrusted_input` | Returns content someone outside could have written: web pages, search results, issues, emails. |
+| `sends_out` | Can send data outside: fetch any URL, send a message, post publicly. |
+| `tools` | Labels for single MCP tools, replacing the app's for that tool. |
+
+```yaml
+flow:
+  private_data: true
+  tools:
+    create_issue: { sends_out: true }      # posting is a way out
+    search_issues: { untrusted_input: true, private_data: true }
+```
+
+Without `flow`, labels are derived: declared secrets mean `private_data`, and `sandbox.egress: true` means `untrusted_input` and `sends_out`. Set `flow: {}` for an egress app that does neither, such as one that only calls a fixed internal API.
+
+`AMOEBA_FLOW_GUARD=monitor` logs and records what would be refused without refusing; `off` turns it off. `GET /admin/flow` shows sessions and refused calls; `POST /admin/flow/clear` with `{"session": "<org>/<user>"}` lets a user's agent continue.
 
 ## Verifying the caller
 

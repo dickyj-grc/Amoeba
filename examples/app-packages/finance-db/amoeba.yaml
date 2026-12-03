@@ -50,6 +50,9 @@ schema:
       description: PostgreSQL connection string. Only this service receives it.
       required: true
       validation_pattern: "^postgres(ql)?://"
+# Flow guard: what calls to this app can do with data.
+flow:
+  private_data: true
 interface:
   type: mcp
   path: /mcp

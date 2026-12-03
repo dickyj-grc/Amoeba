@@ -26,6 +26,9 @@ sandbox:
   egress: true
 resources:
   memory: 256Mi
+# Flow guard: what calls to this app can do with data.
+flow:
+  sends_out: true
 interface:
   type: http
   path: /DeployedDevices/Fleets

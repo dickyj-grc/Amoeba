@@ -20,6 +20,11 @@ schema:
       GITHUB_PERSONAL_ACCESS_TOKEN:
         description: "GitHub personal access token used for API calls."
         required: true
+# Flow guard: what calls to this app can do with data.
+flow:
+  private_data: true
+  untrusted_input: true
+  sends_out: true
 interface:
   type: mcp
   path: /

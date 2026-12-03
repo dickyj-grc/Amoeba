@@ -21,6 +21,10 @@ schema:
       HOST:
         description: "Bind address. Keep 0.0.0.0 so the gateway can reach the server."
         default: "0.0.0.0"
+# Flow guard: what calls to this app can do with data.
+flow:
+  untrusted_input: true
+  sends_out: true
 interface:
   type: mcp
   path: /mcp
