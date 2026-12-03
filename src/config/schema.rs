@@ -440,6 +440,10 @@ pub struct ServiceConfig {
     /// is reinstalled or upgraded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overrides: Option<AppOverrides>,
+    /// Who installed the app (a user name). A `deployer` token may change
+    /// or remove only apps whose `deployed_by` is its own user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployed_by: Option<String>,
     /// Folders mounted read-only into the app's container. See [`FileMount`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileMount>,

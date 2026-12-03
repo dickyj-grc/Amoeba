@@ -1,7 +1,9 @@
+import type { TokenKind } from '../lib/personalTokens';
 import {
   AppSettings,
   AppsListResponse,
   AppStatusResponse,
+  IssuedPersonalToken,
   IssuedToken,
   LibraryEntry,
   LoginResponse,
@@ -178,12 +180,21 @@ class AmoebaApiClient {
     });
   }
 
-  /** Token with the signed-in user's roles for `/mcp`, valid for `ttlSeconds`. */
-  public async issueMcpToken(ttlSeconds: number): Promise<{ token: string; expires_at: number }> {
-    return this.request<{ token: string; expires_at: number }>('/admin/mcp-token', {
+  /** A personal token for the CLI, `/mcp` or amoeba-mcp. See lib/personalTokens. */
+  public async issueMcpToken(kind: TokenKind, ttlSeconds: number, label: string): Promise<IssuedPersonalToken> {
+    return this.request<IssuedPersonalToken>('/auth/mcp-token', {
       method: 'POST',
-      body: JSON.stringify({ ttl_seconds: ttlSeconds }),
+      body: JSON.stringify({ kind, ttl_seconds: ttlSeconds, label }),
     });
+  }
+
+  /** The signed-in user's unexpired personal tokens (metadata only). */
+  public async listMcpTokens(): Promise<IssuedToken[]> {
+    return this.request<IssuedToken[]>('/auth/mcp-tokens');
+  }
+
+  public async revokeMcpToken(jti: string): Promise<void> {
+    await this.request<null>(`/auth/mcp-tokens/${encodeURIComponent(jti)}`, { method: 'DELETE' });
   }
 
   public async listTokens(name: string): Promise<IssuedToken[]> {

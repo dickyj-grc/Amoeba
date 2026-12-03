@@ -24,6 +24,19 @@ pub struct IssuedToken {
     pub issued_at: u64,
     /// Unix seconds; the token's `exp`.
     pub expires_at: u64,
+    /// The user a personal token (`/auth/mcp-token`) belongs to. Absent on
+    /// service tokens, whose `service` is set instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub: Option<String>,
+    /// A personal token's kind: `use`, `deploy` or `admin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+impl IssuedToken {
+    fn is_personal(&self) -> bool {
+        self.kind.is_some()
+    }
 }
 
 #[derive(Clone, Default)]
@@ -72,7 +85,7 @@ impl IssuedTokenStore {
             .read()
             .await
             .iter()
-            .filter(|t| t.service == service && t.expires_at > now)
+            .filter(|t| !t.is_personal() && t.service == service && t.expires_at > now)
             .cloned()
             .collect();
         out.sort_by_key(|t| std::cmp::Reverse(t.issued_at));
@@ -85,11 +98,69 @@ impl IssuedTokenStore {
             let mut tokens = self.tokens.write().await;
             let pos = tokens
                 .iter()
-                .position(|t| t.service == service && t.jti == jti)?;
+                .position(|t| !t.is_personal() && t.service == service && t.jti == jti)?;
             tokens.remove(pos)
         };
         self.persist().await;
         Some(removed)
+    }
+
+    /// Unexpired personal tokens, newest first: one user's, or everyone's.
+    pub async fn list_personal(&self, sub: Option<&str>) -> Vec<IssuedToken> {
+        let now = now_secs();
+        let mut out: Vec<IssuedToken> = self
+            .tokens
+            .read()
+            .await
+            .iter()
+            .filter(|t| {
+                t.is_personal()
+                    && t.expires_at > now
+                    && sub.is_none_or(|s| t.sub.as_deref() == Some(s))
+            })
+            .cloned()
+            .collect();
+        out.sort_by_key(|t| std::cmp::Reverse(t.issued_at));
+        out
+    }
+
+    /// The personal token with this `jti`, if any.
+    pub async fn personal(&self, jti: &str) -> Option<IssuedToken> {
+        self.tokens
+            .read()
+            .await
+            .iter()
+            .find(|t| t.is_personal() && t.jti == jti)
+            .cloned()
+    }
+
+    /// Removes and returns a personal token by `jti`.
+    pub async fn remove_personal(&self, jti: &str) -> Option<IssuedToken> {
+        let removed = {
+            let mut tokens = self.tokens.write().await;
+            let pos = tokens
+                .iter()
+                .position(|t| t.is_personal() && t.jti == jti)?;
+            tokens.remove(pos)
+        };
+        self.persist().await;
+        Some(removed)
+    }
+
+    /// Removes every personal token of `sub` and returns their `jti`s.
+    pub async fn remove_personal_of(&self, sub: &str) -> Vec<String> {
+        let removed: Vec<String> = {
+            let mut tokens = self.tokens.write().await;
+            let (gone, kept): (Vec<_>, Vec<_>) = tokens
+                .drain(..)
+                .partition(|t| t.is_personal() && t.sub.as_deref() == Some(sub));
+            *tokens = kept;
+            gone.into_iter().map(|t| t.jti).collect()
+        };
+        if !removed.is_empty() {
+            self.persist().await;
+        }
+        removed
     }
 
     /// Temp file + rename, owner-only, like the revocation file. Best-effort:
@@ -130,6 +201,8 @@ mod tests {
             role: format!("mcp:{service}"),
             issued_at,
             expires_at,
+            sub: None,
+            kind: None,
         }
     }
 

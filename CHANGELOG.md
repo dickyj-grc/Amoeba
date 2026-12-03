@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Personal tokens for every user
+
+- **`POST /auth/mcp-token`** replaces `POST /admin/mcp-token`: any signed-in user can make a token for the CLI and `/mcp`, not only admins. The console's CLI & MCP dialog offers three kinds:
+  - **Use apps** (default): the user's roles without `admin` or `deployer`, up to a year. It reaches the apps those roles unlock and none of the admin API.
+  - **Deploy**: only the new `deployer` role, up to 90 days, for admins and deployers. It opens install, build, settings, status and uninstall, and only for apps its user deployed (recorded as `deployed_by`). This is what `amoeba-mcp` should use.
+  - **Full admin**: every role, at most 30 days, admins only.
+- **List and revoke**: `GET /auth/mcp-tokens` and `DELETE /auth/mcp-tokens/<jti>`, also in the dialog. Changing a user's roles or password, or deleting them, ends their personal tokens at once.
+- Tokens can no longer mint other tokens; only a console sign-in can.
+
 ### App files
 
 - **Manifest `files`**: folders Amoeba keeps for an app and mounts read-only into its container (scripts, SQL definitions, prompts), optionally seeded from a folder in the package. Image apps on Docker and Apple containers.
@@ -9,6 +18,10 @@
 - **Audit log**: every write, delete and seeded file is appended to `/etc/amoeba/audit/files.jsonl` with who made it and SHA-256 before and after.
 - **`finance-db` keeps its definitions as app files** (`/defs/definitions.json`, `DB_DEFINITIONS_FILE`) instead of the inline `DB_DEFINITIONS` default, so new queries need no reinstall.
 - With Amoeba's state in a Docker volume (quick start, public and hardened setups), app files need **Docker 26 or newer** (volume subpaths); older Docker refuses to start such an app with a message saying so.
+
+### Upgrade notes
+
+- Scripts calling `POST /admin/mcp-token` move to `POST /auth/mcp-token`. Tokens made before this upgrade keep working until they expire, with the roles they were made with.
 
 ## 0.1.8 — 2026-12-02
 

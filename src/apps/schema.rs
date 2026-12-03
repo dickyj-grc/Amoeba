@@ -292,6 +292,14 @@ pub struct InstallValues {
     /// Set by the route, never by the caller.
     #[serde(skip)]
     pub source: Option<AppSource>,
+    /// The installing user, recorded as the app's `deployed_by`. Set by the
+    /// route from the token.
+    #[serde(skip)]
+    pub deployed_by: Option<String>,
+    /// The installer holds only the `deployer` role: it may not replace an
+    /// app someone else deployed. Set by the route.
+    #[serde(skip)]
+    pub deployer_only: bool,
 }
 
 /// One role grant or revoke against a service's access map.

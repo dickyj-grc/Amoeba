@@ -1,6 +1,8 @@
 use amoeba::auth::jwks::fetch_jwks;
 use amoeba::auth::jwt::local_engine_with_revocation;
-use amoeba::auth::middleware::{require_admin_role, unified_auth_middleware};
+use amoeba::auth::middleware::{
+    require_admin_role, require_deploy_access, unified_auth_middleware,
+};
 use amoeba::auth::revocation::RevocationStore;
 use amoeba::auth::{AuthMode, JwtEngine};
 use amoeba::bootstrap;
@@ -17,7 +19,7 @@ use amoeba::routing::apps_admin::{
     list_service_tokens, put_app_file, revoke_service_token, uninstall_app, update_app_policy,
     update_app_settings,
 };
-use amoeba::routing::auth::{issue_mcp_token, login, revoke};
+use amoeba::routing::auth::{issue_mcp_token, list_mcp_tokens, login, revoke, revoke_mcp_token};
 use amoeba::routing::installed_mcp::{mcp_delete, mcp_get, mcp_handler};
 use amoeba::routing::proxy::{proxy_handler, proxy_handler_root};
 use amoeba::routing::{health, hub, oauth, resource_metadata};
@@ -132,16 +134,12 @@ async fn main() {
         Some(revocation_store),
     );
 
-    // Admin-only user management routes: require both a valid JWT and the "admin"
-    // role. route_layer calls stack innermost-first, so unified_auth_middleware
-    // (added last) runs before require_admin_role, matching the order Claims must
-    // be attached before the role check can read them.
-    let admin_routes = Router::new()
-        .route("/users", post(create_user).get(list_users))
-        .route(
-            "/users/:username",
-            axum::routing::patch(update_user).delete(delete_user),
-        )
+    // The admin API has two gates. Deploy routes (install, build, settings,
+    // status, uninstall, a service token for the app) also accept a
+    // `deployer` token, for apps that token's user deployed; everything
+    // else needs `admin`. route_layer calls stack innermost-first, so
+    // unified_auth_middleware (added last) attaches Claims before the gate.
+    let deploy_routes = Router::new()
         .route("/apps", post(install_app).get(list_apps))
         .route("/library", axum::routing::get(list_library))
         .route("/library/:id", axum::routing::get(get_library_entry))
@@ -156,7 +154,28 @@ async fn main() {
             "/apps/:name/settings",
             axum::routing::patch(update_app_settings),
         )
+        .route(
+            "/apps/:name/build",
+            post(build_app_image).get(build_status).delete(cancel_build),
+        )
+        .route("/apps/:name/token", post(issue_service_token))
+        .route_layer(middleware::from_fn_with_state(
+            app_state.clone(),
+            require_deploy_access,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            app_state.clone(),
+            unified_auth_middleware,
+        ));
+    let admin_routes = Router::new()
+        .route("/users", post(create_user).get(list_users))
+        .route(
+            "/users/:username",
+            axum::routing::patch(update_user).delete(delete_user),
+        )
         .route("/apps/:name/tools", get(get_app_tools))
+        .route("/apps/:name/tools/approve", post(approve_app_tools))
+        // Files are the app's logic: changing them stays an admin decision.
         .route("/apps/:name/files", get(list_app_files))
         .route(
             "/apps/:name/files/:folder/*path",
@@ -169,13 +188,6 @@ async fn main() {
                 )),
         )
         .route("/apps/:name/file-history", get(app_file_history))
-        .route("/apps/:name/tools/approve", post(approve_app_tools))
-        .route(
-            "/apps/:name/build",
-            post(build_app_image).get(build_status).delete(cancel_build),
-        )
-        .route("/apps/:name/token", post(issue_service_token))
-        .route("/mcp-token", post(issue_mcp_token))
         .route(
             "/apps/:name/tokens",
             axum::routing::get(list_service_tokens),
@@ -194,21 +206,24 @@ async fn main() {
         .route_layer(middleware::from_fn_with_state(
             app_state.clone(),
             unified_auth_middleware,
-        ));
+        ))
+        .merge(deploy_routes);
 
-    // Auth routes: login is public; revoke requires a valid JWT (admin role checked
-    // inside the handler after the middleware attaches Claims).
-    let revoke_route =
-        Router::new()
-            .route("/revoke", post(revoke))
-            .route_layer(middleware::from_fn_with_state(
-                app_state.clone(),
-                unified_auth_middleware,
-            ));
+    // Auth routes: login is public; the rest need a valid token. Revoke
+    // checks the admin role itself; personal tokens are for every user.
+    let signed_in_routes = Router::new()
+        .route("/revoke", post(revoke))
+        .route("/mcp-token", post(issue_mcp_token))
+        .route("/mcp-tokens", get(list_mcp_tokens))
+        .route("/mcp-tokens/:jti", axum::routing::delete(revoke_mcp_token))
+        .route_layer(middleware::from_fn_with_state(
+            app_state.clone(),
+            unified_auth_middleware,
+        ));
 
     let auth_routes = Router::new()
         .route("/login", post(login))
-        .merge(revoke_route);
+        .merge(signed_in_routes);
 
     // Proxy routes handle their own auth inside proxy_handler, since whether a
     // token is required at all depends on the target service's "public" flag,

@@ -35,6 +35,7 @@ pub struct InstallResponse {
 
 pub async fn install_app(
     State(state): State<Arc<AppState>>,
+    claims: axum::extract::Extension<crate::auth::Claims>,
     mut multipart: Multipart,
 ) -> Result<(StatusCode, Json<InstallResponse>), (StatusCode, String)> {
     let mut package_bytes: Option<Bytes> = None;
@@ -74,6 +75,7 @@ pub async fn install_app(
         id: None,
         version: None,
     });
+    set_installer(&mut values, &claims);
     install_package(&state, &package_bytes, values).await
 }
 
@@ -135,6 +137,7 @@ pub struct LibraryInstallRequest {
 /// values, exactly as if its package had been uploaded.
 pub async fn install_from_library(
     State(state): State<Arc<AppState>>,
+    claims: axum::extract::Extension<crate::auth::Claims>,
     Path(id): Path<String>,
     Json(body): Json<LibraryInstallRequest>,
 ) -> Result<(StatusCode, Json<InstallResponse>), (StatusCode, String)> {
@@ -155,7 +158,15 @@ pub async fn install_from_library(
         id: Some(id),
         version: None,
     });
+    set_installer(&mut values, &claims);
     install_package(&state, &package, values).await
+}
+
+/// Records who installs, and limits a caller with only the `deployer` role
+/// to replacing its own apps.
+fn set_installer(values: &mut InstallValues, claims: &crate::auth::Claims) {
+    values.deployed_by = Some(claims.sub.clone());
+    values.deployer_only = !crate::auth::middleware::is_admin(&claims.roles);
 }
 
 #[derive(Serialize)]
@@ -165,9 +176,20 @@ pub struct AppsListResponse {
 
 pub async fn list_apps(
     State(state): State<Arc<AppState>>,
+    claims: axum::extract::Extension<crate::auth::Claims>,
 ) -> Result<Json<AppsListResponse>, (StatusCode, String)> {
     let manager = app_manager(&state);
-    let apps = manager.list_installed().map_err(map_manager_error)?;
+    let mut apps = manager.list_installed().map_err(map_manager_error)?;
+    // A deployer sees only the apps it deployed.
+    if !crate::auth::middleware::is_admin(&claims.roles) {
+        let catalog = state.catalog.load();
+        apps.retain(|name| {
+            catalog
+                .services
+                .get(name)
+                .is_some_and(|s| s.deployed_by.as_deref() == Some(claims.sub.as_str()))
+        });
+    }
     Ok(Json(AppsListResponse { apps }))
 }
 
@@ -471,7 +493,14 @@ pub async fn issue_service_token(
     let role = scoped_role(&app_name);
     let (token, claims) = state
         .jwt_engine
-        .issue_token_with_claims(&role, org_id.as_deref(), std::slice::from_ref(&role), ttl)
+        // Marked `service`, so it can never mint a personal token.
+        .issue_personal_token(
+            &role,
+            org_id.as_deref(),
+            std::slice::from_ref(&role),
+            ttl,
+            "service",
+        )
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
 
     let expires_at = claims.exp as u64;
@@ -485,6 +514,8 @@ pub async fn issue_service_token(
             role: role.clone(),
             issued_at: now_secs(),
             expires_at,
+            sub: None,
+            kind: None,
         })
         .await;
 
@@ -788,6 +819,7 @@ fn map_manager_error(e: AppManagerError) -> (StatusCode, String) {
     match e {
         AppManagerError::Validation(msg) => (StatusCode::BAD_REQUEST, msg),
         AppManagerError::Quota(msg) | AppManagerError::Conflict(msg) => (StatusCode::CONFLICT, msg),
+        AppManagerError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg),
         AppManagerError::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
         AppManagerError::Zip(_) | AppManagerError::Yaml(_) | AppManagerError::Json(_) => {
             (StatusCode::BAD_REQUEST, e.to_string())

@@ -218,6 +218,10 @@ pub async fn update_user(
     } else if roles_changed {
         state.revoke_oauth_access_tokens_for_user(&username).await;
     }
+    // Personal tokens carry the roles they were made with, so they end too.
+    if password_changed || roles_changed {
+        state.revoke_personal_tokens_for_user(&username).await;
+    }
     Ok(StatusCode::OK)
 }
 
@@ -250,6 +254,7 @@ pub async fn delete_user(
     drop(_guard);
     // Their connected AI apps stop working now, not when tokens expire.
     state.revoke_oauth_for_user(&username).await;
+    state.revoke_personal_tokens_for_user(&username).await;
 
     Ok(StatusCode::NO_CONTENT)
 }

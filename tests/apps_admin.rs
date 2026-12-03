@@ -2,12 +2,15 @@
 //! Amoeba App Packages.
 
 use amoeba::auth::jwt::{local_engine, local_engine_with_revocation};
-use amoeba::auth::middleware::{require_admin_role, unified_auth_middleware};
+use amoeba::auth::middleware::{
+    require_admin_role, require_deploy_access, unified_auth_middleware,
+};
 use amoeba::auth::revocation::RevocationStore;
 use amoeba::routing::apps_admin::{
-    build_app_image, build_status, cancel_build, get_app_status, get_library_entry, install_app,
-    install_from_library, issue_service_token, list_apps, list_library, list_service_tokens,
-    revoke_service_token, uninstall_app, update_app_policy, update_app_settings,
+    build_app_image, build_status, cancel_build, get_app_status, get_app_tools, get_library_entry,
+    install_app, install_from_library, issue_service_token, list_apps, list_library,
+    list_service_tokens, revoke_service_token, uninstall_app, update_app_policy,
+    update_app_settings,
 };
 use amoeba::state::AppState;
 use axum::{
@@ -35,8 +38,12 @@ struct TestClaims {
 }
 
 fn token_with_roles(roles: &[&str]) -> String {
+    token_for("tester", roles)
+}
+
+fn token_for(sub: &str, roles: &[&str]) -> String {
     let claims = TestClaims {
-        sub: "tester".into(),
+        sub: sub.into(),
         org_id: None,
         roles: roles.iter().map(|r| r.to_string()).collect(),
         exp: 9_999_999_999,
@@ -77,7 +84,8 @@ fn build_app_with(catalog_path: &str, revocation: Option<RevocationStore>) -> Ro
         revocation,
     );
 
-    let admin_routes = Router::new()
+    // Mirrors src/main.rs: deploy routes also take a `deployer` token.
+    let deploy_routes = Router::new()
         .route("/apps", post(install_app).get(list_apps))
         .route(
             "/apps/:name",
@@ -94,9 +102,16 @@ fn build_app_with(catalog_path: &str, revocation: Option<RevocationStore>) -> Ro
         .route("/library/:id", get(get_library_entry))
         .route("/library/:id/install", post(install_from_library))
         .route("/apps/:name/token", post(issue_service_token))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_deploy_access,
+        ));
+    let admin_routes = Router::new()
+        .route("/apps/:name/tools", get(get_app_tools))
         .route("/apps/:name/tokens", get(list_service_tokens))
         .route("/apps/:name/tokens/:jti", delete(revoke_service_token))
         .route_layer(middleware::from_fn(require_admin_role))
+        .merge(deploy_routes)
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024));
 
     Router::new()
@@ -109,6 +124,10 @@ fn build_app_with(catalog_path: &str, revocation: Option<RevocationStore>) -> Ro
 }
 
 fn sample_package_zip() -> Vec<u8> {
+    package_named("test-app")
+}
+
+fn package_named(name: &str) -> Vec<u8> {
     let manifest = r#"
 api_version: v1
 name: test-app
@@ -134,7 +153,12 @@ schema:
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
         let options: zip::write::FileOptions<()> = zip::write::FileOptions::default();
         zip.start_file("amoeba.yaml", options).unwrap();
-        zip.write_all(manifest.as_bytes()).unwrap();
+        zip.write_all(
+            manifest
+                .replace("name: test-app", &format!("name: {name}"))
+                .as_bytes(),
+        )
+        .unwrap();
         zip.finish().unwrap();
     }
     buf
@@ -760,4 +784,146 @@ async fn app_states_survive_concurrent_catalog_reloads() {
         let stored = state.app_state(&name).expect("state kept");
         assert!(Arc::ptr_eq(&stored, &app_state), "{name} was replaced");
     }
+}
+
+fn plain_request(method: &str, uri: &str, token: &str) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap()
+}
+
+// @lat: [[gateway#Personal tokens#Deploy tokens]]
+#[tokio::test]
+async fn a_deployer_manages_only_the_apps_it_deployed() {
+    let catalog = temp_catalog_path("deployer");
+    let app = build_app(&catalog);
+    let admin = token_for("root", &["admin"]);
+    let bob = token_for("bob", &["deployer"]);
+    let eve = token_for("eve", &["deployer"]);
+    let viewer = token_for("vic", &["viewer"]);
+    let values = r#"{"secrets": {"TOKEN": "x"}, "replace": true}"#;
+    let call = |req: Request<Body>| {
+        let app = app.clone();
+        async move { app.oneshot(req).await.unwrap().status() }
+    };
+
+    // Bob deploys his app; the admin deploys another.
+    assert_eq!(
+        call(multipart_install_request(
+            Some(&bob),
+            &package_named("bob-app"),
+            values
+        ))
+        .await,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        call(multipart_install_request(
+            Some(&admin),
+            &package_named("ops-app"),
+            values
+        ))
+        .await,
+        StatusCode::CREATED
+    );
+    let deployed_by = |name: &str| {
+        let text = std::fs::read_to_string(&catalog).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        doc["services"][name]["deployed_by"]
+            .as_str()
+            .map(String::from)
+    };
+    assert_eq!(deployed_by("bob-app").as_deref(), Some("bob"));
+    assert_eq!(deployed_by("ops-app").as_deref(), Some("root"));
+
+    // Bob sees and manages his own app only.
+    let res = app
+        .clone()
+        .oneshot(plain_request("GET", "/admin/apps", &bob))
+        .await
+        .unwrap();
+    assert_eq!(json_body(res).await["apps"], serde_json::json!(["bob-app"]));
+    assert_eq!(
+        call(plain_request("GET", "/admin/apps/bob-app", &bob)).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(plain_request("GET", "/admin/apps/ops-app", &bob)).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(plain_request("DELETE", "/admin/apps/ops-app", &bob)).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(plain_request("DELETE", "/admin/apps/bob-app", &eve)).await,
+        StatusCode::FORBIDDEN
+    );
+    // Replacing someone else's app by installing over its name is refused.
+    assert_eq!(
+        call(multipart_install_request(
+            Some(&bob),
+            &package_named("ops-app"),
+            values
+        ))
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    // Admin-only routes stay closed, even for his own app.
+    assert_eq!(
+        call(plain_request("GET", "/admin/apps/bob-app/tools", &bob)).await,
+        StatusCode::FORBIDDEN
+    );
+    // Without admin or deployer, nothing.
+    assert_eq!(
+        call(plain_request("GET", "/admin/apps", &viewer)).await,
+        StatusCode::FORBIDDEN
+    );
+
+    assert_eq!(
+        call(plain_request("DELETE", "/admin/apps/bob-app", &bob)).await,
+        StatusCode::NO_CONTENT
+    );
+    std::fs::remove_file(&catalog).ok();
+}
+
+// @lat: [[gateway#Personal tokens]]
+#[tokio::test]
+async fn service_tokens_are_marked_so_they_cannot_mint_personal_tokens() {
+    let catalog = temp_catalog_path("service-kind");
+    let app = build_app(&catalog);
+    let admin = token_with_roles(&["admin"]);
+    let res = app
+        .clone()
+        .oneshot(multipart_install_request(
+            Some(&admin),
+            &sample_package_zip(),
+            r#"{"secrets": {"TOKEN": "x"}}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/apps/test-app/token")
+                .header(AUTHORIZATION, format!("Bearer {admin}"))
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let token = json_body(res).await["token"].as_str().unwrap().to_string();
+    let claims = amoeba::auth::jwt::local_engine(JWT_SECRET)
+        .verify_token(&token)
+        .await
+        .unwrap();
+    assert_eq!(claims.kind.as_deref(), Some("service"));
+    assert!(!claims.is_sign_in());
+    std::fs::remove_file(&catalog).ok();
 }
