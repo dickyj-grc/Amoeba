@@ -121,7 +121,6 @@ The only folders mounted in are app files ([[deploy#App files]]), read-only, and
 
 Docker drops all capabilities, adds back only those listed, sets `no-new-privileges`, a read-only root with tmpfs `/tmp`, `/run` and `/var/tmp` (64 MB each, mode 1777 so user 65534 can write its pid files in `/run`, and `noexec`), a process limit, a 1 GiB memory limit when none is declared, and user 65534 for images that run as root ([[src/lifecycle/sandbox.rs#run_as_user]]).
 
-
 ### Only its own containers
 
 Amoeba removes or replaces only containers it made: ones with its spec label, or on one of its networks (from before the label). Installing over any other container's name is refused (409).
@@ -436,11 +435,13 @@ A leak needs all three in one agent's session: untrusted input (where the inject
 
 A call that `sends_out` is refused when earlier calls in the window read both `untrusted_input` and `private_data`. Order does not matter; reads are never refused.
 
-Marks are set when a call goes ahead, so a fetch tool (untrusted and sends out) right after a database read is allowed once, and the next one is refused. A single call to an app with all three labels is not refused by itself; give its tools their own labels instead. The refusal (403, reason `flow-blocked`) names the app and the two earlier sources, so the agent can explain it.
+A call's reads are remembered only once the app answered with success ([[src/routing/flow.rs#FlowGuard#record]]): a call that failed upstream, or was refused later (an unapproved tool), never brought anything in. So a fetch tool (untrusted and sends out) right after a database read is allowed once, and the next one is refused. A single call to an app with all three labels is not refused by itself; give its tools their own labels instead. The refusal (403, reason `flow-blocked`) names the app and the two earlier sources, so the agent can explain it.
 
 ### Labels
 
 A manifest's `flow` block sets `private_data`, `untrusted_input` and `sends_out`, with `tools` giving single MCP tools labels that replace the app's ([[src/routing/flow.rs#call_flags]]).
+
+On an MCP app's MCP endpoint only `tools/call` carries labels; protocol messages (`initialize`, `tools/list`, notifications) carry none ([[src/routing/flow.rs#is_mcp_endpoint]]), so an app with all three labels is not refused on its second message. Its other paths, such as REST routes, keep the app's labels.
 
 Without a `flow` block, labels are derived at install ([[src/apps/schema.rs#AppManifest#flow_labels]]): declared secrets mean private data, and `sandbox.egress` means untrusted input and sending out, since such an app can fetch and post anywhere. Library apps declare theirs: fetchers, browsers and search read untrusted input and send out; databases, file servers and dashboards hold private data; GitHub and Atlassian do all three. Services written by hand have no labels and are not checked. An unknown label is refused.
 

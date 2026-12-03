@@ -30,6 +30,7 @@
 
 - **The gateway refuses the call that would complete a leak**: once a user's recent calls (60 minutes) have read both untrusted input (web pages, search, issues) and private data (databases, files, private repos), calls to apps that send data out are refused with 403 `flow-blocked` and a message naming the sources. Reads are never refused. It covers `/v1`, `/mcp`, the hub and calls apps make for their caller.
 - **Manifest `flow`**: `private_data`, `untrusted_input`, `sends_out`, and per-tool labels. Unset, they are derived from declared secrets and `sandbox.egress`. Library apps declare theirs.
+- On an MCP app's MCP endpoint only `tools/call` counts; `initialize`, `tools/list` and notifications carry no labels. A call's reads count only when the app answered with success.
 - `AMOEBA_FLOW_GUARD=enforce|monitor|off` (default `enforce`), `AMOEBA_FLOW_WINDOW_MINUTES` (60). `GET /admin/flow` shows sessions and refused calls; `POST /admin/flow/clear` resets one.
 
 ### Upgrade notes
