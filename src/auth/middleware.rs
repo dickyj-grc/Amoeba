@@ -51,8 +51,48 @@ pub async fn unified_auth_middleware(
     Ok(next.run(req).await)
 }
 
-fn is_admin(roles: &[String]) -> bool {
-    roles.iter().any(|r| r == "admin")
+/// Opens the whole admin API.
+pub const ADMIN_ROLE: &str = "admin";
+/// Opens only the deploy routes, and only for apps the caller deployed.
+pub const DEPLOYER_ROLE: &str = "deployer";
+
+pub fn is_admin(roles: &[String]) -> bool {
+    roles.iter().any(|r| r == ADMIN_ROLE)
+}
+
+pub fn is_deployer(roles: &[String]) -> bool {
+    roles.iter().any(|r| r == DEPLOYER_ROLE)
+}
+
+/// Gate for the deploy routes under `/admin` (install, build, settings,
+/// status, uninstall). Admins pass. A `deployer` passes only for an app it
+/// deployed itself, or a name not in use yet; everyone else gets 403.
+// @lat: [[gateway#Personal tokens#Deploy tokens]]
+pub async fn require_deploy_access(
+    State(state): State<Arc<AppState>>,
+    params: axum::extract::RawPathParams,
+    req: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let claims = req
+        .extensions()
+        .get::<Claims>()
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    if is_admin(&claims.roles) {
+        return Ok(next.run(req).await);
+    }
+    if !is_deployer(&claims.roles) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if let Some((_, name)) = params.iter().find(|(key, _)| *key == "name") {
+        let catalog = state.catalog.load();
+        if let Some(service) = catalog.services.get(name)
+            && service.deployed_by.as_deref() != Some(claims.sub.as_str())
+        {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    Ok(next.run(req).await)
 }
 
 /// Route-scoped gate for admin-only endpoints (e.g. `/admin/*`). Must run

@@ -112,51 +112,206 @@ pub async fn login(
     }
 }
 
-/// How long an MCP admin token may live. There is no "never": the token
-/// carries the user's full roles, so a leaked one must run out on its own.
-const MCP_MIN_TTL: Duration = Duration::from_secs(60);
-const MCP_MAX_TTL: Duration = Duration::from_secs(366 * 24 * 60 * 60);
+/// What a personal token is for. Each kind carries different roles and has
+/// its own longest lifetime.
+// @lat: [[gateway#Personal tokens]]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenKind {
+    /// Call apps through `/mcp` and `/v1`: the user's roles without `admin`
+    /// or `deployer`, so the admin API is closed. Any signed-in user.
+    #[default]
+    Use,
+    /// What `amoeba-mcp` needs: only the `deployer` role, which opens the
+    /// deploy routes for apps this user deployed. Admins and deployers.
+    Deploy,
+    /// The user's full roles, `admin` included. Admins only, chosen on
+    /// purpose, and shorter-lived.
+    Admin,
+}
+
+impl TokenKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TokenKind::Use => "use",
+            TokenKind::Deploy => "deploy",
+            TokenKind::Admin => "admin",
+        }
+    }
+
+    /// The longest lifetime a token of this kind may have.
+    pub fn max_ttl(self) -> Duration {
+        let days = match self {
+            TokenKind::Use => 366,
+            TokenKind::Deploy => 90,
+            TokenKind::Admin => 30,
+        };
+        Duration::from_secs(days * 24 * 60 * 60)
+    }
+
+    /// The roles a token of this kind gets from its user's roles, or why the
+    /// user may not have one.
+    pub fn roles_for(self, user_roles: &[String]) -> Result<Vec<String>, String> {
+        use crate::auth::middleware::{ADMIN_ROLE, DEPLOYER_ROLE, is_admin, is_deployer};
+        match self {
+            TokenKind::Use => Ok(user_roles
+                .iter()
+                .filter(|r| *r != ADMIN_ROLE && *r != DEPLOYER_ROLE)
+                .cloned()
+                .collect()),
+            TokenKind::Deploy if is_admin(user_roles) || is_deployer(user_roles) => {
+                Ok(vec![DEPLOYER_ROLE.to_string()])
+            }
+            TokenKind::Deploy => Err("a deploy token needs the admin or deployer role".into()),
+            TokenKind::Admin if is_admin(user_roles) => Ok(user_roles.to_vec()),
+            TokenKind::Admin => Err("a full admin token needs the admin role".into()),
+        }
+    }
+}
+
+const PERSONAL_MIN_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Deserialize)]
 pub struct McpTokenRequest {
-    /// Lifetime in seconds, 1 minute to 366 days.
+    /// Lifetime in seconds: 1 minute up to the kind's limit.
     pub ttl_seconds: u64,
+    #[serde(default)]
+    pub kind: TokenKind,
+    /// A name to tell tokens apart, e.g. "Claude on my laptop".
+    #[serde(default)]
+    pub label: String,
 }
 
 #[derive(Debug, Serialize)]
 pub struct McpTokenResponse {
     pub token: String,
+    pub jti: String,
+    pub kind: TokenKind,
+    pub roles: Vec<String>,
+    pub label: String,
     /// Unix seconds.
     pub expires_at: u64,
 }
 
-/// Mints a token with the signed-in user's roles for the gateway MCP.
-/// The one-hour login token stays the console session; this one is what an
-/// AI client keeps.
+/// `POST /auth/mcp-token`: a personal token for the CLI, `/mcp` or
+/// `amoeba-mcp`, made from a console sign-in. Any signed-in user may make a
+/// `use` token with their own roles; see [`TokenKind`] for the others.
 pub async fn issue_mcp_token(
     State(state): State<Arc<AppState>>,
     claims: axum::extract::Extension<Claims>,
     Json(body): Json<McpTokenRequest>,
 ) -> Result<Json<McpTokenResponse>, (StatusCode, String)> {
+    if !claims.is_sign_in() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "create tokens from a console sign-in, not with another token".into(),
+        ));
+    }
+    let kind = body.kind;
     let ttl = Duration::from_secs(body.ttl_seconds);
-    if !(MCP_MIN_TTL..=MCP_MAX_TTL).contains(&ttl) {
+    if !(PERSONAL_MIN_TTL..=kind.max_ttl()).contains(&ttl) {
         return Err((
             StatusCode::BAD_REQUEST,
             format!(
-                "ttl_seconds must be between {} and {}",
-                MCP_MIN_TTL.as_secs(),
-                MCP_MAX_TTL.as_secs()
+                "ttl_seconds for a {} token must be between {} and {}",
+                kind.as_str(),
+                PERSONAL_MIN_TTL.as_secs(),
+                kind.max_ttl().as_secs()
             ),
         ));
     }
+    let roles = kind
+        .roles_for(&claims.roles)
+        .map_err(|e| (StatusCode::FORBIDDEN, e))?;
+    let label: String = body.label.trim().chars().take(80).collect();
 
-    let token = state
+    let (token, issued) = state
         .jwt_engine
-        .issue_token(&claims.sub, claims.org_id.as_deref(), &claims.roles, ttl)
+        .issue_personal_token(
+            &claims.sub,
+            claims.org_id.as_deref(),
+            &roles,
+            ttl,
+            kind.as_str(),
+        )
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    let expires_at =
-        crate::auth::jwt::exp_from_now(ttl).map_err(|e| (StatusCode::BAD_REQUEST, e))? as u64;
-    Ok(Json(McpTokenResponse { token, expires_at }))
+    let expires_at = issued.exp as u64;
+    state
+        .issued_tokens
+        .record(crate::auth::issued::IssuedToken {
+            jti: issued.jti.clone(),
+            service: String::new(),
+            label: label.clone(),
+            org_id: claims.org_id.clone(),
+            role: roles.join(","),
+            issued_at: crate::auth::issued::now_secs(),
+            expires_at,
+            sub: Some(claims.sub.clone()),
+            kind: Some(kind.as_str().to_string()),
+        })
+        .await;
+    Ok(Json(McpTokenResponse {
+        token,
+        jti: issued.jti,
+        kind,
+        roles,
+        label,
+        expires_at,
+    }))
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ListTokensQuery {
+    /// Admins only: everyone's tokens, not just their own.
+    #[serde(default)]
+    pub all: bool,
+}
+
+/// `GET /auth/mcp-tokens`: the caller's unexpired personal tokens, metadata
+/// only. An admin may pass `?all=true` for everyone's.
+pub async fn list_mcp_tokens(
+    State(state): State<Arc<AppState>>,
+    claims: axum::extract::Extension<Claims>,
+    axum::extract::Query(query): axum::extract::Query<ListTokensQuery>,
+) -> Result<Json<Vec<crate::auth::issued::IssuedToken>>, (StatusCode, String)> {
+    let everyone = query.all && crate::auth::middleware::is_admin(&claims.roles);
+    if query.all && !everyone {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "only admins may list everyone's tokens".into(),
+        ));
+    }
+    let sub = (!everyone).then_some(claims.sub.as_str());
+    Ok(Json(state.issued_tokens.list_personal(sub).await))
+}
+
+/// `DELETE /auth/mcp-tokens/<jti>`: revokes one personal token. Users revoke
+/// their own; admins revoke anyone's.
+pub async fn revoke_mcp_token(
+    State(state): State<Arc<AppState>>,
+    claims: axum::extract::Extension<Claims>,
+    axum::extract::Path(jti): axum::extract::Path<String>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let not_found = || (StatusCode::NOT_FOUND, format!("no token '{jti}'"));
+    let token = state
+        .issued_tokens
+        .personal(&jti)
+        .await
+        .ok_or_else(not_found)?;
+    let own = token.sub.as_deref() == Some(claims.sub.as_str());
+    if !own && !crate::auth::middleware::is_admin(&claims.roles) {
+        // Someone else's token looks like no token at all.
+        return Err(not_found());
+    }
+    let Some(store) = &state.revocation_store else {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "revocation is not configured".into(),
+        ));
+    };
+    state.issued_tokens.remove_personal(&jti).await;
+    store.revoke(jti).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Revokes the JWT presented in the request. Requires a valid token with the

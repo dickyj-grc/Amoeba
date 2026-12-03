@@ -64,6 +64,29 @@ impl JwtEngine {
         roles: &[String],
         ttl: Duration,
     ) -> Result<(String, Claims), String> {
+        self.issue_with_kind(sub, org_id, roles, ttl, None)
+    }
+
+    /// A personal token (`POST /auth/mcp-token`) marked with its `kind`.
+    pub fn issue_personal_token(
+        &self,
+        sub: &str,
+        org_id: Option<&str>,
+        roles: &[String],
+        ttl: Duration,
+        kind: &str,
+    ) -> Result<(String, Claims), String> {
+        self.issue_with_kind(sub, org_id, roles, ttl, Some(kind))
+    }
+
+    fn issue_with_kind(
+        &self,
+        sub: &str,
+        org_id: Option<&str>,
+        roles: &[String],
+        ttl: Duration,
+        kind: Option<&str>,
+    ) -> Result<(String, Claims), String> {
         let AuthMode::LocalJwt { secret } = &self.mode else {
             return Err("issue_token is only supported in local HMAC mode".to_string());
         };
@@ -81,6 +104,7 @@ impl JwtEngine {
             roles: roles.to_vec(),
             exp,
             jti: uuid::Uuid::new_v4().to_string(),
+            kind: kind.map(String::from),
             ..Default::default()
         };
 

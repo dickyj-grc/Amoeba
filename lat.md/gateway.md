@@ -83,13 +83,25 @@ Through the gateway an app receives a token naming the caller, not the forged co
 
 Each sandboxed app gets a Docker network of its own, shared only with the gateway, so one app cannot reach another's port and skip the gateway's checks.
 
-Before this, every app shared `amoeba-net`, so an AI-built app could call the database service directly with made-up identity headers. [[src/lifecycle/docker_container.rs#DockerContainerDriver]] creates `amoeba-app-<name>`, always internal, and attaches the gateway's container to it (`AMOEBA_SELF_CONTAINER`, else its hostname). An app with egress also joins the shared `amoeba-egress` network, whose bridge has inter-container traffic off; the gateway never joins it. An earlier draft made egress apps' own networks non-internal, and Docker then picked one as the gateway's default route, so removing it cut the gateway's connections. Without a gateway container to attach (native mode), it falls back to the shared network with a warning. Apple containers get a host-only network per app instead. Services without a sandbox (written by hand, or installed before this) stay on the shared network until reinstalled. Uninstalling removes the network. Each network takes an address range from Docker's pools, which by default allow about 30 bridge networks per host.
+Before this, every app shared `amoeba-net`, so an AI-built app could call the database service directly with made-up identity headers. [[src/lifecycle/docker_container.rs#DockerContainerDriver]] creates `amoeba-app-<name>`, always internal, and attaches the gateway's container to it (`AMOEBA_SELF_CONTAINER`, else its hostname). An app with egress also joins the shared `amoeba-egress` network, whose bridge has inter-container traffic off; the gateway never joins it. An earlier draft made egress apps' own networks non-internal, and Docker then picked one as the gateway's default route, so removing it cut the gateway's connections. Without a gateway container to attach (native mode), it falls back to the shared network with a warning. Apple containers get a host-only network per app instead. Services without a sandbox (written by hand, or installed before this) stay on the shared network until reinstalled. Uninstalling removes the network. Each network gets a small address range from Amoeba, not Docker's pools (see below).
 
 Rebuilding the gateway creates a new container, which is no longer on those networks. [[src/lifecycle/docker_container.rs#DockerContainerDriver#ensure_started]] attaches it again before the port is checked, including when the app container is already running.
 
 ### Compose apps get their own network
 
 At install, a compose app's external `amoeba-net` network is renamed to the app's own ([[src/lifecycle/sandbox.rs#isolate_compose_network]]); the compose driver creates it and attaches the gateway before `up`.
+
+Networks a stack declares for itself are made by Compose and still take ranges from Docker's pools.
+
+### Small ranges from one pool
+
+Amoeba picks each app network's address range itself, so hundreds of apps fit on a host with Docker's default settings.
+
+Left to choose, Docker takes a /16 or /20 per network from its default pools, which run out after about 30 networks. [[src/lifecycle/subnet.rs#create_with_free_subnet]] instead takes the first free block of `10.213.0.0/16` (`AMOEBA_APP_SUBNET_POOL` overrides it): a /28 for a single container (13 hosts) and a /26 for a compose app (61 hosts). That gives 4096 single-container apps.
+
+It lists the ranges Docker's networks hold, IPv4 only, and picks the first block that overlaps none ([[src/lifecycle/subnet.rs#next_free]]). If Docker refuses a block as overlapping, as when two apps start at once, it tries the next, up to five times. When the pool is full, Docker picks the range, as before.
+
+Existing networks are kept with whatever range they have; only new or recreated ones get a block. `amoeba-egress` is one network for all apps, so it still takes a range from Docker's pools.
 
 ## Sandbox
 
@@ -104,6 +116,8 @@ An install gets a read-only root, no outbound network, no root user and 256 proc
 ### What the container gets
 
 A sandboxed Docker container has no capabilities beyond those listed, no privilege escalation, a read-only root and limits on processes and memory; a service without a sandbox gets none of this.
+
+App files ([[deploy#App files]]) are the only folders mounted in, always read-only.
 
 Docker drops all capabilities, adds back only those listed, sets `no-new-privileges`, a read-only root with tmpfs `/tmp`, `/run` and `/var/tmp`, a process limit, a 1 GiB memory limit when none is declared, and user 65534 for images that run as root ([[src/lifecycle/sandbox.rs#run_as_user]]).
 
@@ -367,11 +381,37 @@ Upstream tool `browser_navigate` on `playwright-mcp` is exposed as `playwright-m
 
 An upstream MCP reply may be a JSON object or an SSE `data:` line. The hub reads the last JSON message in the stream.
 
-### Console token
+## Personal tokens
 
-The CLI & MCP button mints a token for `/mcp` that lasts 30 days, 90 days or a year. It is distinct from the one-hour sign-in token, and it always expires because it carries the user's full roles.
+The console's CLI & MCP dialog makes a long-lived token for the CLI, `/mcp` or `amoeba-mcp`. Any signed-in user can make one; its kind decides which roles it carries.
 
-`POST /admin/mcp-token` ([[src/routing/auth.rs#issue_mcp_token]]) signs it with the signed-in user's roles and accepts 1 minute to 366 days; there is no never-expiring option. [[web/src/components/CliInfoModal.tsx#CliInfoModal]] shows the `Bearer` value. A service row's Token button stays limited to that one service.
+`POST /auth/mcp-token` ([[src/routing/auth.rs#issue_mcp_token]]) takes `kind`, `ttl_seconds` and a `label`, and needs a console sign-in: a personal, OAuth, delegated or service token cannot mint another ([[src/auth/mod.rs#Claims#is_sign_in]]). The token carries its `kind` claim and is recorded in the issued-token registry with its owner. [[web/src/components/CliInfoModal.tsx#CliInfoModal]] offers only the kinds the user may make ([[web/src/lib/personalTokens.ts#kindsFor]]); the gateway enforces them. A service row's Token button stays limited to that one service.
+
+| Kind | Roles | Who | Longest |
+|---|---|---|---|
+| `use` (default) | the user's, without `admin` and `deployer` | everyone | 366 days |
+| `deploy` | `deployer` only | admins and deployers | 90 days |
+| `admin` | all of the user's | admins | 30 days |
+
+A `use` token reaches the apps the user's roles unlock and nothing in the admin API, so an admin's everyday token is the same kind as everyone else's. There is no never-expiring token ([[src/routing/auth.rs#TokenKind]]).
+
+### Deploy tokens
+
+The `deployer` role opens only the deploy routes under `/admin`, and only for apps its user deployed. This is the token `amoeba-mcp` gets.
+
+Deploy routes: install (`POST /apps`, library install), `GET /apps`, `GET|PATCH|DELETE /apps/<name>`, `PATCH /apps/<name>/settings`, the build routes and `POST /apps/<name>/token`. Every other admin route (users, tool approval, app files, service token lists, OAuth connections, server info) needs `admin`. [[src/auth/middleware.rs#require_deploy_access]] lets a deployer through for a name it deployed or one not in use yet.
+
+Each install records the installing user as `deployed_by` on the service. An upgrade of the same app keeps the owner, so a deployer still manages an app an admin upgraded. A deployer cannot replace someone else's app by installing over its name (403), and `GET /apps` shows it only its own.
+
+### Full admin tokens
+
+A `kind: admin` token keeps every role, `admin` included, for at most 30 days. Only admins may make one, and the console marks it as the choice to make on purpose.
+
+### List and revoke
+
+`GET /auth/mcp-tokens` lists the caller's unexpired personal tokens (metadata only); an admin adds `?all=true` for everyone's. `DELETE /auth/mcp-tokens/<jti>` revokes one: your own, or anyone's as an admin.
+
+New roles, a new password, or deleting the user ends all of that user's personal tokens at once ([[src/state.rs#AppState#revoke_personal_tokens_for_user]]), so no token keeps rights its user lost.
 
 ## Flow guard
 
@@ -402,4 +442,3 @@ The session is the user (`<org>/<user>`), not the token, so a new token or an ap
 `GET /admin/flow` lists the mode, the window, sessions holding untrusted input or private data (with where each came from) and the last 200 refused calls. `POST /admin/flow/clear` with `{"session": "<org>/<user>"}` lets that user's agent continue.
 
 Clearing is admin-only, so an injected agent cannot clear its own session ([[src/routing/flow.rs#clear_flow_session]]).
-

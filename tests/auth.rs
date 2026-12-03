@@ -4,7 +4,8 @@ use amoeba::auth::jwt::local_engine_with_revocation;
 use amoeba::auth::middleware::{require_admin_role, unified_auth_middleware};
 use amoeba::auth::revocation::RevocationStore;
 use amoeba::auth::users::UserStore;
-use amoeba::routing::auth::{issue_mcp_token, login, revoke};
+use amoeba::routing::admin::update_user;
+use amoeba::routing::auth::{issue_mcp_token, list_mcp_tokens, login, revoke, revoke_mcp_token};
 use amoeba::state::AppState;
 use axum::{
     Router,
@@ -39,6 +40,9 @@ fn seed_user(path: &str) {
             "org_hq".into(),
         )
         .unwrap();
+    store
+        .add_user("ana", "hunter22", vec!["analyst".into()], "org_hq".into())
+        .unwrap();
     store.save(path).unwrap();
 }
 
@@ -55,9 +59,18 @@ fn build_app(users_file: &str) -> Router {
         Some(revocation_store),
     );
 
-    let revoke_route = Router::new()
+    // Mirrors src/main.rs: /auth routes need a token, not the admin role.
+    let signed_in = Router::new()
         .route("/revoke", post(revoke))
         .route("/mcp-token", post(issue_mcp_token))
+        .route("/mcp-tokens", axum::routing::get(list_mcp_tokens))
+        .route("/mcp-tokens/:jti", axum::routing::delete(revoke_mcp_token))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            unified_auth_middleware,
+        ));
+    let admin = Router::new()
+        .route("/admin/users/:username", axum::routing::patch(update_user))
         .route_layer(middleware::from_fn(require_admin_role))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -66,7 +79,8 @@ fn build_app(users_file: &str) -> Router {
 
     Router::new()
         .route("/login", post(login))
-        .merge(revoke_route)
+        .merge(signed_in)
+        .merge(admin)
         .with_state(state)
 }
 
@@ -193,77 +207,6 @@ async fn admin_can_revoke_a_token() {
     std::fs::remove_file(&path).ok();
 }
 
-// @lat: [[gateway#Installed-service MCP#Console token]]
-#[tokio::test]
-async fn mcp_token_lasts_thirty_days_and_always_expires() {
-    let path = temp_users_file("mcp-token");
-    seed_user(&path);
-    let app = build_app(&path);
-
-    let login_res = app
-        .clone()
-        .oneshot(json_request(
-            "POST",
-            "/login",
-            None,
-            json!({"username": "dicky", "password": "hunter2"}),
-        ))
-        .await
-        .unwrap();
-    let body = axum::body::to_bytes(login_res.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let login_payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    let session = login_payload["token"].as_str().unwrap().to_string();
-
-    let thirty = app
-        .clone()
-        .oneshot(json_request(
-            "POST",
-            "/mcp-token",
-            Some(&session),
-            json!({"ttl_seconds": 30 * 24 * 60 * 60}),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(thirty.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(thirty.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let issued: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let exp = issued["expires_at"].as_u64().unwrap();
-    assert!(exp >= now + 30 * 24 * 60 * 60 - 5 && exp <= now + 30 * 24 * 60 * 60 + 5);
-
-    let token = issued["token"].as_str().unwrap().to_string();
-
-    // No never-expiring admin tokens: 0 and anything over 366 days are refused.
-    for ttl in [0, 367 * 24 * 60 * 60] {
-        let refused = app
-            .clone()
-            .oneshot(json_request(
-                "POST",
-                "/mcp-token",
-                Some(&session),
-                json!({ "ttl_seconds": ttl }),
-            ))
-            .await
-            .unwrap();
-        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "ttl {ttl}");
-    }
-
-    let accepted = app
-        .oneshot(json_request("POST", "/revoke", Some(&token), json!({})))
-        .await
-        .unwrap();
-    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
-
-    std::fs::remove_file(&path).ok();
-}
-
 #[tokio::test]
 async fn non_admin_cannot_revoke_a_token() {
     let path = temp_users_file("revoke-non-admin");
@@ -297,5 +240,225 @@ async fn non_admin_cannot_revoke_a_token() {
         .unwrap();
     assert_eq!(revoke_res.status(), StatusCode::FORBIDDEN);
 
+    std::fs::remove_file(&path).ok();
+}
+
+async fn sign_in(app: &Router, user: &str, password: &str) -> String {
+    let res = app
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            "/login",
+            None,
+            json!({"username": user, "password": password}),
+        ))
+        .await
+        .unwrap();
+    body_json(res).await["token"].as_str().unwrap().to_string()
+}
+
+async fn body_json(res: axum::response::Response) -> serde_json::Value {
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null)
+}
+
+async fn mint(
+    app: &Router,
+    token: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let res = app
+        .clone()
+        .oneshot(json_request("POST", "/mcp-token", Some(token), body))
+        .await
+        .unwrap();
+    (res.status(), body_json(res).await)
+}
+
+const DAY: u64 = 24 * 60 * 60;
+
+// @lat: [[gateway#Personal tokens]]
+#[tokio::test]
+async fn every_user_gets_a_use_token_without_admin() {
+    let path = temp_users_file("use-token");
+    seed_user(&path);
+    let app = build_app(&path);
+
+    // A non-admin user may make one; it carries their roles.
+    let ana = sign_in(&app, "ana", "hunter22").await;
+    let (status, issued) = mint(&app, &ana, json!({"ttl_seconds": 30 * DAY})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(issued["kind"], "use");
+    assert_eq!(issued["roles"], json!(["analyst"]));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let exp = issued["expires_at"].as_u64().unwrap();
+    assert!(exp.abs_diff(now + 30 * DAY) <= 5);
+
+    // An admin's everyday token leaves `admin` out.
+    let dicky = sign_in(&app, "dicky", "hunter2").await;
+    let (_, issued) = mint(&app, &dicky, json!({"ttl_seconds": 30 * DAY})).await;
+    assert_eq!(issued["roles"], json!(["analyst"]));
+
+    // Never-expiring or over a year is refused.
+    for ttl in [0, 367 * DAY] {
+        let (status, _) = mint(&app, &ana, json!({"ttl_seconds": ttl})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "ttl {ttl}");
+    }
+
+    // A personal token cannot mint another token.
+    let use_token = issued["token"].as_str().unwrap().to_string();
+    let (status, _) = mint(&app, &use_token, json!({"ttl_seconds": DAY})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    std::fs::remove_file(&path).ok();
+}
+
+// @lat: [[gateway#Personal tokens#Full admin tokens]]
+#[tokio::test]
+async fn deploy_and_full_admin_tokens_are_chosen_on_purpose() {
+    let path = temp_users_file("kinds");
+    seed_user(&path);
+    let app = build_app(&path);
+    let ana = sign_in(&app, "ana", "hunter22").await;
+    let dicky = sign_in(&app, "dicky", "hunter2").await;
+
+    // Only admins (or deployers) get deploy tokens; only admins full ones.
+    for kind in ["deploy", "admin"] {
+        let (status, _) = mint(&app, &ana, json!({"ttl_seconds": DAY, "kind": kind})).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{kind}");
+    }
+    let (status, deploy) = mint(
+        &app,
+        &dicky,
+        json!({"ttl_seconds": 90 * DAY, "kind": "deploy"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(deploy["roles"], json!(["deployer"]));
+    let (status, _) = mint(
+        &app,
+        &dicky,
+        json!({"ttl_seconds": 91 * DAY, "kind": "deploy"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // A full admin token lasts at most 30 days and keeps every role.
+    let (status, _) = mint(
+        &app,
+        &dicky,
+        json!({"ttl_seconds": 31 * DAY, "kind": "admin"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, full) = mint(
+        &app,
+        &dicky,
+        json!({"ttl_seconds": 30 * DAY, "kind": "admin"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(full["roles"], json!(["admin", "analyst"]));
+    std::fs::remove_file(&path).ok();
+}
+
+// @lat: [[gateway#Personal tokens#List and revoke]]
+#[tokio::test]
+async fn personal_tokens_are_listed_revoked_and_end_with_role_changes() {
+    let path = temp_users_file("revoke-personal");
+    seed_user(&path);
+    let app = build_app(&path);
+    let ana = sign_in(&app, "ana", "hunter22").await;
+    let dicky = sign_in(&app, "dicky", "hunter2").await;
+    let (_, first) = mint(&app, &ana, json!({"ttl_seconds": DAY, "label": "laptop"})).await;
+    let (_, second) = mint(&app, &ana, json!({"ttl_seconds": DAY})).await;
+    let works = |token: String| {
+        let app = app.clone();
+        async move {
+            app.oneshot(json_request(
+                "GET",
+                "/mcp-tokens",
+                Some(&token),
+                json!(null),
+            ))
+            .await
+            .unwrap()
+            .status()
+        }
+    };
+
+    // Ana lists her own; she cannot list everyone's.
+    let res = app
+        .clone()
+        .oneshot(json_request("GET", "/mcp-tokens", Some(&ana), json!(null)))
+        .await
+        .unwrap();
+    let listed = body_json(res).await;
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["label"] == "laptop")
+    );
+    assert!(
+        listed.to_string().find("eyJ").is_none(),
+        "never the token itself"
+    );
+    let res = app
+        .clone()
+        .oneshot(json_request(
+            "GET",
+            "/mcp-tokens?all=true",
+            Some(&ana),
+            json!(null),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // Revoking one ends it at once.
+    let jti = first["jti"].as_str().unwrap();
+    let res = app
+        .clone()
+        .oneshot(json_request(
+            "DELETE",
+            &format!("/mcp-tokens/{jti}"),
+            Some(&ana),
+            json!(null),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        works(first["token"].as_str().unwrap().into()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        works(second["token"].as_str().unwrap().into()).await,
+        StatusCode::OK
+    );
+
+    // New roles end the rest, so no token keeps the old rights.
+    let res = app
+        .clone()
+        .oneshot(json_request(
+            "PATCH",
+            "/admin/users/ana",
+            Some(&dicky),
+            json!({"roles": ["viewer"]}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        works(second["token"].as_str().unwrap().into()).await,
+        StatusCode::UNAUTHORIZED
+    );
     std::fs::remove_file(&path).ok();
 }

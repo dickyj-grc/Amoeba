@@ -153,6 +153,22 @@
         "networks": { "type": "array", "items": { "type": "string" }, "description": "Other Docker networks to join, e.g. one holding the app's database." }
       }
     },
+    "files": {
+      "type": "array",
+      "maxItems": 8,
+      "description": "Folders Amoeba keeps and mounts read-only into the container: scripts, SQL definitions, prompts. An admin changes them through /admin/apps/<name>/files without a rebuild; each change is recorded. Image apps only.",
+      "items": {
+        "type": "object",
+        "required": ["mount"],
+        "additionalProperties": false,
+        "properties": {
+          "mount": { "type": "string", "pattern": "^/[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$", "description": "Absolute path inside the container, e.g. /scripts. Not on or under /proc, /sys, /dev, /tmp, /run or /var/tmp." },
+          "description": { "type": "string" },
+          "seed": { "type": "string", "description": "A folder in the package copied in on first install. An upgrade of the same app keeps the files already there." },
+          "max_bytes": { "type": "integer", "minimum": 1, "maximum": 67108864, "default": 1048576, "description": "Most bytes the folder may hold." }
+        }
+      }
+    },
     "flow": {
       "type": "object",
       "description": "What calls to the app can do with data, for the flow guard: a call that sends out is refused once the same user's recent calls read both untrusted input and private data. Unset: declared secrets mean private_data; sandbox.egress means untrusted_input and sends_out.",

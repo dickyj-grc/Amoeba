@@ -6,20 +6,37 @@
 
 use super::driver::{DriverError, SPEC_LABEL, resolve_env_from_secret, spec_fingerprint};
 use super::sandbox::{
-    self, DEFAULT_MEMORY_MB, EGRESS_NETWORK, NO_ICC_OPTION, SCRATCH_PATHS, gateway_container,
+    self, DEFAULT_MEMORY_MB, EGRESS_NETWORK, FilesSource, NO_ICC_OPTION, SCRATCH_PATHS,
+    gateway_container,
 };
-use crate::config::schema::Sandbox;
+use super::subnet;
+use crate::config::schema::{FileMount, Sandbox};
 use bollard::Docker;
 use bollard::container::{
     Config, CreateContainerOptions, InspectContainerOptions, RemoveContainerOptions,
     StartContainerOptions, StopContainerOptions,
 };
 use bollard::errors::Error as BollardError;
-use bollard::models::HostConfig;
+use bollard::models::{HostConfig, Ipam, IpamConfig};
 use bollard::network::{
     ConnectNetworkOptions, CreateNetworkOptions, DisconnectNetworkOptions, InspectNetworkOptions,
+    ListNetworksOptions,
 };
 use std::collections::HashMap;
+
+/// The IPv4 ranges Docker's networks hold now.
+async fn used_subnets(docker: &Docker) -> Result<Vec<subnet::Ipv4Net>, DriverError> {
+    let networks = docker
+        .list_networks(None::<ListNetworksOptions<String>>)
+        .await?;
+    Ok(subnet::parse_used(
+        networks
+            .iter()
+            .filter_map(|n| n.ipam.as_ref()?.config.as_ref())
+            .flatten()
+            .filter_map(|c| c.subnet.as_deref()),
+    ))
+}
 
 pub struct DockerContainerDriver {
     /// `None` when connecting to the local Docker Engine failed at startup
@@ -42,6 +59,36 @@ pub struct DockerContainerDriver {
     /// Confinement and a network of its own; `None` runs it as before
     /// sandboxing, on the shared `network`.
     sandbox: Option<Sandbox>,
+    /// App files mounted read-only. See [`Self::with_files`].
+    files: AppFilesMounts,
+}
+
+/// An app's `files` folders and where they live on the gateway.
+#[derive(Debug, Clone, Default)]
+pub struct AppFilesMounts {
+    /// The app's name: its folders are `<root>/<app>/<id>`.
+    pub app: String,
+    /// `<config dir>/files`, as the gateway sees it.
+    pub root: std::path::PathBuf,
+    pub mounts: Vec<FileMount>,
+}
+
+impl AppFilesMounts {
+    /// Creates every folder, so a mount never points at a missing path.
+    pub fn ensure_dirs(&self) -> Result<(), DriverError> {
+        for mount in &self.mounts {
+            crate::apps::files::ensure_dir(
+                &self.root,
+                &crate::apps::files::mount_dir(&self.root, &self.app, mount),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// A folder's path under the root: `<app>/<id>`.
+    pub fn folder(&self, mount: &FileMount) -> String {
+        format!("{}/{}", self.app, mount.id())
+    }
 }
 
 impl DockerContainerDriver {
@@ -69,7 +116,14 @@ impl DockerContainerDriver {
             env_from_secret,
             command,
             sandbox,
+            files: AppFilesMounts::default(),
         }
+    }
+
+    /// Mounts the app's `files` folders read-only into the container.
+    pub fn with_files(mut self, files: AppFilesMounts) -> Self {
+        self.files = files;
+        self
     }
 
     /// The app's own network, when it is sandboxed and the gateway can join
@@ -189,17 +243,39 @@ impl DockerContainerDriver {
         }
     }
 
+    /// Creates the app's network on a small range of its own
+    /// ([`subnet::create_with_free_subnet`]), not one from Docker's pools.
     async fn create_network(&self, name: &str, internal: bool) -> Result<(), DriverError> {
-        self.docker()?
-            .create_network(CreateNetworkOptions {
-                name: name.to_string(),
-                driver: "bridge".to_string(),
-                internal,
-                labels: HashMap::from([("amoeba.app".to_string(), self.container_name.clone())]),
-                ..Default::default()
-            })
-            .await?;
-        Ok(())
+        let docker = self.docker()?;
+        subnet::create_with_free_subnet(
+            subnet::CONTAINER_PREFIX,
+            || used_subnets(docker),
+            |block| async move {
+                docker
+                    .create_network(CreateNetworkOptions {
+                        name: name.to_string(),
+                        driver: "bridge".to_string(),
+                        internal,
+                        ipam: Ipam {
+                            config: block.map(|b| {
+                                vec![IpamConfig {
+                                    subnet: Some(b.to_string()),
+                                    ..Default::default()
+                                }]
+                            }),
+                            ..Default::default()
+                        },
+                        labels: HashMap::from([(
+                            "amoeba.app".to_string(),
+                            self.container_name.clone(),
+                        )]),
+                        ..Default::default()
+                    })
+                    .await?;
+                Ok(())
+            },
+        )
+        .await
     }
 
     fn docker(&self) -> Result<&Docker, DriverError> {
@@ -276,12 +352,26 @@ impl DockerContainerDriver {
             Some(sandbox) => sandbox::run_as_user(&self.image, false, sandbox.run_as_root).await,
             None => None,
         };
-        self.config_for_user(user)
+        let files = if self.files.mounts.is_empty() {
+            None
+        } else {
+            self.files.ensure_dirs()?;
+            Some(
+                sandbox::files_source(self.docker()?, &self.files.root)
+                    .await
+                    .map_err(DriverError::Unavailable)?,
+            )
+        };
+        self.config_for_user(user, files.as_ref())
     }
 
     /// The container to create, labelled with a fingerprint of its settings
     /// so a changed spec is detected later.
-    fn config_for_user(&self, user: Option<String>) -> Result<Config<String>, DriverError> {
+    fn config_for_user(
+        &self,
+        user: Option<String>,
+        files: Option<&FilesSource>,
+    ) -> Result<Config<String>, DriverError> {
         let mut env = self.env.clone();
         env.extend(resolve_env_from_secret(&self.env_from_secret)?);
         // Sorted, so the same env always gives the same fingerprint.
@@ -299,6 +389,19 @@ impl DockerContainerDriver {
             .as_ref()
             .map(|s| serde_json::to_string(s).unwrap_or_default())
             .unwrap_or_default();
+        let mounts: Vec<bollard::models::Mount> = match files {
+            Some(source) => self
+                .files
+                .mounts
+                .iter()
+                .map(|m| source.mount(&self.files.folder(m), &m.mount))
+                .collect(),
+            None => Vec::new(),
+        };
+        let mount_spec: Vec<String> = mounts
+            .iter()
+            .map(|m| serde_json::to_string(m).unwrap_or_default())
+            .collect();
         let fingerprint = spec_fingerprint(
             [
                 self.image.as_str(),
@@ -312,13 +415,16 @@ impl DockerContainerDriver {
             .into_iter()
             .chain(env.iter().map(String::as_str))
             .chain(["command"])
-            .chain(self.command.iter().map(String::as_str)),
+            .chain(self.command.iter().map(String::as_str))
+            // Nothing for apps without files, so their fingerprint is unchanged.
+            .chain(mount_spec.iter().map(String::as_str)),
         );
 
         let mut host_config = HostConfig {
             memory: memory_limit,
             network_mode: Some(network),
             runtime: self.runtime.clone(),
+            mounts: (!mounts.is_empty()).then_some(mounts),
             ..Default::default()
         };
         if let Some(sandbox) = &self.sandbox {
@@ -428,7 +534,7 @@ mod tests {
             command.iter().map(|c| c.to_string()).collect(),
             None,
         );
-        driver.config_for_user(None).unwrap().labels.unwrap()[SPEC_LABEL].clone()
+        driver.config_for_user(None, None).unwrap().labels.unwrap()[SPEC_LABEL].clone()
     }
 
     // @lat: [[gateway#Sandbox#What the container gets]]
@@ -450,7 +556,7 @@ mod tests {
             }),
         );
         let config = driver
-            .config_for_user(Some(sandbox::NON_ROOT_USER.into()))
+            .config_for_user(Some(sandbox::NON_ROOT_USER.into()), None)
             .unwrap();
         let host = config.host_config.unwrap();
         assert_eq!(host.cap_drop.unwrap(), ["ALL"]);
@@ -475,9 +581,67 @@ mod tests {
             Vec::new(),
             None,
         );
-        let host = plain.config_for_user(None).unwrap().host_config.unwrap();
+        let host = plain
+            .config_for_user(None, None)
+            .unwrap()
+            .host_config
+            .unwrap();
         assert!(host.cap_drop.is_none() && host.readonly_rootfs.is_none() && host.memory.is_none());
         assert_eq!(host.network_mode.as_deref(), Some("amoeba-net"));
+    }
+
+    // @lat: [[deploy#App files#Mounted read-only]]
+    #[test]
+    fn app_files_are_mounted_read_only_and_change_the_spec() {
+        let driver = || {
+            DockerContainerDriver::new(
+                None,
+                "web".into(),
+                "img".into(),
+                "amoeba-net".into(),
+                None,
+                None,
+                HashMap::new(),
+                HashMap::new(),
+                Vec::new(),
+                Some(Sandbox::default()),
+            )
+        };
+        let files = AppFilesMounts {
+            app: "web".into(),
+            root: "/etc/amoeba/files".into(),
+            mounts: vec![FileMount {
+                mount: "/scripts".into(),
+                description: String::new(),
+                max_bytes: None,
+            }],
+        };
+        let source = FilesSource::Volume {
+            name: "amoeba-data".into(),
+            prefix: "files".into(),
+        };
+        let with = driver().with_files(files);
+        let config = with.config_for_user(None, Some(&source)).unwrap();
+        let mounts = config.host_config.unwrap().mounts.unwrap();
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].target.as_deref(), Some("/scripts"));
+        assert_eq!(mounts[0].read_only, Some(true));
+        assert_eq!(
+            mounts[0]
+                .volume_options
+                .as_ref()
+                .unwrap()
+                .subpath
+                .as_deref(),
+            Some("files/web/scripts")
+        );
+        // Adding files recreates the container; no files keeps old labels.
+        let plain = driver().config_for_user(None, None).unwrap();
+        assert!(plain.host_config.unwrap().mounts.is_none());
+        assert_ne!(
+            config.labels.unwrap()[SPEC_LABEL],
+            plain.labels.unwrap()[SPEC_LABEL]
+        );
     }
 
     #[test]
