@@ -213,7 +213,7 @@ fn build_one(
     network: &str,
 ) -> ServiceDriver {
     if let Some(container) = &svc.container {
-        return build_container_driver(name, svc, catalog, container, docker, network);
+        return build_container_driver(name, svc, catalog, container, docker, network, config_dir);
     }
 
     let stack = svc
@@ -259,7 +259,13 @@ fn build_container_driver(
     container: &ContainerSpec,
     docker: Option<Docker>,
     network: &str,
+    config_dir: &Path,
 ) -> ServiceDriver {
+    let files = super::docker_container::AppFilesMounts {
+        app: name.to_string(),
+        root: crate::apps::files::files_root(config_dir),
+        mounts: svc.files.clone(),
+    };
     // Every app can verify the gateway's signed identity header.
     let mut env = container.env.clone();
     env.extend(super::sandbox::identity_env(name));
@@ -274,30 +280,36 @@ fn build_container_driver(
             .resources
             .as_ref()
             .and_then(|r| r.limits.cpu_cores);
-        return ServiceDriver::AppleContainer(AppleContainerDriver::new(
-            name.to_string(),
+        return ServiceDriver::AppleContainer(
+            AppleContainerDriver::new(
+                name.to_string(),
+                container.image.clone(),
+                memory_limit_mb,
+                cpu_cores,
+                env,
+                svc.env_from_secret.clone(),
+                container.command.clone(),
+                svc.sandbox.clone(),
+            )
+            .with_files(files),
+        );
+    }
+
+    ServiceDriver::Container(
+        DockerContainerDriver::new(
+            docker,
+            svc.upstream_host().to_string(),
             container.image.clone(),
+            network.to_string(),
             memory_limit_mb,
-            cpu_cores,
+            container.runtime.clone(),
             env,
             svc.env_from_secret.clone(),
             container.command.clone(),
             svc.sandbox.clone(),
-        ));
-    }
-
-    ServiceDriver::Container(DockerContainerDriver::new(
-        docker,
-        svc.upstream_host().to_string(),
-        container.image.clone(),
-        network.to_string(),
-        memory_limit_mb,
-        container.runtime.clone(),
-        env,
-        svc.env_from_secret.clone(),
-        container.command.clone(),
-        svc.sandbox.clone(),
-    ))
+        )
+        .with_files(files),
+    )
 }
 
 fn generated_compose_path(config_dir: &Path, service_name: &str) -> PathBuf {

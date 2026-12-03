@@ -117,6 +117,8 @@ An install gets a read-only root, no outbound network, no root user and 256 proc
 
 A sandboxed Docker container has no capabilities beyond those listed, no privilege escalation, a read-only root and limits on processes and memory; a service without a sandbox gets none of this.
 
+App files ([[deploy#App files]]) are the only folders mounted in, always read-only.
+
 Docker drops all capabilities, adds back only those listed, sets `no-new-privileges`, a read-only root with tmpfs `/tmp`, `/run` and `/var/tmp`, a process limit, a 1 GiB memory limit when none is declared, and user 65534 for images that run as root ([[src/lifecycle/sandbox.rs#run_as_user]]).
 
 ## MCP sign-in discovery

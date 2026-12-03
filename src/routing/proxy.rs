@@ -930,6 +930,7 @@ mod tests {
             tools: None,
             source: None,
             overrides: None,
+            files: Vec::new(),
         }
     }
 

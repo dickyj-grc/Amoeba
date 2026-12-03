@@ -404,7 +404,7 @@ mod example_package {
     fn finance_db_example_definitions_are_valid() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../examples/app-packages/finance-db/definitions.json"
+            "/../../examples/app-packages/finance-db/defs/definitions.json"
         );
         Definitions::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
     }

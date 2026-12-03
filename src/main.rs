@@ -11,9 +11,10 @@ use amoeba::config::settings::{
 };
 use amoeba::routing::admin::{create_user, delete_user, list_users, server_info, update_user};
 use amoeba::routing::apps_admin::{
-    approve_app_tools, build_app_image, build_status, cancel_build, get_app_status, get_app_tools,
-    get_library_entry, install_app, install_from_library, issue_service_token, list_apps,
-    list_library, list_service_tokens, revoke_service_token, uninstall_app, update_app_policy,
+    app_file_history, approve_app_tools, build_app_image, build_status, cancel_build,
+    delete_app_file, get_app_file, get_app_status, get_app_tools, get_library_entry, install_app,
+    install_from_library, issue_service_token, list_app_files, list_apps, list_library,
+    list_service_tokens, put_app_file, revoke_service_token, uninstall_app, update_app_policy,
     update_app_settings,
 };
 use amoeba::routing::auth::{issue_mcp_token, login, revoke};
@@ -156,6 +157,18 @@ async fn main() {
             axum::routing::patch(update_app_settings),
         )
         .route("/apps/:name/tools", get(get_app_tools))
+        .route("/apps/:name/files", get(list_app_files))
+        .route(
+            "/apps/:name/files/:folder/*path",
+            get(get_app_file)
+                .put(put_app_file)
+                .delete(delete_app_file)
+                // A folder may hold up to 64 MiB, so one file may too.
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    amoeba::apps::files::MAX_BYTES_LIMIT as usize,
+                )),
+        )
+        .route("/apps/:name/file-history", get(app_file_history))
         .route("/apps/:name/tools/approve", post(approve_app_tools))
         .route(
             "/apps/:name/build",

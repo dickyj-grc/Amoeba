@@ -4,14 +4,15 @@
 //! service catalog (`services.json`). Amoeba's file watcher then hot-reloads
 //! the new catalog without a process restart.
 
+use super::files::{self, AuditRecord, FileEntry, FilesError};
 use super::schema::{
-    AppManifest, AppSpec, InstallValues, PolicyGrant, PolicyPatch, ResourceSpec, SecretInject,
-    expand_command,
+    AppFiles, AppManifest, AppSpec, InstallValues, PolicyGrant, PolicyPatch, ResourceSpec,
+    SecretInject, expand_command,
 };
 use super::state::LifecycleStatus;
 use crate::config::schema::{
-    AppOverrides, AppSource, ContainerResources, ContainerSpec, MachineConfig, Placement,
-    ResourceQuantities, ServiceCatalog, ServiceConfig, StackSpec, UpstreamAuth,
+    AppOverrides, AppSource, ContainerResources, ContainerSpec, FileMount, MachineConfig,
+    Placement, ResourceQuantities, ServiceCatalog, ServiceConfig, StackSpec, UpstreamAuth,
 };
 use crate::lifecycle::container::wait_until_ready;
 use crate::state::AppState;
@@ -43,6 +44,8 @@ pub enum AppManagerError {
     Quota(String),
     /// The name is taken by another service and `replace` was not set.
     Conflict(String),
+    /// No such app, app folder or file.
+    NotFound(String),
 }
 
 impl std::fmt::Display for AppManagerError {
@@ -57,6 +60,7 @@ impl std::fmt::Display for AppManagerError {
             AppManagerError::Conflict(msg) => write!(f, "{msg}"),
             AppManagerError::Decrypt(msg) => write!(f, "decryption error: {msg}"),
             AppManagerError::Quota(msg) => write!(f, "quota exceeded: {msg}"),
+            AppManagerError::NotFound(msg) => write!(f, "{msg}"),
         }
     }
 }
@@ -133,6 +137,10 @@ impl AppManager {
         self.config_dir().join("secrets")
     }
 
+    fn files_root(&self) -> PathBuf {
+        files::files_root(&self.config_dir())
+    }
+
     /// Installs or updates an app from a `.zip` package and user-supplied
     /// values. The catalog update is serialized with the internal mutex.
     pub async fn install(
@@ -183,6 +191,8 @@ impl AppManager {
         )?;
         let stack_dir = self.stacks_dir().join(&app_name);
         let app_secrets_dir = self.secrets_dir().join(&app_name);
+        // Read and checked before anything is written.
+        let seeds = read_seeds(&manifest.files, temp_dir.path())?;
 
         // Materialize compose file and .env for compose apps.
         if let AppSpec::Compose { compose_file, .. } = &manifest.app {
@@ -240,6 +250,10 @@ impl AppManager {
         upsert_machine(&mut catalog);
         let existing = catalog.services.get(&app_name);
         check_name_free(&app_name, existing, values.replace)?;
+        // An upgrade of the same app keeps the files an admin may have
+        // changed; another app taking the name starts from its own seeds.
+        let keep_files =
+            existing.is_some_and(|e| e.source.as_ref().is_some_and(|s| s.same_app(&source)));
         // An upgrade of the same app keeps the site's settings; another app
         // taking the name starts from its own manifest.
         let mut overrides = existing
@@ -267,6 +281,7 @@ impl AppManager {
         // Refuse to write a catalog the loader would reject: the gateway would
         // keep serving the old one and the app would never appear.
         crate::config::watcher::validate_catalog(&catalog).map_err(AppManagerError::Validation)?;
+        self.materialize_files(&app_name, &seeds, keep_files)?;
         save_catalog(&self.catalog_path, &catalog)?;
 
         info!(app = %app_name, "installed/updated Amoeba app package");
@@ -305,9 +320,172 @@ impl AppManager {
                 warn!(app = %app_name, "failed to remove secrets dir: {e}");
             }
         }
+        let app_files_dir = self.files_root().join(app_name);
+        if app_files_dir.exists() {
+            if let Err(e) = fs::remove_dir_all(&app_files_dir) {
+                warn!(app = %app_name, "failed to remove files dir: {e}");
+            }
+        }
 
         info!(app = %app_name, "uninstalled Amoeba app package");
         Ok(())
+    }
+
+    /// Creates each declared folder that does not exist yet and copies its
+    /// seed in. Without `keep`, the app's old folders are removed first.
+    fn materialize_files(
+        &self,
+        app: &str,
+        seeds: &[(FileMount, Vec<(String, Vec<u8>)>)],
+        keep: bool,
+    ) -> Result<(), AppManagerError> {
+        let root = self.files_root();
+        let app_dir = root.join(app);
+        if !keep && app_dir.exists() {
+            fs::remove_dir_all(&app_dir)?;
+        }
+        for (mount, seed) in seeds {
+            let dir = files::mount_dir(&root, app, mount);
+            if dir.exists() {
+                continue;
+            }
+            files::ensure_dir(&root, &dir)?;
+            for (path, bytes) in seed {
+                let (_, after) =
+                    files::write(&root, &dir, path, bytes, u64::MAX).map_err(files_error)?;
+                files::append_audit(
+                    &self.config_dir(),
+                    &AuditRecord {
+                        at: files::now(),
+                        actor: "install".into(),
+                        app: app.into(),
+                        mount: mount.id(),
+                        path: path.clone(),
+                        action: "seed".into(),
+                        before: None,
+                        after: Some(after),
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Like [`Self::get_service`], but a missing app is `NotFound`.
+    fn installed(&self, app: &str) -> Result<ServiceConfig, AppManagerError> {
+        let catalog = load_catalog(&self.catalog_path)?;
+        catalog
+            .services
+            .get(app)
+            .cloned()
+            .ok_or_else(|| AppManagerError::NotFound(format!("app '{app}' is not installed")))
+    }
+
+    /// An installed app's declared folder, by its id ([`FileMount::id`]).
+    fn file_mount(&self, app: &str, id: &str) -> Result<FileMount, AppManagerError> {
+        let service = self.installed(app)?;
+        service
+            .files
+            .into_iter()
+            .find(|m| m.id() == id)
+            .ok_or_else(|| {
+                AppManagerError::NotFound(format!("app '{app}' has no files folder '{id}'"))
+            })
+    }
+
+    /// Each declared folder with its files.
+    pub fn list_files(
+        &self,
+        app: &str,
+    ) -> Result<Vec<(FileMount, Vec<FileEntry>)>, AppManagerError> {
+        let service = self.installed(app)?;
+        let root = self.files_root();
+        service
+            .files
+            .into_iter()
+            .map(|mount| {
+                let entries = files::list(&files::mount_dir(&root, app, &mount))?;
+                Ok((mount, entries))
+            })
+            .collect()
+    }
+
+    pub fn read_file(&self, app: &str, id: &str, path: &str) -> Result<Vec<u8>, AppManagerError> {
+        let mount = self.file_mount(app, id)?;
+        files::read(&files::mount_dir(&self.files_root(), app, &mount), path).map_err(files_error)
+    }
+
+    /// Writes one file and records who changed it. The running app sees the
+    /// new file at once; nothing is restarted.
+    pub async fn put_file(
+        &self,
+        app: &str,
+        id: &str,
+        path: &str,
+        bytes: &[u8],
+        actor: &str,
+    ) -> Result<FileEntry, AppManagerError> {
+        let _guard = catalog_lock().lock().await;
+        let mount = self.file_mount(app, id)?;
+        let root = self.files_root();
+        let dir = files::mount_dir(&root, app, &mount);
+        let (before, after) =
+            files::write(&root, &dir, path, bytes, files::limit(&mount)).map_err(files_error)?;
+        let path = files::validate_path(path)
+            .map_err(AppManagerError::Validation)?
+            .join("/");
+        files::append_audit(
+            &self.config_dir(),
+            &AuditRecord {
+                at: files::now(),
+                actor: actor.into(),
+                app: app.into(),
+                mount: id.into(),
+                path: path.clone(),
+                action: "put".into(),
+                before,
+                after: Some(after.clone()),
+            },
+        )?;
+        info!(app = %app, mount = %id, path = %path, actor = %actor, "app file written");
+        Ok(FileEntry {
+            path,
+            size: bytes.len() as u64,
+            sha256: after,
+        })
+    }
+
+    pub async fn delete_file(
+        &self,
+        app: &str,
+        id: &str,
+        path: &str,
+        actor: &str,
+    ) -> Result<(), AppManagerError> {
+        let _guard = catalog_lock().lock().await;
+        let mount = self.file_mount(app, id)?;
+        let dir = files::mount_dir(&self.files_root(), app, &mount);
+        let before = files::delete(&dir, path).map_err(files_error)?;
+        files::append_audit(
+            &self.config_dir(),
+            &AuditRecord {
+                at: files::now(),
+                actor: actor.into(),
+                app: app.into(),
+                mount: id.into(),
+                path: path.trim_matches('/').into(),
+                action: "delete".into(),
+                before: Some(before),
+                after: None,
+            },
+        )?;
+        info!(app = %app, mount = %id, path = %path, actor = %actor, "app file deleted");
+        Ok(())
+    }
+
+    /// The last 500 changes to an app's files, oldest first.
+    pub fn file_history(&self, app: &str) -> Result<Vec<AuditRecord>, AppManagerError> {
+        Ok(files::read_audit(&self.config_dir(), app, 500)?)
     }
 
     /// Lists installed app names from the catalog (best-effort, read-only).
@@ -438,6 +616,33 @@ fn check_name_free(
     }
 }
 
+/// Each declared folder with the seed files the package ships for it.
+fn read_seeds(
+    entries: &[AppFiles],
+    package_dir: &Path,
+) -> Result<Vec<(FileMount, Vec<(String, Vec<u8>)>)>, AppManagerError> {
+    entries
+        .iter()
+        .map(|entry| {
+            let mount = entry.to_mount();
+            let seed = match &entry.seed {
+                Some(seed) => files::seed_files(&package_dir.join(seed), files::limit(&mount))
+                    .map_err(AppManagerError::Validation)?,
+                None => Vec::new(),
+            };
+            Ok((mount, seed))
+        })
+        .collect()
+}
+
+fn files_error(e: FilesError) -> AppManagerError {
+    match e {
+        FilesError::Invalid(m) | FilesError::TooLarge(m) => AppManagerError::Validation(m),
+        FilesError::NotFound(p) => AppManagerError::NotFound(format!("no file '{p}'")),
+        FilesError::Io(e) => AppManagerError::Io(e),
+    }
+}
+
 fn extract_zip(zip_bytes: &[u8], dest: &Path) -> Result<(), AppManagerError> {
     let reader = Cursor::new(zip_bytes);
     let mut archive = ZipArchive::new(reader)?;
@@ -563,6 +768,16 @@ pub(crate) fn validate_manifest(manifest: &AppManifest) -> Result<(), AppManager
                 "invalid secret name: {key:?}"
             )));
         }
+    }
+
+    if !manifest.files.is_empty() {
+        if matches!(manifest.app, AppSpec::Compose { .. }) {
+            return Err(AppManagerError::Validation(
+                "files are supported for image apps; a compose app can declare its own volumes"
+                    .into(),
+            ));
+        }
+        files::validate_manifest_files(&manifest.files).map_err(AppManagerError::Validation)?;
     }
 
     if let Some(auth) = &manifest.upstream_auth {
@@ -935,6 +1150,7 @@ fn build_service_config(
         tools: None,
         source: None,
         overrides: None,
+        files: manifest.files.iter().map(AppFiles::to_mount).collect(),
     }
 }
 
@@ -1454,12 +1670,20 @@ mod tests {
     use zip::write::FileOptions;
 
     fn package_zip_with_manifest(manifest: &str) -> Vec<u8> {
+        package_zip_with_files(manifest, &[])
+    }
+
+    fn package_zip_with_files(manifest: &str, files: &[(&str, &str)]) -> Vec<u8> {
         let mut buf = Vec::new();
         {
             let mut zip = zip::ZipWriter::new(Cursor::new(&mut buf));
             let options: FileOptions<()> = FileOptions::default();
             zip.start_file("amoeba.yaml", options).unwrap();
             zip.write_all(manifest.as_bytes()).unwrap();
+            for (path, text) in files {
+                zip.start_file(*path, options).unwrap();
+                zip.write_all(text.as_bytes()).unwrap();
+            }
             zip.finish().unwrap();
         }
         buf
@@ -1944,13 +2168,10 @@ permissions:
             )]),
             ..Default::default()
         };
-        manager
-            .install(
-                &package_zip_with_manifest(&fs::read_to_string(dir.join("amoeba.yaml")).unwrap()),
-                values,
-            )
-            .await
-            .unwrap();
+        // Installed the way the console does, from the library bundle, so
+        // the seed folder must be embedded too.
+        let package = crate::apps::library::package_zip("finance-db", None, None).unwrap();
+        manager.install(&package, values).await.unwrap();
 
         let svc = &load_catalog(&catalog_path).unwrap().services["finance-db"];
         assert_eq!(
@@ -1964,15 +2185,15 @@ permissions:
             vec!["cs_agent", "compliance"]
         );
 
-        // The definitions the package ships must be the ones in definitions.json.
+        // The definitions are app files, seeded from the package's defs/.
         let env = &svc.container.as_ref().unwrap().env;
-        let shipped: serde_json::Value = serde_json::from_str(&env["DB_DEFINITIONS"]).unwrap();
-        let file: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(dir.join("definitions.json")).unwrap())
-                .unwrap();
+        assert_eq!(env["DB_DEFINITIONS_FILE"], "/defs/definitions.json");
+        assert_eq!(svc.files[0].mount, "/defs");
         assert_eq!(
-            shipped, file,
-            "amoeba.yaml's DB_DEFINITIONS default is out of date"
+            manager
+                .read_file("finance-db", "defs", "definitions.json")
+                .unwrap(),
+            fs::read(dir.join("defs/definitions.json")).unwrap()
         );
     }
 
@@ -2314,6 +2535,196 @@ permissions:
                 "{bad}"
             );
         }
+    }
+
+    fn files_manifest() -> String {
+        format!(
+            "{}files:\n  - mount: /scripts\n    description: replay scripts\n    seed: scripts\n    max_bytes: 64\n",
+            image_manifest()
+        )
+    }
+
+    fn token_values(kind: &str) -> InstallValues {
+        InstallValues {
+            secrets: HashMap::from([("TOKEN".to_string(), "secret123".to_string())]),
+            replace: true,
+            source: Some(AppSource {
+                kind: kind.into(),
+                id: None,
+                version: None,
+            }),
+            ..Default::default()
+        }
+    }
+
+    // @lat: [[deploy#App files#Seeded at install]]
+    #[tokio::test]
+    async fn app_files_are_seeded_kept_on_upgrade_and_removed_on_uninstall() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let catalog_path = temp_dir.path().join("services.json");
+        let manager = AppManager::new(&catalog_path);
+        let package = package_zip_with_files(
+            &files_manifest(),
+            &[("scripts/compare.js", "v1"), ("scripts/lib/util.js", "u")],
+        );
+        manager
+            .install(&package, token_values("package"))
+            .await
+            .unwrap();
+
+        let svc = &load_catalog(&catalog_path).unwrap().services["test-image"];
+        assert_eq!(svc.files[0].id(), "scripts");
+        let folders = manager.list_files("test-image").unwrap();
+        let paths: Vec<_> = folders[0].1.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["compare.js", "lib/util.js"]);
+
+        // An admin's change is kept when the same app is upgraded.
+        manager
+            .put_file("test-image", "scripts", "compare.js", b"v2", "alice")
+            .await
+            .unwrap();
+        manager
+            .install(&package, token_values("package"))
+            .await
+            .unwrap();
+        assert_eq!(
+            manager
+                .read_file("test-image", "scripts", "compare.js")
+                .unwrap(),
+            b"v2"
+        );
+
+        // Another app taking the name starts from its own seed.
+        manager
+            .install(&package, token_values("upload"))
+            .await
+            .unwrap();
+        assert_eq!(
+            manager
+                .read_file("test-image", "scripts", "compare.js")
+                .unwrap(),
+            b"v1"
+        );
+
+        // Every change is recorded with who made it.
+        let history = manager.file_history("test-image").unwrap();
+        let put = history.iter().find(|r| r.action == "put").unwrap();
+        assert_eq!(put.actor, "alice");
+        assert_eq!(put.before.as_deref(), Some(files::sha256(b"v1").as_str()));
+        assert_eq!(put.after.as_deref(), Some(files::sha256(b"v2").as_str()));
+        assert!(history.iter().filter(|r| r.action == "seed").count() >= 4);
+
+        manager.uninstall("test-image").await.unwrap();
+        assert!(!temp_dir.path().join("files/test-image").exists());
+    }
+
+    // @lat: [[deploy#App files#Changing a file]]
+    #[tokio::test]
+    async fn app_file_writes_are_checked() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let catalog_path = temp_dir.path().join("services.json");
+        let manager = AppManager::new(&catalog_path);
+        let package = package_zip_with_files(&files_manifest(), &[("scripts/a.js", "a")]);
+        manager
+            .install(&package, token_values("package"))
+            .await
+            .unwrap();
+
+        let err = |r: Result<FileEntry, AppManagerError>| r.unwrap_err().to_string();
+        assert!(
+            err(manager
+                .put_file("test-image", "scripts", "../x", b"", "a")
+                .await)
+            .contains("invalid file path")
+        );
+        assert!(
+            err(manager
+                .put_file("test-image", "scripts", "big", &[0; 65], "a")
+                .await)
+            .contains("limit is 64")
+        );
+        assert!(matches!(
+            manager
+                .put_file("test-image", "nope", "a.js", b"", "a")
+                .await,
+            Err(AppManagerError::NotFound(_))
+        ));
+        assert!(matches!(
+            manager
+                .put_file("missing", "scripts", "a.js", b"", "a")
+                .await,
+            Err(AppManagerError::NotFound(_))
+        ));
+        manager
+            .delete_file("test-image", "scripts", "a.js", "a")
+            .await
+            .unwrap();
+        assert!(matches!(
+            manager.read_file("test-image", "scripts", "a.js"),
+            Err(AppManagerError::NotFound(_))
+        ));
+    }
+
+    // @lat: [[deploy#App files#Declaring files]]
+    #[tokio::test]
+    async fn app_files_declarations_are_validated() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let catalog_path = temp_dir.path().join("services.json");
+        let manager = AppManager::new(&catalog_path);
+        let refused = |manifest: String, files: &'static [(&'static str, &'static str)]| {
+            let manager = &manager;
+            async move {
+                manager
+                    .install(
+                        &package_zip_with_files(&manifest, files),
+                        token_values("package"),
+                    )
+                    .await
+                    .unwrap_err()
+                    .to_string()
+            }
+        };
+        let with = |files: &str| format!("{}files:\n{files}", image_manifest());
+        assert!(
+            refused(with("  - mount: /proc/x\n"), &[])
+                .await
+                .contains("/proc")
+        );
+        assert!(
+            refused(with("  - mount: scripts\n"), &[])
+                .await
+                .contains("absolute")
+        );
+        assert!(
+            refused(with("  - mount: /a-b\n  - mount: /a/b\n"), &[])
+                .await
+                .contains("clashes")
+        );
+        assert!(
+            refused(with("  - mount: /s\n    seed: missing\n"), &[])
+                .await
+                .contains("not a folder")
+        );
+        assert!(
+            refused(
+                with("  - mount: /s\n    seed: s\n    max_bytes: 2\n"),
+                &[("s/a", "abc")]
+            )
+            .await
+            .contains("limit is 2")
+        );
+        assert!(
+            refused(with("  - mount: /s\n    readonly: false\n"), &[])
+                .await
+                .contains("unknown field")
+        );
+        let compose = "api_version: v1\nname: stack\napp:\n  type: compose\n  compose_file: compose.yaml\nplacement:\n  port: 80\nfiles:\n  - mount: /s\n";
+        assert!(
+            refused(compose.into(), &[("compose.yaml", "services: {}")])
+                .await
+                .contains("image apps")
+        );
+        assert!(!temp_dir.path().join("files").exists(), "nothing written");
     }
 
     #[tokio::test]
