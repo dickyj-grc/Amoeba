@@ -258,6 +258,13 @@ impl AppState {
         self.revoke_access_tokens(&jtis).await;
     }
 
+    /// Ends every personal token (`/auth/mcp-token`) a user holds, e.g.
+    /// after their roles or password change, so none keeps old rights.
+    pub async fn revoke_personal_tokens_for_user(&self, user: &str) {
+        let jtis = self.issued_tokens.remove_personal_of(user).await;
+        self.revoke_access_tokens(&jtis).await;
+    }
+
     pub async fn revoke_access_tokens(&self, jtis: &[String]) {
         if let Some(store) = &self.revocation_store {
             for jti in jtis {

@@ -106,6 +106,19 @@ export interface IssuedToken {
   role: string;
   issued_at: number;
   expires_at: number;
+  /** Personal tokens only: whose it is and what it is for. */
+  sub?: string;
+  kind?: 'use' | 'deploy' | 'admin';
+}
+
+/** A personal token just made by `POST /auth/mcp-token`; shown once. */
+export interface IssuedPersonalToken {
+  token: string;
+  jti: string;
+  kind: 'use' | 'deploy' | 'admin';
+  roles: string[];
+  label: string;
+  expires_at: number;
 }
 
 /** An AI app a user connected through Amoeba's OAuth sign-in. */

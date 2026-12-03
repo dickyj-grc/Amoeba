@@ -37,7 +37,7 @@ The binary is at `target/release/amoeba-mcp`.
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `AMOEBA_URL` | No | `http://localhost:8080` | Base URL of the Amoeba gateway |
-| `AMOEBA_TOKEN` | **Yes** | — | Admin JWT for authenticating to Amoeba |
+| `AMOEBA_TOKEN` | **Yes** | — | A **Deploy** token from the console (CLI & MCP → Deploy). It can install, build, configure and remove the apps it deployed, and nothing else in the admin API. |
 | `AMOEBA_REGISTRY` | No | — | Registry prefix for pushed images (e.g. `registry.example.com/amoeba`) |
 | `AMOEBA_BUILD_DIR` | No | `$TMPDIR/amoeba-builds` | Temp directory for build contexts |
 | `AMOEBA_CATALOG_PATH` | No | `/etc/amoeba/services.json` | Path to services.json for policy updates |
@@ -279,7 +279,7 @@ For production or multi-host setups, set `AMOEBA_REGISTRY` to push images to a r
 
 ## Security
 
-- **Authentication**: The MCP server authenticates to Amoeba using `AMOEBA_TOKEN`. Without this token, all admin API calls fail with 401.
+- **Authentication**: The MCP server authenticates to Amoeba using `AMOEBA_TOKEN`. Without this token, all admin API calls fail with 401. Use a Deploy token: it holds only the `deployer` role, so the assistant can manage the apps it deployed but not users, other people's apps, tokens, sign-ins or tool approval. It lasts at most 90 days; revoke it in the same dialog.
 - **Secrets**: Secrets passed to `deploy_service` are written to Amoeba's secrets directory with 0600 permissions and injected as env vars at container start. They never appear in `services.json` or build logs.
 - **Build isolation**: Builds run in `AMOEBA_BUILD_DIR`, a temp directory. Each service gets its own subdirectory.
 - **Docker socket access**: The MCP server needs access to the Docker socket for builds and log retrieval. That access is equivalent to root on the host. Mounting the socket read-only (`:ro`) does not limit it, because the Docker API still accepts every call; run the MCP server only on a trusted machine, or put a Docker socket proxy in front that allows just the build, image and log endpoints it needs.

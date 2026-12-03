@@ -341,8 +341,34 @@ Upstream tool `browser_navigate` on `playwright-mcp` is exposed as `playwright-m
 
 An upstream MCP reply may be a JSON object or an SSE `data:` line. The hub reads the last JSON message in the stream.
 
-### Console token
+## Personal tokens
 
-The CLI & MCP button mints a token for `/mcp` that lasts 30 days, 90 days or a year. It is distinct from the one-hour sign-in token, and it always expires because it carries the user's full roles.
+The console's CLI & MCP dialog makes a long-lived token for the CLI, `/mcp` or `amoeba-mcp`. Any signed-in user can make one; its kind decides which roles it carries.
 
-`POST /admin/mcp-token` ([[src/routing/auth.rs#issue_mcp_token]]) signs it with the signed-in user's roles and accepts 1 minute to 366 days; there is no never-expiring option. [[web/src/components/CliInfoModal.tsx#CliInfoModal]] shows the `Bearer` value. A service row's Token button stays limited to that one service.
+`POST /auth/mcp-token` ([[src/routing/auth.rs#issue_mcp_token]]) takes `kind`, `ttl_seconds` and a `label`, and needs a console sign-in: a personal, OAuth, delegated or service token cannot mint another ([[src/auth/mod.rs#Claims#is_sign_in]]). The token carries its `kind` claim and is recorded in the issued-token registry with its owner. [[web/src/components/CliInfoModal.tsx#CliInfoModal]] offers only the kinds the user may make ([[web/src/lib/personalTokens.ts#kindsFor]]); the gateway enforces them. A service row's Token button stays limited to that one service.
+
+| Kind | Roles | Who | Longest |
+|---|---|---|---|
+| `use` (default) | the user's, without `admin` and `deployer` | everyone | 366 days |
+| `deploy` | `deployer` only | admins and deployers | 90 days |
+| `admin` | all of the user's | admins | 30 days |
+
+A `use` token reaches the apps the user's roles unlock and nothing in the admin API, so an admin's everyday token is the same kind as everyone else's. There is no never-expiring token ([[src/routing/auth.rs#TokenKind]]).
+
+### Deploy tokens
+
+The `deployer` role opens only the deploy routes under `/admin`, and only for apps its user deployed. This is the token `amoeba-mcp` gets.
+
+Deploy routes: install (`POST /apps`, library install), `GET /apps`, `GET|PATCH|DELETE /apps/<name>`, `PATCH /apps/<name>/settings`, the build routes and `POST /apps/<name>/token`. Every other admin route (users, tool approval, service token lists, OAuth connections, server info) needs `admin`. [[src/auth/middleware.rs#require_deploy_access]] lets a deployer through for a name it deployed or one not in use yet.
+
+Each install records the installing user as `deployed_by` on the service. An upgrade of the same app keeps the owner, so a deployer still manages an app an admin upgraded. A deployer cannot replace someone else's app by installing over its name (403), and `GET /apps` shows it only its own.
+
+### Full admin tokens
+
+A `kind: admin` token keeps every role, `admin` included, for at most 30 days. Only admins may make one, and the console marks it as the choice to make on purpose.
+
+### List and revoke
+
+`GET /auth/mcp-tokens` lists the caller's unexpired personal tokens (metadata only); an admin adds `?all=true` for everyone's. `DELETE /auth/mcp-tokens/<jti>` revokes one: your own, or anyone's as an admin.
+
+New roles, a new password, or deleting the user ends all of that user's personal tokens at once ([[src/state.rs#AppState#revoke_personal_tokens_for_user]]), so no token keeps rights its user lost.

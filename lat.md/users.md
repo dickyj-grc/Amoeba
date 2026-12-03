@@ -40,4 +40,4 @@ Passwords need at least 8 characters; usernames are 1–64 letters, digits, `.`,
 
 A new password ends the user's OAuth connections at once; new roles end their current access tokens but keep the connections, so the next refresh carries the new roles.
 
-[[src/state.rs#AppState#revoke_oauth_for_user]] and [[src/state.rs#AppState#revoke_oauth_access_tokens_for_user]]. Console tokens already issued keep their old roles until they expire (one hour by default).
+[[src/state.rs#AppState#revoke_oauth_for_user]] and [[src/state.rs#AppState#revoke_oauth_access_tokens_for_user]]. Console sign-in tokens keep their old roles until they expire (one hour by default); personal tokens end at once ([[gateway#Personal tokens#List and revoke]]).

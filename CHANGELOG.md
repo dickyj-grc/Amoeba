@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Personal tokens for every user
+
+- **`POST /auth/mcp-token`** replaces `POST /admin/mcp-token`: any signed-in user can make a token for the CLI and `/mcp`, not only admins. The console's CLI & MCP dialog offers three kinds:
+  - **Use apps** (default): the user's roles without `admin` or `deployer`, up to a year. It reaches the apps those roles unlock and none of the admin API.
+  - **Deploy**: only the new `deployer` role, up to 90 days, for admins and deployers. It opens install, build, settings, status and uninstall, and only for apps its user deployed (recorded as `deployed_by`). This is what `amoeba-mcp` should use.
+  - **Full admin**: every role, at most 30 days, admins only.
+- **List and revoke**: `GET /auth/mcp-tokens` and `DELETE /auth/mcp-tokens/<jti>`, also in the dialog. Changing a user's roles or password, or deleting them, ends their personal tokens at once.
+- Tokens can no longer mint other tokens; only a console sign-in can.
+
+### Upgrade notes
+
+- Scripts calling `POST /admin/mcp-token` move to `POST /auth/mcp-token`. Tokens made before this upgrade keep working until they expire, with the roles they were made with.
+
 ## 0.1.8 — 2026-12-02
 
 Production-ready on one VM: public HTTPS in one command, a private mode with no open ports, narrower Docker access, health checks and safe upgrades, and signed multi-arch releases.

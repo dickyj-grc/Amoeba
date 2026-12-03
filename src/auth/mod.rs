@@ -37,6 +37,24 @@ pub struct Claims {
     /// The OAuth client the token was issued to.
     #[serde(skip)]
     pub client_id: Option<String>,
+    /// What a personal token from `POST /auth/mcp-token` is for: `use`,
+    /// `deploy` or `admin` ([`crate::routing::auth::TokenKind`]); `service`
+    /// on a service token. Absent on sign-in, OAuth and delegated tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+impl Claims {
+    /// A console sign-in token: not a personal, OAuth, delegated or service
+    /// token. Only these may mint personal tokens, so a token cannot be
+    /// used to make a longer-lived or stronger one.
+    pub fn is_sign_in(&self) -> bool {
+        self.kind.is_none()
+            && self.svc.is_none()
+            && self.via.is_none()
+            && self.resource.is_none()
+            && self.client_id.is_none()
+    }
 }
 
 #[derive(Clone)]

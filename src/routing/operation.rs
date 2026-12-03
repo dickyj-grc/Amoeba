@@ -337,6 +337,7 @@ mod tests {
             tools: None,
             source: None,
             overrides: None,
+            deployed_by: None,
         }
     }
 

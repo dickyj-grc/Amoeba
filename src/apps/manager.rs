@@ -43,6 +43,8 @@ pub enum AppManagerError {
     Quota(String),
     /// The name is taken by another service and `replace` was not set.
     Conflict(String),
+    /// The caller may not touch this app.
+    Forbidden(String),
 }
 
 impl std::fmt::Display for AppManagerError {
@@ -57,6 +59,7 @@ impl std::fmt::Display for AppManagerError {
             AppManagerError::Conflict(msg) => write!(f, "{msg}"),
             AppManagerError::Decrypt(msg) => write!(f, "decryption error: {msg}"),
             AppManagerError::Quota(msg) => write!(f, "quota exceeded: {msg}"),
+            AppManagerError::Forbidden(msg) => write!(f, "{msg}"),
         }
     }
 }
@@ -176,6 +179,7 @@ impl AppManager {
         // install from overwriting the existing service's secrets.
         let current = load_catalog(&self.catalog_path)?;
         check_name_free(&app_name, current.services.get(&app_name), values.replace)?;
+        check_owner(&app_name, current.services.get(&app_name), &values)?;
         refuse_compose_on_apple_container(
             &manifest,
             &build_service_config(&manifest, &values, &self.stacks_dir()),
@@ -240,6 +244,13 @@ impl AppManager {
         upsert_machine(&mut catalog);
         let existing = catalog.services.get(&app_name);
         check_name_free(&app_name, existing, values.replace)?;
+        check_owner(&app_name, existing, &values)?;
+        // An upgrade of the same app keeps its owner, so a deployer still
+        // manages an app an admin upgraded; another app gets the installer.
+        let deployed_by = existing
+            .filter(|e| e.source.as_ref().is_some_and(|s| s.same_app(&source)))
+            .and_then(|e| e.deployed_by.clone())
+            .or_else(|| values.deployed_by.clone());
         // An upgrade of the same app keeps the site's settings; another app
         // taking the name starts from its own manifest.
         let mut overrides = existing
@@ -255,6 +266,7 @@ impl AppManager {
             .map_err(AppManagerError::Validation)?;
         service_config.overrides = (!overrides.is_empty()).then_some(overrides);
         service_config.source = Some(source);
+        service_config.deployed_by = deployed_by;
         // Apple containers get a fresh IP on every start, resolved by the
         // driver, so their services must not name a host.
         if crate::config::watcher::service_uses_apple_container(&service_config, &catalog) {
@@ -432,6 +444,26 @@ fn check_name_free(
                 .unwrap_or_default();
             Err(AppManagerError::Conflict(format!(
                 "a service named '{app_name}' already exists{from}. Choose another name, or install with replace: true to replace it"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A caller with only the `deployer` role may replace only an app it
+/// deployed itself.
+fn check_owner(
+    app_name: &str,
+    existing: Option<&ServiceConfig>,
+    values: &InstallValues,
+) -> Result<(), AppManagerError> {
+    match existing {
+        Some(service)
+            if values.deployer_only
+                && (service.deployed_by.is_none() || service.deployed_by != values.deployed_by) =>
+        {
+            Err(AppManagerError::Forbidden(format!(
+                "'{app_name}' was not deployed by you; a deploy token may replace only its own apps"
             )))
         }
         _ => Ok(()),
@@ -935,6 +967,7 @@ fn build_service_config(
         tools: None,
         source: None,
         overrides: None,
+        deployed_by: None,
     }
 }
 
