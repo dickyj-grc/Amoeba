@@ -120,10 +120,19 @@ pub fn session_key(org: Option<&str>, sub: &str) -> String {
 
 /// What a call can do with data: the labels of each tool it calls (falling
 /// back to the app's), or the app's own when it names no tool. `None` when
-/// the service has no labels at all.
-pub fn call_flags(service: &ServiceConfig, tools: &[String]) -> Option<(FlowFlags, String)> {
+/// the service has no labels, and for MCP protocol messages (`initialize`,
+/// `tools/list`, notifications) to an MCP app's endpoint: only `tools/call`
+/// reads or sends data there.
+pub fn call_flags(
+    service: &ServiceConfig,
+    subpath: &str,
+    tools: &[String],
+) -> Option<(FlowFlags, String)> {
     let labels: &FlowLabels = service.flow.as_ref()?;
     if tools.is_empty() {
+        if is_mcp_endpoint(service, subpath) {
+            return None;
+        }
         return Some((labels.app, String::new()));
     }
     let mut flags = FlowFlags::default();
@@ -134,6 +143,21 @@ pub fn call_flags(service: &ServiceConfig, tools: &[String]) -> Option<(FlowFlag
         flags.sends_out |= one.sends_out;
     }
     Some((flags, tools.join(",")))
+}
+
+/// Whether `subpath` is the MCP app's MCP endpoint (its `interface.path`).
+/// An MCP app may serve other paths too, such as REST routes.
+pub fn is_mcp_endpoint(service: &ServiceConfig, subpath: &str) -> bool {
+    let Some(interface) = &service.interface else {
+        return false;
+    };
+    interface.r#type == crate::config::schema::InterfaceType::Mcp
+        && interface
+            .path
+            .as_deref()
+            .unwrap_or("/mcp")
+            .trim_matches('/')
+            == subpath.trim_matches('/')
 }
 
 fn unix_now() -> u64 {
@@ -164,11 +188,19 @@ impl FlowGuard {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Checks one call and, when it goes ahead, remembers what it reads.
-    /// A call that sends out is refused when earlier calls in the window
-    /// brought in both untrusted input and private data.
+    /// Checks one call before it is forwarded. A call that sends out is
+    /// refused when earlier calls in the window brought in both untrusted
+    /// input and private data. What it reads is remembered only by
+    /// [`Self::record`], once the app answered with success.
     pub fn check(&self, session: &str, target: &str, flags: FlowFlags) -> Decision {
         self.check_at(session, target, flags, Instant::now())
+    }
+
+    /// Remembers what a call that went through and succeeded read, so a
+    /// failed or refused call (an upstream error, an unapproved tool) does
+    /// not count.
+    pub fn record(&self, session: &str, target: &str, flags: FlowFlags) {
+        self.record_at(session, target, flags, Instant::now())
     }
 
     fn check_at(&self, session: &str, target: &str, flags: FlowFlags, now: Instant) -> Decision {
@@ -222,8 +254,16 @@ impl FlowGuard {
                 return Decision::Block(message);
             }
         }
+        Decision::Allow
+    }
 
-        let entry = inner.sessions.get_mut(session).expect("inserted above");
+    fn record_at(&self, session: &str, target: &str, flags: FlowFlags, now: Instant) {
+        if self.mode == Mode::Off || !(flags.untrusted_input || flags.private_data) {
+            return;
+        }
+        let mut inner = self.lock();
+        let entry = inner.sessions.entry(session.to_string()).or_default();
+        entry.last_seen = Some(now);
         let mark = || Mark {
             source: target.to_string(),
             at: unix_now(),
@@ -241,7 +281,6 @@ impl FlowGuard {
                 .sessions
                 .retain(|_, s| s.last_seen.is_some_and(|t| now.duration_since(t) < window));
         }
-        Decision::Allow
     }
 
     /// Sessions holding untrusted input or private data, and recent
@@ -359,6 +398,22 @@ mod tests {
         sends_out: true,
     };
 
+    /// A call as the proxy makes it: check, then record when it went ahead
+    /// (the app is taken to answer with success).
+    fn call(
+        g: &FlowGuard,
+        session: &str,
+        target: &str,
+        flags: FlowFlags,
+        now: Instant,
+    ) -> Decision {
+        let decision = g.check_at(session, target, flags, now);
+        if decision == Decision::Allow {
+            g.record_at(session, target, flags, now);
+        }
+        decision
+    }
+
     fn guard() -> FlowGuard {
         FlowGuard::new(Mode::Enforce, Duration::from_secs(3600))
     }
@@ -368,26 +423,17 @@ mod tests {
     fn a_send_after_untrusted_input_and_private_data_is_refused() {
         let g = guard();
         let t = Instant::now();
-        assert_eq!(
-            g.check_at("o/ana", "crawl4ai", UNTRUSTED, t),
-            Decision::Allow
-        );
+        assert_eq!(call(&g, "o/ana", "crawl4ai", UNTRUSTED, t), Decision::Allow);
         // Sending is fine while only one of the two is in the session.
-        assert_eq!(g.check_at("o/ana", "mailer", SEND, t), Decision::Allow);
-        assert_eq!(
-            g.check_at("o/ana", "finance-db", PRIVATE, t),
-            Decision::Allow
-        );
-        let Decision::Block(message) = g.check_at("o/ana", "mcp-fetch", FETCH, t) else {
+        assert_eq!(call(&g, "o/ana", "mailer", SEND, t), Decision::Allow);
+        assert_eq!(call(&g, "o/ana", "finance-db", PRIVATE, t), Decision::Allow);
+        let Decision::Block(message) = call(&g, "o/ana", "mcp-fetch", FETCH, t) else {
             panic!("expected a block");
         };
         assert!(message.contains("crawl4ai") && message.contains("finance-db"));
         // Reading still works, and other users are unaffected.
-        assert_eq!(
-            g.check_at("o/ana", "finance-db", PRIVATE, t),
-            Decision::Allow
-        );
-        assert_eq!(g.check_at("o/bob", "mcp-fetch", FETCH, t), Decision::Allow);
+        assert_eq!(call(&g, "o/ana", "finance-db", PRIVATE, t), Decision::Allow);
+        assert_eq!(call(&g, "o/bob", "mcp-fetch", FETCH, t), Decision::Allow);
         assert_eq!(g.snapshot().1.len(), 1);
     }
 
@@ -395,40 +441,50 @@ mod tests {
     fn order_does_not_matter_and_the_window_ends_it() {
         let g = guard();
         let t = Instant::now();
-        g.check_at("s", "finance-db", PRIVATE, t);
+        call(&g, "s", "finance-db", PRIVATE, t);
         // The first fetch reads the web: allowed, but now both are in.
-        assert_eq!(g.check_at("s", "mcp-fetch", FETCH, t), Decision::Allow);
+        assert_eq!(call(&g, "s", "mcp-fetch", FETCH, t), Decision::Allow);
         assert!(matches!(
-            g.check_at("s", "mcp-fetch", FETCH, t),
+            call(&g, "s", "mcp-fetch", FETCH, t),
             Decision::Block(_)
         ));
         let later = t + Duration::from_secs(3601);
-        assert_eq!(g.check_at("s", "mcp-fetch", FETCH, later), Decision::Allow);
+        assert_eq!(call(&g, "s", "mcp-fetch", FETCH, later), Decision::Allow);
     }
 
     #[test]
     fn monitor_mode_lets_it_through_and_records_it() {
         let g = FlowGuard::new(Mode::Monitor, Duration::from_secs(3600));
         let t = Instant::now();
-        g.check_at("s", "web", UNTRUSTED, t);
-        g.check_at("s", "db", PRIVATE, t);
-        assert_eq!(g.check_at("s", "mailer", SEND, t), Decision::Allow);
+        call(&g, "s", "web", UNTRUSTED, t);
+        call(&g, "s", "db", PRIVATE, t);
+        assert_eq!(call(&g, "s", "mailer", SEND, t), Decision::Allow);
         assert_eq!(g.snapshot().1[0].outcome, "would_block");
         let off = FlowGuard::new(Mode::Off, Duration::from_secs(3600));
-        off.check_at("s", "web", UNTRUSTED, t);
-        off.check_at("s", "db", PRIVATE, t);
-        assert_eq!(off.check_at("s", "mailer", SEND, t), Decision::Allow);
+        call(&off, "s", "web", UNTRUSTED, t);
+        call(&off, "s", "db", PRIVATE, t);
+        assert_eq!(call(&off, "s", "mailer", SEND, t), Decision::Allow);
+    }
+
+    #[test]
+    fn a_call_that_failed_is_not_remembered() {
+        let g = guard();
+        let t = Instant::now();
+        // Checked but never recorded: the app answered with an error.
+        assert_eq!(g.check_at("s", "web", UNTRUSTED, t), Decision::Allow);
+        call(&g, "s", "db", PRIVATE, t);
+        assert_eq!(call(&g, "s", "mailer", SEND, t), Decision::Allow);
     }
 
     #[test]
     fn clearing_a_session_forgets_what_it_read() {
         let g = guard();
         let t = Instant::now();
-        g.check_at("s", "web", UNTRUSTED, t);
-        g.check_at("s", "db", PRIVATE, t);
+        call(&g, "s", "web", UNTRUSTED, t);
+        call(&g, "s", "db", PRIVATE, t);
         assert_eq!(g.snapshot().0.len(), 1);
         assert!(g.clear("s"));
-        assert_eq!(g.check_at("s", "mailer", SEND, t), Decision::Allow);
+        assert_eq!(call(&g, "s", "mailer", SEND, t), Decision::Allow);
     }
 
     // @lat: [[gateway#Flow guard#Labels]]
@@ -440,14 +496,21 @@ mod tests {
             "flow": {"private_data": true, "tools": {"create_issue": {"sends_out": true}}}
         }))
         .unwrap();
-        let (flags, _) = call_flags(&service, &["get_file".into()]).unwrap();
+        let (flags, _) = call_flags(&service, "api", &["get_file".into()]).unwrap();
         assert_eq!(flags, PRIVATE);
-        let (flags, _) = call_flags(&service, &["create_issue".into()]).unwrap();
+        let (flags, _) = call_flags(&service, "api", &["create_issue".into()]).unwrap();
         assert_eq!(flags, SEND);
-        let (flags, _) = call_flags(&service, &[]).unwrap();
+        let (flags, _) = call_flags(&service, "api", &[]).unwrap();
         assert_eq!(flags, PRIVATE);
+        // MCP protocol messages to the MCP endpoint carry no labels; a tool
+        // call there, or another path, does.
+        service.interface =
+            serde_json::from_value(serde_json::json!({"type": "mcp", "path": "/mcp"})).unwrap();
+        assert!(call_flags(&service, "mcp", &[]).is_none());
+        assert!(call_flags(&service, "mcp", &["get_file".into()]).is_some());
+        assert!(call_flags(&service, "tables/x", &[]).is_some());
         service.flow = None;
-        assert!(call_flags(&service, &[]).is_none());
+        assert!(call_flags(&service, "api", &[]).is_none());
         // A misspelt label is refused.
         assert!(
             serde_json::from_value::<FlowLabels>(serde_json::json!({"sends_outt": true})).is_err()

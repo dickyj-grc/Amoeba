@@ -73,6 +73,10 @@ fn build_app(catalog_path: &str) -> Router {
 }
 
 fn build_app_with(catalog_path: &str, revocation: Option<RevocationStore>) -> Router {
+    // Installs start a readiness probe, which would create real containers
+    // on the developer's Docker (one named after each app). Point the
+    // gateway at an address where nothing listens instead.
+    unsafe { std::env::set_var("DOCKER_HOST", "tcp://127.0.0.1:9") };
     let jwt_engine = std::sync::Arc::new(match &revocation {
         Some(store) => local_engine_with_revocation(JWT_SECRET, store.clone()),
         None => local_engine(JWT_SECRET),
