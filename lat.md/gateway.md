@@ -117,9 +117,21 @@ An install gets a read-only root, no outbound network, no root user and 256 proc
 
 A sandboxed Docker container has no capabilities beyond those listed, no privilege escalation, a read-only root and limits on processes and memory; a service without a sandbox gets none of this.
 
-App files ([[deploy#App files]]) are the only folders mounted in, always read-only.
+The only folders mounted in are app files ([[deploy#App files]]), read-only, and data folders ([[deploy#App data folders]]), writable.
 
 Docker drops all capabilities, adds back only those listed, sets `no-new-privileges`, a read-only root with tmpfs `/tmp`, `/run` and `/var/tmp` (64 MB each, mode 1777 so user 65534 can write its pid files in `/run`, and `noexec`), a process limit, a 1 GiB memory limit when none is declared, and user 65534 for images that run as root ([[src/lifecycle/sandbox.rs#run_as_user]]).
+
+### Only its own containers
+
+Amoeba removes or replaces only containers it made: ones with its spec label, or on one of its networks (from before the label). Installing over any other container's name is refused (409).
+
+Starting or uninstalling the app leaves such a container alone.
+
+[[src/lifecycle/sandbox.rs#made_by_amoeba]] decides; the Docker driver checks it before recreating or stopping a container (a settings change or an idle app's stop), and the app manager before installing and when uninstalling. Before this, a container someone made by hand with an app's name was force-removed the first time the app started.
+
+### Volumes go with the container
+
+Removing an app's container also removes the anonymous volumes its image declares (`VOLUME`), on uninstall and when a changed spec recreates it. A compose app's named volumes are kept; its anonymous ones go with `compose rm -v`.
 
 ## MCP sign-in discovery
 

@@ -28,7 +28,9 @@ fn secrets_dir() -> String {
 /// created with. A container whose label differs (or is missing) was made
 /// from an older spec, e.g. before a reinstall changed its image, command or
 /// env, so drivers recreate it instead of restarting it.
-pub(super) const SPEC_LABEL: &str = "amoeba.spec";
+pub(super) const SPEC_LABEL: &str = SPEC_LABEL_NAME;
+/// [`SPEC_LABEL`], for checks outside the drivers.
+pub const SPEC_LABEL_NAME: &str = "amoeba.spec";
 
 /// A stable hash (FNV-1a, 64-bit) of a container's creation settings. Stable
 /// across builds and Rust versions, unlike `DefaultHasher`.
@@ -265,6 +267,7 @@ fn build_container_driver(
         app: name.to_string(),
         root: crate::apps::files::files_root(config_dir),
         mounts: svc.files.clone(),
+        data: svc.data.clone(),
     };
     // Every app can verify the gateway's signed identity header.
     let mut env = container.env.clone();

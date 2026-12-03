@@ -1019,6 +1019,7 @@ async fn install_app_on_amoeba(
         },
         flow: None,
         files: Vec::new(),
+        data: Vec::new(),
     };
 
     let manifest_yaml = serde_yaml::to_string(&manifest)

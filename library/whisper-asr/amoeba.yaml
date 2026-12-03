@@ -41,6 +41,11 @@ sandbox:
 # Flow guard: egress only downloads the model; audio is transcribed locally
 # and nothing is sent out.
 flow: {}
+# The downloaded Whisper model, kept across restarts and upgrades.
+data:
+  - mount: /root/.cache
+    description: Downloaded speech models.
+    backup: false
 interface:
   type: http
   path: /docs

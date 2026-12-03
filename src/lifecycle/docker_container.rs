@@ -10,7 +10,7 @@ use super::sandbox::{
     gateway_container,
 };
 use super::subnet;
-use crate::config::schema::{FileMount, Sandbox};
+use crate::config::schema::{DataMount, FileMount, Sandbox};
 use bollard::Docker;
 use bollard::container::{
     Config, CreateContainerOptions, InspectContainerOptions, RemoveContainerOptions,
@@ -70,10 +70,25 @@ pub struct AppFilesMounts {
     pub app: String,
     /// `<config dir>/files`, as the gateway sees it.
     pub root: std::path::PathBuf,
+    /// Read-only `files` folders.
     pub mounts: Vec<FileMount>,
+    /// Writable `data` folders, under `<config dir>/data` or `cache`.
+    pub data: Vec<DataMount>,
 }
 
 impl AppFilesMounts {
+    pub fn is_empty(&self) -> bool {
+        self.mounts.is_empty() && self.data.is_empty()
+    }
+
+    /// `<config dir>/data` or `<config dir>/cache`, for one data folder.
+    pub fn data_root(&self, mount: &DataMount) -> std::path::PathBuf {
+        self.root
+            .parent()
+            .unwrap_or(&self.root)
+            .join(mount.root_name())
+    }
+
     /// Creates every folder, so a mount never points at a missing path.
     pub fn ensure_dirs(&self) -> Result<(), DriverError> {
         for mount in &self.mounts {
@@ -82,7 +97,46 @@ impl AppFilesMounts {
                 &crate::apps::files::mount_dir(&self.root, &self.app, mount),
             )?;
         }
+        for mount in &self.data {
+            let root = self.data_root(mount);
+            crate::apps::files::ensure_data_dir(&root, &root.join(&self.app).join(mount.id()))?;
+        }
         Ok(())
+    }
+
+    /// The roots the mounts come from: files, and each data root used.
+    pub fn roots(&self) -> Vec<std::path::PathBuf> {
+        let mut roots = Vec::new();
+        if !self.mounts.is_empty() {
+            roots.push(self.root.clone());
+        }
+        for mount in &self.data {
+            let root = self.data_root(mount);
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        roots
+    }
+
+    /// Docker mounts: `files` read-only, `data` writable. `source_of` says
+    /// where Docker finds each root.
+    pub fn docker_mounts(
+        &self,
+        source_of: impl Fn(&std::path::Path) -> Option<FilesSource>,
+    ) -> Vec<bollard::models::Mount> {
+        let mut out = Vec::new();
+        if let Some(source) = source_of(&self.root) {
+            for m in &self.mounts {
+                out.push(source.mount(&self.folder(m), &m.mount, true));
+            }
+        }
+        for m in &self.data {
+            if let Some(source) = source_of(&self.data_root(m)) {
+                out.push(source.mount(&format!("{}/{}", self.app, m.id()), &m.mount, false));
+            }
+        }
+        out
     }
 
     /// A folder's path under the root: `<app>/<id>`.
@@ -303,14 +357,33 @@ impl DockerContainerDriver {
                     .as_ref()
                     .and_then(|c| c.labels.as_ref())
                     .and_then(|l| l.get(SPEC_LABEL));
+                // Someone else's container with this name: leave it alone.
+                let networks = inspect
+                    .network_settings
+                    .as_ref()
+                    .and_then(|n| n.networks.as_ref());
+                if !sandbox::made_by_amoeba(
+                    &self.container_name,
+                    found.is_some(),
+                    networks
+                        .into_iter()
+                        .flat_map(|n| n.keys().map(String::as_str)),
+                ) {
+                    return Err(DriverError::Unavailable(
+                        sandbox::foreign_container_message(&self.container_name),
+                    ));
+                }
                 if found != spec.as_ref() {
                     // Made from an older spec (or before specs were labelled):
                     // starting it would run the old image, command or env.
                     docker
                         .remove_container(
                             &self.container_name,
+                            // `v`: also the image's anonymous volumes, which
+                            // a new container would not reuse anyway.
                             Some(RemoveContainerOptions {
                                 force: true,
+                                v: true,
                                 ..Default::default()
                             }),
                         )
@@ -352,17 +425,19 @@ impl DockerContainerDriver {
             Some(sandbox) => sandbox::run_as_user(&self.image, false, sandbox.run_as_root).await,
             None => None,
         };
-        let files = if self.files.mounts.is_empty() {
-            None
-        } else {
+        let mut mounts = Vec::new();
+        if !self.files.is_empty() {
             self.files.ensure_dirs()?;
-            Some(
-                sandbox::files_source(self.docker()?, &self.files.root)
+            let mut sources = HashMap::new();
+            for root in self.files.roots() {
+                let source = sandbox::files_source(self.docker()?, &root)
                     .await
-                    .map_err(DriverError::Unavailable)?,
-            )
-        };
-        self.config_for_user(user, files.as_ref())
+                    .map_err(DriverError::Unavailable)?;
+                sources.insert(root, source);
+            }
+            mounts = self.files.docker_mounts(|root| sources.get(root).cloned());
+        }
+        self.config_for_user(user, mounts)
     }
 
     /// The container to create, labelled with a fingerprint of its settings
@@ -370,7 +445,7 @@ impl DockerContainerDriver {
     fn config_for_user(
         &self,
         user: Option<String>,
-        files: Option<&FilesSource>,
+        mounts: Vec<bollard::models::Mount>,
     ) -> Result<Config<String>, DriverError> {
         let mut env = self.env.clone();
         env.extend(resolve_env_from_secret(&self.env_from_secret)?);
@@ -389,15 +464,6 @@ impl DockerContainerDriver {
             .as_ref()
             .map(|s| serde_json::to_string(s).unwrap_or_default())
             .unwrap_or_default();
-        let mounts: Vec<bollard::models::Mount> = match files {
-            Some(source) => self
-                .files
-                .mounts
-                .iter()
-                .map(|m| source.mount(&self.files.folder(m), &m.mount))
-                .collect(),
-            None => Vec::new(),
-        };
         let mount_spec: Vec<String> = mounts
             .iter()
             .map(|m| serde_json::to_string(m).unwrap_or_default())
@@ -500,6 +566,35 @@ impl DockerContainerDriver {
 
     pub async fn stop(&self) -> Result<(), DriverError> {
         let docker = self.docker()?;
+        // Never stop a container someone else made with this name.
+        if let Ok(inspect) = docker
+            .inspect_container(&self.container_name, None::<InspectContainerOptions>)
+            .await
+        {
+            let labelled = inspect
+                .config
+                .as_ref()
+                .and_then(|c| c.labels.as_ref())
+                .is_some_and(|l| l.contains_key(SPEC_LABEL));
+            let networks = inspect
+                .network_settings
+                .as_ref()
+                .and_then(|n| n.networks.as_ref());
+            if !sandbox::made_by_amoeba(
+                &self.container_name,
+                labelled,
+                networks
+                    .into_iter()
+                    .flat_map(|n| n.keys().map(String::as_str)),
+            ) {
+                tracing::warn!(
+                    app = %self.container_name,
+                    "{}; not stopping it",
+                    sandbox::foreign_container_message(&self.container_name)
+                );
+                return Ok(());
+            }
+        }
 
         match docker
             .stop_container(&self.container_name, Some(StopContainerOptions { t: 10 }))
@@ -537,7 +632,12 @@ mod tests {
             command.iter().map(|c| c.to_string()).collect(),
             None,
         );
-        driver.config_for_user(None, None).unwrap().labels.unwrap()[SPEC_LABEL].clone()
+        driver
+            .config_for_user(None, Vec::new())
+            .unwrap()
+            .labels
+            .unwrap()[SPEC_LABEL]
+            .clone()
     }
 
     // @lat: [[gateway#Sandbox#What the container gets]]
@@ -559,7 +659,7 @@ mod tests {
             }),
         );
         let config = driver
-            .config_for_user(Some(sandbox::NON_ROOT_USER.into()), None)
+            .config_for_user(Some(sandbox::NON_ROOT_USER.into()), Vec::new())
             .unwrap();
         let host = config.host_config.unwrap();
         assert_eq!(host.cap_drop.unwrap(), ["ALL"]);
@@ -589,7 +689,7 @@ mod tests {
             None,
         );
         let host = plain
-            .config_for_user(None, None)
+            .config_for_user(None, Vec::new())
             .unwrap()
             .host_config
             .unwrap();
@@ -599,7 +699,7 @@ mod tests {
 
     // @lat: [[deploy#App files#Mounted read-only]]
     #[test]
-    fn app_files_are_mounted_read_only_and_change_the_spec() {
+    fn files_are_read_only_data_is_writable_and_both_change_the_spec() {
         let driver = || {
             DockerContainerDriver::new(
                 None,
@@ -622,28 +722,40 @@ mod tests {
                 description: String::new(),
                 max_bytes: None,
             }],
+            data: vec![DataMount {
+                mount: "/root/.ollama".into(),
+                description: String::new(),
+                backup: false,
+            }],
         };
-        let source = FilesSource::Volume {
-            name: "amoeba-data".into(),
-            prefix: "files".into(),
+        // The gateway keeps /etc/amoeba in the `amoeba-data` volume.
+        let volume = bollard::models::MountPoint {
+            typ: Some(bollard::models::MountPointTypeEnum::VOLUME),
+            name: Some("amoeba-data".into()),
+            destination: Some("/etc/amoeba".into()),
+            ..Default::default()
         };
-        let with = driver().with_files(files);
-        let config = with.config_for_user(None, Some(&source)).unwrap();
-        let mounts = config.host_config.unwrap().mounts.unwrap();
-        assert_eq!(mounts.len(), 1);
+        let source_of = |root: &std::path::Path| {
+            sandbox::files_source_from_mounts(root, std::slice::from_ref(&volume))
+        };
+        let with = driver().with_files(files.clone());
+        let config = with
+            .config_for_user(None, files.docker_mounts(source_of))
+            .unwrap();
+        let mounts = config.host_config.clone().unwrap().mounts.unwrap();
+        assert_eq!(mounts.len(), 2);
         assert_eq!(mounts[0].target.as_deref(), Some("/scripts"));
         assert_eq!(mounts[0].read_only, Some(true));
-        assert_eq!(
-            mounts[0]
-                .volume_options
-                .as_ref()
-                .unwrap()
-                .subpath
-                .as_deref(),
-            Some("files/web/scripts")
-        );
+        let subpath = |m: &bollard::models::Mount| {
+            m.volume_options.as_ref().unwrap().subpath.clone().unwrap()
+        };
+        assert_eq!(subpath(&mounts[0]), "files/web/scripts");
+        // A data folder is writable and, with backup off, lives under cache/.
+        assert_eq!(mounts[1].target.as_deref(), Some("/root/.ollama"));
+        assert_eq!(mounts[1].read_only, Some(false));
+        assert_eq!(subpath(&mounts[1]), "cache/web/root-.ollama");
         // Adding files recreates the container; no files keeps old labels.
-        let plain = driver().config_for_user(None, None).unwrap();
+        let plain = driver().config_for_user(None, Vec::new()).unwrap();
         assert!(plain.host_config.unwrap().mounts.is_none());
         assert_ne!(
             config.labels.unwrap()[SPEC_LABEL],

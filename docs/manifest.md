@@ -87,6 +87,7 @@ interface:
 | `rate_limit_per_minute` | integer | no | Requests each caller may make per minute; `0` is unlimited. Default: the gateway's (600). |
 | `flow` | object | no | What calls to the app can do with data, for the flow guard. See [`flow`](#flow). |
 | `files` | list | no | Folders Amoeba keeps and mounts read-only into the container. See [`files`](#files). |
+| `data` | list | no | Writable folders kept across restarts and upgrades. See [`data`](#data). |
 
 ## `app`
 
@@ -330,6 +331,29 @@ flow:
 Without `flow`, labels are derived: declared secrets mean `private_data`, and `sandbox.egress: true` means `untrusted_input` and `sends_out`. Set `flow: {}` for an egress app that does neither, such as one that only calls a fixed internal API.
 
 `AMOEBA_FLOW_GUARD=monitor` logs and records what would be refused without refusing; `off` turns it off. `GET /admin/flow` shows sessions and refused calls; `POST /admin/flow/clear` with `{"session": "<org>/<user>"}` lets a user's agent continue.
+
+## `data`
+
+Writable folders the app keeps across restarts, recreations and upgrades. An app's container is recreated when its settings change, and its root filesystem and `/tmp` are thrown away each time; anything it must keep goes here: downloaded models, installed packages, files its users save. Image apps only.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `mount` | yes | Absolute path inside the container, e.g. `/root/.ollama`. Same rules as `files`; parts may start with `.`. It may not overlap a `files` or another `data` mount. |
+| `description` | no | What it holds. |
+| `backup` | no | Default `true`. Set `false` for what downloads again (models, package caches): `amoeba-admin backup` then leaves it out. |
+
+```yaml
+data:
+  - mount: /root/.ollama       # pulled models, GBs
+    backup: false
+  - mount: /files              # what users save
+```
+
+- **Kept:** across restarts, sleeps, recreations and upgrades of the same app.
+- **Removed:** when the app is uninstalled, or another app is installed under its name.
+- **Writable by any user** of the container, so an image's own user, 65534 or root all work.
+- **No size limit:** it uses the host's disk.
+- Mounted the same way as `files`, so it also needs Docker 26 or newer when Amoeba keeps its state in a Docker volume.
 
 ## Verifying the caller
 

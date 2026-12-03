@@ -447,6 +447,9 @@ pub struct ServiceConfig {
     /// Folders mounted read-only into the app's container. See [`FileMount`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileMount>,
+    /// Writable folders kept across restarts and upgrades. See [`DataMount`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data: Vec<DataMount>,
     /// What calls to this app can do with data, for the flow guard. Absent
     /// on services written by hand: the guard then ignores them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -469,15 +472,48 @@ pub struct FileMount {
     pub max_bytes: Option<u64>,
 }
 
+/// A writable folder an app keeps across restarts, recreations and upgrades:
+/// downloaded models, installed packages, files its users save. Removed on
+/// uninstall. Lives at `<config dir>/data/<app>/<id>`, or under `cache/`
+/// (left out of backups) when `backup` is false.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DataMount {
+    /// Absolute path inside the container, e.g. `/root/.ollama`.
+    pub mount: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Whether `amoeba-admin backup` includes it. Default true; set false for
+    /// what can be downloaded again, such as models and package caches.
+    #[serde(default = "sandbox_true", skip_serializing_if = "Clone::clone")]
+    pub backup: bool,
+}
+
+impl DataMount {
+    /// The folder's name on disk: the mount path's parts joined by `-`.
+    pub fn id(&self) -> String {
+        mount_id(&self.mount)
+    }
+
+    /// `data` (backed up) or `cache` (not), under the config dir.
+    pub fn root_name(&self) -> &'static str {
+        if self.backup { "data" } else { "cache" }
+    }
+}
+
+fn mount_id(mount: &str) -> String {
+    mount
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 impl FileMount {
     /// The folder's name on disk and in the admin API: the mount path's
     /// parts joined by `-` (`/app/sql` is `app-sql`).
     pub fn id(&self) -> String {
-        self.mount
-            .split('/')
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("-")
+        mount_id(&self.mount)
     }
 }
 

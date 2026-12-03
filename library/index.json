@@ -119,7 +119,7 @@
     {
       "id": "mcp-filesystem",
       "title": "MCP Filesystem",
-      "summary": "Read and write files over MCP. This install only sees the container's own /tmp/files, not your disk.",
+      "summary": "Read and write files over MCP in a folder Amoeba keeps and backs up. It does not see your host's disk.",
       "tags": [
         "mcp",
         "filesystem",

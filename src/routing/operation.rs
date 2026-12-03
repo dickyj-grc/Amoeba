@@ -340,6 +340,7 @@ mod tests {
             flow: None,
             deployed_by: None,
             files: Vec::new(),
+            data: Vec::new(),
         }
     }
 

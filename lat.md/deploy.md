@@ -192,3 +192,14 @@ Mounts are set when a container is created, which the hardened setup's socket pr
 Admin-only routes under `/admin/apps/<name>`: `files` lists folders, `files/<folder>/<path>` reads, writes and deletes one file, and `file-history` returns the audit records.
 
 [[src/routing/apps_admin.rs#list_app_files]] shows each folder's mount, limit, bytes used and files with SHA-256. Reading returns the bytes with `x-amoeba-sha256`. A missing app, folder or file is 404; a bad name or full folder is 400. The write route accepts bodies up to 64 MiB.
+
+## App data folders
+
+Writable folders an app keeps across restarts, recreations and upgrades: downloaded models, installed packages, files its users save. Each says whether backups include it.
+
+A manifest's `data` lists up to 8 folders by `mount` (image apps only), with `backup` (default true). They live at `<config dir>/data/<app>/<id>`, or `cache/<app>/<id>` when `backup` is false, and `amoeba-admin backup` skips `cache/` ([[src/ops/backup.rs#CACHE_DIR]]). Each folder is `0777`, since the container's user may be the image's own, 65534 or root; its root (`data`, `cache`) is owner-only. Both drivers mount them writable from the same place as app files ([[src/lifecycle/docker_container.rs#AppFilesMounts#docker_mounts]]), so the hardened setup needs no Docker volumes API.
+
+An upgrade of the same app keeps them; another app taking the name, and uninstall, remove them. A mount may not be on, inside or around another `data` or `files` mount ([[src/apps/files.rs#validate_data]]); parts may start with `.` (`/root/.ollama`). There is no size limit: they use the host's disk.
+
+Library apps that download models or packages keep them this way: libretranslate, whisper-asr, ollama and mcp-fetch (not backed up), and mcp-filesystem, whose served `/files` is backed up.
+
