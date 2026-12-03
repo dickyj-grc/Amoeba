@@ -8,6 +8,7 @@ use super::driver::{DriverError, SPEC_LABEL, resolve_env_from_secret, spec_finge
 use super::sandbox::{
     self, DEFAULT_MEMORY_MB, EGRESS_NETWORK, NO_ICC_OPTION, SCRATCH_PATHS, gateway_container,
 };
+use super::subnet;
 use crate::config::schema::Sandbox;
 use bollard::Docker;
 use bollard::container::{
@@ -15,11 +16,26 @@ use bollard::container::{
     StartContainerOptions, StopContainerOptions,
 };
 use bollard::errors::Error as BollardError;
-use bollard::models::HostConfig;
+use bollard::models::{HostConfig, Ipam, IpamConfig};
 use bollard::network::{
     ConnectNetworkOptions, CreateNetworkOptions, DisconnectNetworkOptions, InspectNetworkOptions,
+    ListNetworksOptions,
 };
 use std::collections::HashMap;
+
+/// The IPv4 ranges Docker's networks hold now.
+async fn used_subnets(docker: &Docker) -> Result<Vec<subnet::Ipv4Net>, DriverError> {
+    let networks = docker
+        .list_networks(None::<ListNetworksOptions<String>>)
+        .await?;
+    Ok(subnet::parse_used(
+        networks
+            .iter()
+            .filter_map(|n| n.ipam.as_ref()?.config.as_ref())
+            .flatten()
+            .filter_map(|c| c.subnet.as_deref()),
+    ))
+}
 
 pub struct DockerContainerDriver {
     /// `None` when connecting to the local Docker Engine failed at startup
@@ -189,17 +205,39 @@ impl DockerContainerDriver {
         }
     }
 
+    /// Creates the app's network on a small range of its own
+    /// ([`subnet::create_with_free_subnet`]), not one from Docker's pools.
     async fn create_network(&self, name: &str, internal: bool) -> Result<(), DriverError> {
-        self.docker()?
-            .create_network(CreateNetworkOptions {
-                name: name.to_string(),
-                driver: "bridge".to_string(),
-                internal,
-                labels: HashMap::from([("amoeba.app".to_string(), self.container_name.clone())]),
-                ..Default::default()
-            })
-            .await?;
-        Ok(())
+        let docker = self.docker()?;
+        subnet::create_with_free_subnet(
+            subnet::CONTAINER_PREFIX,
+            || used_subnets(docker),
+            |block| async move {
+                docker
+                    .create_network(CreateNetworkOptions {
+                        name: name.to_string(),
+                        driver: "bridge".to_string(),
+                        internal,
+                        ipam: Ipam {
+                            config: block.map(|b| {
+                                vec![IpamConfig {
+                                    subnet: Some(b.to_string()),
+                                    ..Default::default()
+                                }]
+                            }),
+                            ..Default::default()
+                        },
+                        labels: HashMap::from([(
+                            "amoeba.app".to_string(),
+                            self.container_name.clone(),
+                        )]),
+                        ..Default::default()
+                    })
+                    .await?;
+                Ok(())
+            },
+        )
+        .await
     }
 
     fn docker(&self) -> Result<&Docker, DriverError> {
