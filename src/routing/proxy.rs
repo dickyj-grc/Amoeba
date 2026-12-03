@@ -510,9 +510,12 @@ pub async fn proxy_handler(
     }
 
     // Flow guard: refuse a call that sends data out when this user's
-    // session already read untrusted input and private data.
+    // session already read untrusted input and private data. What the call
+    // reads is remembered after the app answers with success (below).
+    let mut flow_record: Option<(String, String, crate::config::schema::FlowFlags)> = None;
     if let Some(claims) = &claims
-        && let Some((flags, tools)) = crate::routing::flow::call_flags(service_cfg, &called_tools)
+        && let Some((flags, tools)) =
+            crate::routing::flow::call_flags(service_cfg, &subpath, &called_tools)
     {
         let target = if tools.is_empty() {
             service_name.clone()
@@ -529,6 +532,7 @@ pub async fn proxy_handler(
                 message,
             ));
         }
+        flow_record = Some((session, target, flags));
     }
 
     // Who called, for the usage log: "alice", or "alice via scraper".
@@ -818,6 +822,9 @@ pub async fn proxy_handler(
         .await;
         return match result {
             Ok(response) => {
+                if let Some((session, target, flags)) = &flow_record {
+                    state.flow.record(session, target, *flags);
+                }
                 emit_usage_telemetry(
                     &caller_label,
                     claims.as_ref().and_then(|c| c.org_id.as_deref()),
@@ -851,6 +858,11 @@ pub async fn proxy_handler(
     match response {
         Ok(res) => {
             let status = res.status();
+            if status.is_success()
+                && let Some((session, target, flags)) = &flow_record
+            {
+                state.flow.record(session, target, *flags);
+            }
 
             // 9. Emit Usage Telemetry Log (at response-headers time; body may
             // stream for minutes for SSE).

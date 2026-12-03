@@ -30,7 +30,16 @@ struct Gateway {
 }
 
 async fn spawn() -> Gateway {
-    let upstream = serve(Router::new().fallback(any(|| async { "ok" }))).await;
+    // `/fail` answers 502, like an app that errored.
+    let upstream = serve(
+        Router::new()
+            .route(
+                "/fail",
+                any(|| async { (axum::http::StatusCode::BAD_GATEWAY, "upstream down") }),
+            )
+            .fallback(any(|| async { "ok" })),
+    )
+    .await;
     let service = |flow: serde_json::Value| {
         json!({
             "placement": { "type": "vm", "ip": "127.0.0.1", "port": upstream, "cooldown_seconds": null },
@@ -91,8 +100,12 @@ fn token(sub: &str) -> String {
 }
 
 async fn get(port: u16, token: &str, service: &str) -> (u16, String, String) {
+    get_path(port, token, service, "x").await
+}
+
+async fn get_path(port: u16, token: &str, service: &str, path: &str) -> (u16, String, String) {
     let res = reqwest::Client::new()
-        .get(format!("http://127.0.0.1:{port}/v1/{service}/x"))
+        .get(format!("http://127.0.0.1:{port}/v1/{service}/{path}"))
         .bearer_auth(token)
         .send()
         .await
@@ -155,5 +168,15 @@ async fn the_call_that_would_complete_a_leak_is_refused() {
 
     // An admin clearing the session lets it continue.
     assert!(gw.state.flow.clear("acme/ana"));
+    assert_eq!(get(gw.port, &ana, "mailer").await.0, 200);
+}
+
+#[tokio::test]
+async fn a_failed_read_does_not_count() {
+    let gw = spawn().await;
+    let ana = token("ana");
+    // The crawler errored, so its content never reached the agent.
+    assert_eq!(get_path(gw.port, &ana, "crawler", "fail").await.0, 502);
+    assert_eq!(get(gw.port, &ana, "finance-db").await.0, 200);
     assert_eq!(get(gw.port, &ana, "mailer").await.0, 200);
 }
