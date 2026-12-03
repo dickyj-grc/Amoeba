@@ -26,6 +26,16 @@ permissions:
   delete: [admin, mcp:playwright-mcp]
 resources:
   memory: 2Gi
+# Chromium's profile and Playwright's cache go under $HOME (/home/node),
+# which the read-only root refuses; HOME=/tmp moves them to the scratch space.
+schema:
+    env:
+      HOME:
+        description: "Where the browser profile and cache go. Keep /tmp: the rest of the filesystem is read-only."
+        default: "/tmp"
+# It browses the web, so it needs outbound access.
+sandbox:
+  egress: true
 # Flow guard: what calls to this app can do with data.
 flow:
   untrusted_input: true

@@ -436,10 +436,13 @@ impl DockerContainerDriver {
             host_config.pids_limit = Some(i64::from(sandbox.pids_limit));
             if sandbox.read_only_root {
                 host_config.readonly_rootfs = Some(true);
+                // `mode=1777` like /tmp: otherwise Docker gives the tmpfs the
+                // image directory's mode (root 755 for /run), and an app
+                // running as 65534 cannot write its pid file there.
                 host_config.tmpfs = Some(
                     SCRATCH_PATHS
                         .iter()
-                        .map(|p| (p.to_string(), "rw,nosuid,size=64m".to_string()))
+                        .map(|p| (p.to_string(), "rw,nosuid,size=64m,mode=1777".to_string()))
                         .collect(),
                 );
             }
@@ -563,7 +566,11 @@ mod tests {
         assert_eq!(host.cap_add.unwrap(), ["NET_BIND_SERVICE"]);
         assert_eq!(host.security_opt.unwrap(), ["no-new-privileges:true"]);
         assert_eq!(host.readonly_rootfs, Some(true));
-        assert!(host.tmpfs.unwrap().contains_key("/tmp"));
+        let tmpfs = host.tmpfs.unwrap();
+        // Every scratch path is writable by the app's non-root user.
+        for path in SCRATCH_PATHS {
+            assert!(tmpfs[path].contains("mode=1777"), "{path}");
+        }
         assert_eq!(host.pids_limit, Some(256));
         assert_eq!(host.memory, Some((DEFAULT_MEMORY_MB * 1024 * 1024) as i64));
         assert_eq!(config.user.as_deref(), Some(sandbox::NON_ROOT_USER));

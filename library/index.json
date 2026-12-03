@@ -108,7 +108,8 @@
         "http"
       ],
       "images": [
-        "mcp/fetch"
+        "mcp/fetch",
+        "supercorp/supergateway"
       ],
       "repos": [
         "github.com/modelcontextprotocol/servers"
@@ -118,14 +119,15 @@
     {
       "id": "mcp-filesystem",
       "title": "MCP Filesystem",
-      "summary": "Read and write files over MCP. This install only sees the container's own /tmp, not your disk.",
+      "summary": "Read and write files over MCP. This install only sees the container's own /tmp/files, not your disk.",
       "tags": [
         "mcp",
         "filesystem",
         "files"
       ],
       "images": [
-        "mcp/filesystem"
+        "mcp/filesystem",
+        "supercorp/supergateway"
       ],
       "repos": [
         "github.com/modelcontextprotocol/servers"
@@ -525,7 +527,7 @@
     {
       "id": "piston",
       "title": "Piston",
-      "summary": "Run untrusted code in a sandbox. Language runtimes are installed after the API is up.",
+      "summary": "Run untrusted code in a sandbox. Does not start under Amoeba: it needs a privileged container.",
       "tags": [
         "code",
         "sandbox",

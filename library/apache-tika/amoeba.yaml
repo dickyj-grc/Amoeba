@@ -12,6 +12,8 @@ permissions:
   read: [admin, mcp:apache-tika]
   add: [admin, mcp:apache-tika]
   delete: [admin, mcp:apache-tika]
+  # Tika's extract endpoints (/tika, /rmeta, /meta) take the document as PUT.
+  update: [admin, mcp:apache-tika]
 resources:
   memory: 1Gi
 interface:

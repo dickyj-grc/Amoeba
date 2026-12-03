@@ -19,6 +19,15 @@ schema:
       DOCLING_SERVE_ENABLE_UI:
         description: "1 shows the playground at /ui."
         default: "1"
+      EASYOCR_MODULE_PATH:
+        description: "EasyOCR's working folder. Keep it under /tmp: $HOME is read-only."
+        default: "/tmp/easyocr"
+      HF_HUB_OFFLINE:
+        description: "1 uses only the models built into the image instead of asking Hugging Face, which this install cannot reach."
+        default: "1"
+# Not live-tested (image too large); set from the upstream Dockerfile and docs.
+# The models are in the image and it runs as its own user, so it keeps the
+# default sandbox (no outbound access: URL sources do not work).
 interface:
   type: http
   path: /docs

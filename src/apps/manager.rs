@@ -1108,6 +1108,11 @@ fn build_service_config(
     let mut env_from_secret = HashMap::new();
     let mut header_from_secret = HashMap::new();
     for (key, field) in &manifest.schema.secrets {
+        // An optional secret left empty is not injected: there is no file
+        // for it, and the app would fail to start looking for one.
+        if !values.secrets.get(key).is_some_and(|v| !v.is_empty()) {
+            continue;
+        }
         let secret_ref = format!("{}/{}", manifest.service_name(), key);
         match field.inject {
             SecretInject::Env => {
@@ -1860,6 +1865,30 @@ permissions:
             .await;
 
         assert!(matches!(result, Err(AppManagerError::Validation(_))));
+    }
+
+    #[tokio::test]
+    async fn optional_secret_left_empty_is_not_injected() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let catalog_path = temp_dir.path().join("services.json");
+        let manager = AppManager::new(&catalog_path);
+        let manifest = format!(
+            "{}    EXTRA:\n      required: false\n    BLANK:\n      required: false\n",
+            image_manifest()
+        );
+        let values: InstallValues =
+            serde_json::from_str(r#"{"secrets":{"TOKEN":"t","BLANK":""}}"#).unwrap();
+        manager
+            .install(&package_zip_with_manifest(&manifest), values)
+            .await
+            .unwrap();
+
+        // Without a file to read, a reference would stop the app starting.
+        let catalog = load_catalog(&catalog_path).unwrap();
+        let svc = catalog.services.get("test-image").unwrap();
+        assert_eq!(svc.env_from_secret.get("TOKEN").unwrap(), "test-image/TOKEN");
+        assert!(!svc.env_from_secret.contains_key("EXTRA"));
+        assert!(!svc.env_from_secret.contains_key("BLANK"));
     }
 
     // @lat: [[deploy#App library#Declared settings]]

@@ -14,6 +14,17 @@ permissions:
   delete: [admin, mcp:kokoro]
 resources:
   memory: 2Gi
+schema:
+    env:
+      TEMP_FILE_DIR:
+        description: "Where generated audio files are kept for download. Keep it under /tmp: /app is read-only."
+        default: "/tmp/kokoro"
+      HF_HUB_OFFLINE:
+        description: "1 skips the start-up check against Hugging Face, which this install cannot reach. The model is in the image."
+        default: "1"
+# Not live-tested (image too large); set from the upstream Dockerfile and docs.
+# The model is in the image and it runs as its own user, so it keeps the
+# default sandbox.
 interface:
   type: http
   path: /docs

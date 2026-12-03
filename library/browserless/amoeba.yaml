@@ -23,6 +23,14 @@ schema:
       TOKEN:
         description: "Optional API token. When set, requests must pass it."
         required: false
+# Not live-tested (image too large); set from the upstream Dockerfile and docs.
+# It browses the web, so it needs outbound access. It runs as its own user
+# and keeps its data under /tmp, so the read-only root is fine. Each Chromium
+# session runs dozens of processes and threads, more than the default 256
+# allows for several sessions.
+sandbox:
+  egress: true
+  pids_limit: 1024
 # Flow guard: what calls to this app can do with data.
 flow:
   untrusted_input: true

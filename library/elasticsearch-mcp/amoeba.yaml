@@ -24,6 +24,11 @@ schema:
       ES_API_KEY:
         description: "Elasticsearch API key."
         required: true
+# ES_URL points at a cluster outside the app's gateway-only network (Elastic
+# Cloud or a server elsewhere). Egress lets it reach any host;
+# `sandbox.networks` is tighter for a cluster in a known Docker network.
+sandbox:
+  egress: true
 # Flow guard: what calls to this app can do with data.
 flow:
   private_data: true

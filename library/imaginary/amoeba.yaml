@@ -16,6 +16,15 @@ permissions:
   read: [admin, mcp:imaginary]
   add: [admin, mcp:imaginary]
   delete: [admin, mcp:imaginary]
+# Its command enables URL sources (-enable-url-source). With the default
+# sandbox (no outbound network) they fail with "error fetching remote http
+# image"; egress lets it fetch them. Uploaded images work either way.
+sandbox:
+  egress: true
+# Flow guard: it fetches any URL (a way out) and returns outside content.
+flow:
+  untrusted_input: true
+  sends_out: true
 interface:
   type: http
   path: /health

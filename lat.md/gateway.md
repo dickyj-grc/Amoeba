@@ -119,7 +119,7 @@ A sandboxed Docker container has no capabilities beyond those listed, no privile
 
 App files ([[deploy#App files]]) are the only folders mounted in, always read-only.
 
-Docker drops all capabilities, adds back only those listed, sets `no-new-privileges`, a read-only root with tmpfs `/tmp`, `/run` and `/var/tmp`, a process limit, a 1 GiB memory limit when none is declared, and user 65534 for images that run as root ([[src/lifecycle/sandbox.rs#run_as_user]]).
+Docker drops all capabilities, adds back only those listed, sets `no-new-privileges`, a read-only root with tmpfs `/tmp`, `/run` and `/var/tmp` (64 MB each, mode 1777 so user 65534 can write its pid files in `/run`, and `noexec`), a process limit, a 1 GiB memory limit when none is declared, and user 65534 for images that run as root ([[src/lifecycle/sandbox.rs#run_as_user]]).
 
 ## MCP sign-in discovery
 

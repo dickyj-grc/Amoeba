@@ -19,6 +19,19 @@ schema:
       UNSTRUCTURED_MEMORY_FREE_MINIMUM_MB:
         description: "Reject work below this many free megabytes. 0 disables the check."
         default: "0"
+      HF_HUB_OFFLINE:
+        description: "1 uses only the models built into the image instead of asking Hugging Face, which this install cannot reach."
+        default: "1"
+      TRANSFORMERS_OFFLINE:
+        description: "Same, for transformers."
+        default: "1"
+# Not live-tested (image too large); set from the upstream Dockerfile and docs.
+# LibreOffice (for Office files) writes its profile under $HOME, and large
+# PDFs need more temp space than the 64 MB /tmp, so the root stays writable;
+# the image's own non-root user and the rest of the sandbox stay on. The
+# models are in the image, so it needs no outbound access.
+sandbox:
+  read_only_root: false
 interface:
   type: http
   path: /general/v0/general

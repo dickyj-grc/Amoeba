@@ -139,6 +139,8 @@ Every folder under `library/` must be in the index. Example packages are reused 
 
 Further one-click apps live under `library/`. Each is a published HTTP image with its port, command and secrets filled in. Apps that need a host folder, a GPU, or have no such image are left out.
 
+Each runs under the default sandbox ([[gateway#Sandbox]]) and relaxes only what it needs, with a comment saying why: `egress` for apps that browse, call a SaaS API or a database elsewhere, or download models; env defaults or `files` that move writes into `/tmp`; `run_as_root` or a writable root only where an image keeps its files under `/root` or needs more than 64 MB. Stdio-only MCP images (fetch, filesystem) run behind Supergateway. MCP apps whose reads are both private and untrusted (GitHub, Atlassian) label only their writing tools `sends_out`, so the flow guard does not refuse their handshake. Piston needs a privileged container and does not start.
+
 ### Manifest reference
 
 `docs/manifest.md` documents every `amoeba.yaml` field for people and AI tools, with `docs/amoeba.schema.json` as its machine-readable form, linked from the README and listed in `llms.txt`.

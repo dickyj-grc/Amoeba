@@ -28,6 +28,13 @@ schema:
         description: "Confluence site URL, often https://site.atlassian.net/wiki."
       CONFLUENCE_USERNAME:
         description: "Confluence Cloud email."
+      HOME:
+        description: "Where it keeps its files (~/.mcp-atlassian). Keep /tmp: the rest of the filesystem is read-only."
+        default: "/tmp"
+      ALLOW_GLOBAL_CRED_FALLBACK:
+        description: "Use the tokens above for every call. Keep true: Amoeba checks callers and does not pass them Atlassian credentials."
+        default: "true"
+        options: ["true", "false"]
     secrets:
       JIRA_API_TOKEN:
         description: "Jira Cloud API token. Leave empty to skip Jira."
@@ -35,11 +42,60 @@ schema:
       CONFLUENCE_API_TOKEN:
         description: "Confluence Cloud API token. Leave empty to skip Confluence."
         required: false
-# Flow guard: what calls to this app can do with data.
+# It calls the Jira and Confluence sites, outside the app's gateway-only
+# network.
+sandbox:
+  egress: true
+# Flow guard. Reads return private pages and issues anyone can write to,
+# so the app is private_data + untrusted_input. Only the tools that write
+# (no readOnlyHint in its tools/list, Jira and Confluence both set) send
+# out. With all three on the app, the guard refused every call after the
+# first, even the MCP handshake. Tools added upstream later fall back to the
+# app's labels.
 flow:
   private_data: true
   untrusted_input: true
-  sends_out: true
+  tools:
+    confluence_add_comment: { sends_out: true }
+    confluence_add_inline_comment: { sends_out: true }
+    confluence_add_label: { sends_out: true }
+    confluence_copy_page: { sends_out: true }
+    confluence_create_page: { sends_out: true }
+    confluence_create_page_from_template: { sends_out: true }
+    confluence_delete_attachment: { sends_out: true }
+    confluence_delete_page: { sends_out: true }
+    confluence_move_page: { sends_out: true }
+    confluence_reply_to_comment: { sends_out: true }
+    confluence_set_page_restrictions: { sends_out: true }
+    confluence_update_page: { sends_out: true }
+    confluence_update_page_section: { sends_out: true }
+    confluence_upload_attachment: { sends_out: true }
+    confluence_upload_attachments: { sends_out: true }
+    jira_add_comment: { sends_out: true }
+    jira_add_issues_to_sprint: { sends_out: true }
+    jira_add_watcher: { sends_out: true }
+    jira_add_worklog: { sends_out: true }
+    jira_assign_issue: { sends_out: true }
+    jira_batch_create_issues: { sends_out: true }
+    jira_batch_create_versions: { sends_out: true }
+    jira_create_customer_request: { sends_out: true }
+    jira_create_issue: { sends_out: true }
+    jira_create_issue_link: { sends_out: true }
+    jira_create_remote_issue_link: { sends_out: true }
+    jira_create_sprint: { sends_out: true }
+    jira_create_version: { sends_out: true }
+    jira_delete_issue: { sends_out: true }
+    jira_edit_comment: { sends_out: true }
+    jira_link_to_epic: { sends_out: true }
+    jira_move_issue: { sends_out: true }
+    jira_move_issues_to_backlog: { sends_out: true }
+    jira_remove_issue_link: { sends_out: true }
+    jira_remove_watcher: { sends_out: true }
+    jira_transition_issue: { sends_out: true }
+    jira_update_issue: { sends_out: true }
+    jira_update_proforma_form_answers: { sends_out: true }
+    jira_update_sprint: { sends_out: true }
+    jira_update_version: { sends_out: true }
 interface:
   type: mcp
   path: /mcp

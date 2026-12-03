@@ -22,6 +22,17 @@ schema:
       LT_LOAD_ONLY:
         description: "Comma-separated language codes to load. Empty loads all and is slow."
         default: "en,id"
+# The image ships no language models: the first start downloads the selected
+# ones (hundreds of MB) into $HOME/.local/share, too big for the 64 MB /tmp,
+# and writes its metrics db under /app/db. So the root stays writable (the
+# image's own non-root user keeps the rest of the sandbox) and egress is on
+# for the download. Models are lost when the container is recreated.
+sandbox:
+  read_only_root: false
+  egress: true
+# Flow guard: egress only downloads models; translation runs locally and
+# sends nothing out.
+flow: {}
 interface:
   type: http
   path: /translate

@@ -32,6 +32,11 @@ schema:
       N8N_API_KEY:
         description: "Optional n8n API key for workflow tools."
         required: false
+# Node lookup works offline. Workflow tools call N8N_API_URL, an n8n server
+# outside the app's gateway-only network, so egress is on; `sandbox.networks`
+# is tighter for an n8n in a known Docker network.
+sandbox:
+  egress: true
 # Flow guard: what calls to this app can do with data.
 flow:
   private_data: true

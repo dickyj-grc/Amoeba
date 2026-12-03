@@ -14,6 +14,17 @@ permissions:
   delete: [admin, mcp:stirling-pdf]
 resources:
   memory: 2Gi
+# Not live-tested (image too large); set from the upstream Dockerfile and docs.
+# Its start script links files into /usr/local/bin and chowns its folders
+# as root, then drops to its own user with setpriv; any failure stops it
+# before Java starts. So it keeps root, a writable root filesystem and the
+# capabilities those steps need. Its JVM and OCR tools use more than 256
+# processes and threads. It needs no outbound access.
+sandbox:
+  read_only_root: false
+  run_as_root: true
+  capabilities: [CHOWN, SETUID, SETGID]
+  pids_limit: 512
 interface:
   type: http
   path: /
