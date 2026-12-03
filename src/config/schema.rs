@@ -444,6 +444,37 @@ pub struct ServiceConfig {
     /// or remove only apps whose `deployed_by` is its own user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployed_by: Option<String>,
+    /// Folders mounted read-only into the app's container. See [`FileMount`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileMount>,
+}
+
+/// A folder of files Amoeba keeps for an app and mounts read-only into its
+/// container: scripts, SQL definitions, prompts. An admin changes them
+/// through `/admin/apps/<name>/files` without rebuilding the image, and the
+/// app cannot change them itself. See `crate::apps::files`.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FileMount {
+    /// Absolute path inside the container, e.g. `/scripts`.
+    pub mount: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Most bytes the folder may hold. Unset is 1 MiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+}
+
+impl FileMount {
+    /// The folder's name on disk and in the admin API: the mount path's
+    /// parts joined by `-` (`/app/sql` is `app-sql`).
+    pub fn id(&self) -> String {
+        self.mount
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+    }
 }
 
 /// Confinement for an app's containers. The defaults suit an app an AI just

@@ -82,6 +82,38 @@ pub struct AppManifest {
     /// Schema for user-supplied configuration values and secrets.
     #[serde(default)]
     pub schema: AppSchema,
+
+    /// Folders Amoeba keeps and mounts read-only into the container, e.g.
+    /// scripts an admin can change without a rebuild. Image apps only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<AppFiles>,
+}
+
+/// One `files` entry: where it is mounted and what it starts with.
+#[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct AppFiles {
+    /// Absolute path inside the container, e.g. `/scripts`.
+    pub mount: String,
+    #[serde(default)]
+    pub description: String,
+    /// A folder in the package copied in on first install. Files already
+    /// there (an upgrade of the same app) are kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<String>,
+    /// Most bytes the folder may hold. Unset is 1 MiB; at most 64 MiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+}
+
+impl AppFiles {
+    pub fn to_mount(&self) -> crate::config::schema::FileMount {
+        crate::config::schema::FileMount {
+            mount: self.mount.clone(),
+            description: self.description.clone(),
+            max_bytes: self.max_bytes,
+        }
+    }
 }
 
 /// The application payload: either a single published image or a Docker

@@ -713,6 +713,104 @@ pub async fn cancel_build(
     }
 }
 
+/// One `files` folder of an app, with what it holds.
+#[derive(Serialize)]
+pub struct FilesFolder {
+    /// The folder's name in these routes ([`crate::config::schema::FileMount::id`]).
+    pub id: String,
+    /// Where the container sees it, read-only.
+    pub mount: String,
+    pub description: String,
+    pub max_bytes: u64,
+    pub used_bytes: u64,
+    pub files: Vec<crate::apps::files::FileEntry>,
+}
+
+/// `GET /admin/apps/<name>/files`: each declared folder and its files.
+// @lat: [[deploy#App files#Admin API]]
+pub async fn list_app_files(
+    State(state): State<Arc<AppState>>,
+    Path(app_name): Path<String>,
+) -> Result<Json<Vec<FilesFolder>>, (StatusCode, String)> {
+    let folders = app_manager(&state)
+        .list_files(&app_name)
+        .map_err(map_manager_error)?;
+    Ok(Json(
+        folders
+            .into_iter()
+            .map(|(mount, files)| FilesFolder {
+                id: mount.id(),
+                max_bytes: crate::apps::files::limit(&mount),
+                used_bytes: files.iter().map(|f| f.size).sum(),
+                mount: mount.mount,
+                description: mount.description,
+                files,
+            })
+            .collect(),
+    ))
+}
+
+/// `GET /admin/apps/<name>/files/<folder>/<path>`: the file's bytes, with
+/// its SHA-256 in `x-amoeba-sha256`.
+pub async fn get_app_file(
+    State(state): State<Arc<AppState>>,
+    Path((app_name, folder, path)): Path<(String, String, String)>,
+) -> Result<axum::response::Response, (StatusCode, String)> {
+    let bytes = app_manager(&state)
+        .read_file(&app_name, &folder, &path)
+        .map_err(map_manager_error)?;
+    let content_type = if std::str::from_utf8(&bytes).is_ok() {
+        "text/plain; charset=utf-8"
+    } else {
+        "application/octet-stream"
+    };
+    axum::response::Response::builder()
+        .header(axum::http::header::CONTENT_TYPE, content_type)
+        .header("x-amoeba-sha256", crate::apps::files::sha256(&bytes))
+        .body(axum::body::Body::from(bytes))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+/// `PUT /admin/apps/<name>/files/<folder>/<path>`: writes the request body
+/// as the file. The app sees it at once; the change is recorded.
+pub async fn put_app_file(
+    State(state): State<Arc<AppState>>,
+    claims: axum::extract::Extension<crate::auth::Claims>,
+    Path((app_name, folder, path)): Path<(String, String, String)>,
+    body: Bytes,
+) -> Result<Json<crate::apps::files::FileEntry>, (StatusCode, String)> {
+    let entry = app_manager(&state)
+        .put_file(&app_name, &folder, &path, &body, &claims.sub)
+        .await
+        .map_err(map_manager_error)?;
+    Ok(Json(entry))
+}
+
+/// `DELETE /admin/apps/<name>/files/<folder>/<path>`.
+pub async fn delete_app_file(
+    State(state): State<Arc<AppState>>,
+    claims: axum::extract::Extension<crate::auth::Claims>,
+    Path((app_name, folder, path)): Path<(String, String, String)>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    app_manager(&state)
+        .delete_file(&app_name, &folder, &path, &claims.sub)
+        .await
+        .map_err(map_manager_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /admin/apps/<name>/file-history`: who changed which file, and the
+/// hashes before and after, oldest first.
+pub async fn app_file_history(
+    State(state): State<Arc<AppState>>,
+    Path(app_name): Path<String>,
+) -> Result<Json<Vec<crate::apps::files::AuditRecord>>, (StatusCode, String)> {
+    app_manager(&state)
+        .file_history(&app_name)
+        .map(Json)
+        .map_err(map_manager_error)
+}
+
 fn app_manager(state: &AppState) -> AppManager {
     AppManager::new(&state.catalog_path)
 }
@@ -722,6 +820,7 @@ fn map_manager_error(e: AppManagerError) -> (StatusCode, String) {
         AppManagerError::Validation(msg) => (StatusCode::BAD_REQUEST, msg),
         AppManagerError::Quota(msg) | AppManagerError::Conflict(msg) => (StatusCode::CONFLICT, msg),
         AppManagerError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg),
+        AppManagerError::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
         AppManagerError::Zip(_) | AppManagerError::Yaml(_) | AppManagerError::Json(_) => {
             (StatusCode::BAD_REQUEST, e.to_string())
         }

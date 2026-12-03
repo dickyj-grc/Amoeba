@@ -83,13 +83,25 @@ Through the gateway an app receives a token naming the caller, not the forged co
 
 Each sandboxed app gets a Docker network of its own, shared only with the gateway, so one app cannot reach another's port and skip the gateway's checks.
 
-Before this, every app shared `amoeba-net`, so an AI-built app could call the database service directly with made-up identity headers. [[src/lifecycle/docker_container.rs#DockerContainerDriver]] creates `amoeba-app-<name>`, always internal, and attaches the gateway's container to it (`AMOEBA_SELF_CONTAINER`, else its hostname). An app with egress also joins the shared `amoeba-egress` network, whose bridge has inter-container traffic off; the gateway never joins it. An earlier draft made egress apps' own networks non-internal, and Docker then picked one as the gateway's default route, so removing it cut the gateway's connections. Without a gateway container to attach (native mode), it falls back to the shared network with a warning. Apple containers get a host-only network per app instead. Services without a sandbox (written by hand, or installed before this) stay on the shared network until reinstalled. Uninstalling removes the network. Each network takes an address range from Docker's pools, which by default allow about 30 bridge networks per host.
+Before this, every app shared `amoeba-net`, so an AI-built app could call the database service directly with made-up identity headers. [[src/lifecycle/docker_container.rs#DockerContainerDriver]] creates `amoeba-app-<name>`, always internal, and attaches the gateway's container to it (`AMOEBA_SELF_CONTAINER`, else its hostname). An app with egress also joins the shared `amoeba-egress` network, whose bridge has inter-container traffic off; the gateway never joins it. An earlier draft made egress apps' own networks non-internal, and Docker then picked one as the gateway's default route, so removing it cut the gateway's connections. Without a gateway container to attach (native mode), it falls back to the shared network with a warning. Apple containers get a host-only network per app instead. Services without a sandbox (written by hand, or installed before this) stay on the shared network until reinstalled. Uninstalling removes the network. Each network gets a small address range from Amoeba, not Docker's pools (see below).
 
 Rebuilding the gateway creates a new container, which is no longer on those networks. [[src/lifecycle/docker_container.rs#DockerContainerDriver#ensure_started]] attaches it again before the port is checked, including when the app container is already running.
 
 ### Compose apps get their own network
 
 At install, a compose app's external `amoeba-net` network is renamed to the app's own ([[src/lifecycle/sandbox.rs#isolate_compose_network]]); the compose driver creates it and attaches the gateway before `up`.
+
+Networks a stack declares for itself are made by Compose and still take ranges from Docker's pools.
+
+### Small ranges from one pool
+
+Amoeba picks each app network's address range itself, so hundreds of apps fit on a host with Docker's default settings.
+
+Left to choose, Docker takes a /16 or /20 per network from its default pools, which run out after about 30 networks. [[src/lifecycle/subnet.rs#create_with_free_subnet]] instead takes the first free block of `10.213.0.0/16` (`AMOEBA_APP_SUBNET_POOL` overrides it): a /28 for a single container (13 hosts) and a /26 for a compose app (61 hosts). That gives 4096 single-container apps.
+
+It lists the ranges Docker's networks hold, IPv4 only, and picks the first block that overlaps none ([[src/lifecycle/subnet.rs#next_free]]). If Docker refuses a block as overlapping, as when two apps start at once, it tries the next, up to five times. When the pool is full, Docker picks the range, as before.
+
+Existing networks are kept with whatever range they have; only new or recreated ones get a block. `amoeba-egress` is one network for all apps, so it still takes a range from Docker's pools.
 
 ## Sandbox
 
@@ -104,6 +116,8 @@ An install gets a read-only root, no outbound network, no root user and 256 proc
 ### What the container gets
 
 A sandboxed Docker container has no capabilities beyond those listed, no privilege escalation, a read-only root and limits on processes and memory; a service without a sandbox gets none of this.
+
+App files ([[deploy#App files]]) are the only folders mounted in, always read-only.
 
 Docker drops all capabilities, adds back only those listed, sets `no-new-privileges`, a read-only root with tmpfs `/tmp`, `/run` and `/var/tmp`, a process limit, a 1 GiB memory limit when none is declared, and user 65534 for images that run as root ([[src/lifecycle/sandbox.rs#run_as_user]]).
 
@@ -331,7 +345,33 @@ The console's home shows "Connect ChatGPT or Claude" with the tool hub's URL and
 
 `POST /mcp` is one MCP server for every service already installed. A client registers Amoeba once and then sees those services' tools.
 
-[[src/routing/installed_mcp.rs#mcp_handler]] checks the bearer token, lists the MCP tools the caller may use (named `service__tool`), and offers one HTTP tool for each other service. `tools/call` goes through [[src/routing/proxy.rs#proxy_handler]], so the same role check and scale-to-zero wake apply. The list is cached for about a minute. `GET /mcp` returns 405 because this server does not stream unsolicited messages.
+[[src/routing/installed_mcp.rs#mcp_handler]] checks the bearer token, lists the MCP tools the caller may use (named `service__tool`), and offers one HTTP tool for each other service. `tools/call` goes through [[src/routing/proxy.rs#proxy_handler]], so the same role check and scale-to-zero wake apply. `GET /mcp` returns 405 because this server does not stream unsolicited messages.
+
+`initialize` answers with the client's MCP version when it is 2024-11-05, 2025-03-26, 2025-06-18 or 2025-11-25, else with 2025-11-25. Toward the apps the gateway still asks for 2025-03-26. Every server accepts it, and later versions need an extra header on each request.
+
+### Only approved tools are listed
+
+An upstream tool is listed only if its definition still matches the fingerprint an admin approved. A reworded or new tool stays hidden, so its text never reaches the model.
+
+[[src/routing/installed_mcp.rs#allowed_tools]] applies the same rule as the tool hub. An app with no pins yet lists all its tools, as the hub does. Calls are checked again by the proxy.
+
+### Lists follow per-tool permissions
+
+Each caller sees only the tools their roles may call. Different users can get different lists.
+
+The check is [[src/apps/hub.rs#may_call]]: delegation, the app's role for its MCP path, and any `tool:<name>` or `tool:*` entry.
+
+### Per-caller cache
+
+Upstream tool lists are cached for about a minute per caller and role set. Pins and roles are applied on every `tools/list`, so an approval shows at once.
+
+[[src/routing/installed_mcp.rs#McpCache]] lives in `AppState`. A list is keyed by the app (name, host, port, path), the caller, and their roles. Expired lists are dropped, and at most 1024 are kept.
+
+### Sessions are per caller
+
+Upstream MCP sessions are kept per app and per caller, so a stateful server such as a browser never shares state between users.
+
+The caller is the token's org, subject and acting app, not its id, so a refreshed token keeps its session. A session idle for 30 minutes is dropped, and at most 1024 are kept; the oldest goes first.
 
 ### Tool names
 
@@ -359,7 +399,7 @@ A `use` token reaches the apps the user's roles unlock and nothing in the admin 
 
 The `deployer` role opens only the deploy routes under `/admin`, and only for apps its user deployed. This is the token `amoeba-mcp` gets.
 
-Deploy routes: install (`POST /apps`, library install), `GET /apps`, `GET|PATCH|DELETE /apps/<name>`, `PATCH /apps/<name>/settings`, the build routes and `POST /apps/<name>/token`. Every other admin route (users, tool approval, service token lists, OAuth connections, server info) needs `admin`. [[src/auth/middleware.rs#require_deploy_access]] lets a deployer through for a name it deployed or one not in use yet.
+Deploy routes: install (`POST /apps`, library install), `GET /apps`, `GET|PATCH|DELETE /apps/<name>`, `PATCH /apps/<name>/settings`, the build routes and `POST /apps/<name>/token`. Every other admin route (users, tool approval, app files, service token lists, OAuth connections, server info) needs `admin`. [[src/auth/middleware.rs#require_deploy_access]] lets a deployer through for a name it deployed or one not in use yet.
 
 Each install records the installing user as `deployed_by` on the service. An upgrade of the same app keeps the owner, so a deployer still manages an app an admin upgraded. A deployer cannot replace someone else's app by installing over its name (403), and `GET /apps` shows it only its own.
 

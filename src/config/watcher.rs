@@ -82,6 +82,38 @@ pub fn validate_service_access(name: &str, svc: &ServiceConfig) -> Result<(), St
     if let Some(rules) = &svc.operation_rules {
         crate::routing::operation::validate_operation_rules(name, rules)?;
     }
+    validate_files(name, svc)?;
+    Ok(())
+}
+
+/// `files` folders are mounted by the single-container drivers only, and
+/// each needs a safe path and a folder name of its own.
+fn validate_files(name: &str, svc: &ServiceConfig) -> Result<(), String> {
+    if svc.files.is_empty() {
+        return Ok(());
+    }
+    if svc.container.is_none() {
+        return Err(format!(
+            "service '{name}' declares files, which only single-container services support"
+        ));
+    }
+    if svc.files.len() > crate::apps::files::MAX_MOUNTS {
+        return Err(format!(
+            "service '{name}' declares more than {} files folders",
+            crate::apps::files::MAX_MOUNTS
+        ));
+    }
+    let mut ids = std::collections::HashSet::new();
+    for mount in &svc.files {
+        crate::apps::files::validate_mount(&mount.mount)
+            .map_err(|e| format!("service '{name}': {e}"))?;
+        if !ids.insert(mount.id()) {
+            return Err(format!(
+                "service '{name}' declares two files folders stored as '{}'",
+                mount.id()
+            ));
+        }
+    }
     Ok(())
 }
 

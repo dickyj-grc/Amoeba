@@ -103,19 +103,52 @@ impl ComposeDriver {
                 let _ = Self::docker(&["network", "rm", network]).await;
             }
             let label = format!("amoeba.app={}", self.project_name);
-            let mut args = vec!["network", "create", "--label", &label];
-            if *internal {
-                args.push("--internal");
-            }
-            args.push(network);
-            let create = Self::docker(&args).await?;
-            Self::check_success("docker network create", &create)?;
+            // A range of its own, not one from Docker's pools.
+            super::subnet::create_with_free_subnet(
+                super::subnet::COMPOSE_PREFIX,
+                Self::used_subnets,
+                |block| {
+                    let label = &label;
+                    async move {
+                        let block = block.map(|b| b.to_string());
+                        let mut args = vec!["network", "create", "--label", label];
+                        if *internal {
+                            args.push("--internal");
+                        }
+                        if let Some(block) = &block {
+                            args.extend(["--subnet", block]);
+                        }
+                        args.push(network);
+                        let create = Self::docker(&args).await?;
+                        Self::check_success("docker network create", &create)
+                    }
+                },
+            )
+            .await?;
         }
         if let Some(gateway) = super::sandbox::gateway_container() {
             // Fails harmlessly when the gateway is already attached.
             let _ = Self::docker(&["network", "connect", network, &gateway]).await;
         }
         Ok(())
+    }
+
+    /// The IPv4 ranges Docker's networks hold now.
+    async fn used_subnets() -> Result<Vec<super::subnet::Ipv4Net>, DriverError> {
+        let list = Self::docker(&["network", "ls", "-q"]).await?;
+        Self::check_success("docker network ls", &list)?;
+        let ids = String::from_utf8_lossy(&list.stdout).into_owned();
+        let mut args = vec![
+            "network",
+            "inspect",
+            "-f",
+            "{{range .IPAM.Config}}{{.Subnet}} {{end}}",
+        ];
+        args.extend(ids.split_whitespace());
+        // A network removed since the listing only drops out of the output.
+        let inspect = Self::docker(&args).await?;
+        let out = String::from_utf8_lossy(&inspect.stdout);
+        Ok(super::subnet::parse_used(out.split_whitespace()))
     }
 
     async fn docker(args: &[&str]) -> Result<std::process::Output, DriverError> {

@@ -85,6 +85,7 @@ interface:
 | `calls` | list | no | Other services this app calls on behalf of its caller. See [Calling other services](#calling-other-services). |
 | `sandbox` | object | no | How the app's containers are confined; safe defaults apply when absent. See [`sandbox`](#sandbox). |
 | `rate_limit_per_minute` | integer | no | Requests each caller may make per minute; `0` is unlimited. Default: the gateway's (600). |
+| `files` | list | no | Folders Amoeba keeps and mounts read-only into the container. See [`files`](#files). |
 
 ## `app`
 
@@ -265,11 +266,46 @@ sandbox:
 
 **Its own network.** On Docker, each app gets a network shared only with the gateway (`amoeba-app-<name>`), so no app can reach another app's port and skip the gateway's checks. Apps with `egress` also join `amoeba-egress`, where containers cannot reach each other.
 
-Each network takes an address range from Docker's default pools, which allow about 30 bridge networks per host. For more apps, give Docker smaller ranges in `/etc/docker/daemon.json` and restart it:
+Amoeba gives each network a small address range of its own from `10.213.0.0/16`: a /28 for a single container, a /26 for a compose app. That fits thousands of apps per host, with no change to Docker's settings. If that range is already in use on your network (a VPN, say), set `AMOEBA_APP_SUBNET_POOL` on the gateway to another one, such as `10.250.0.0/16`. Networks made before this keep the range Docker gave them.
 
-```json
-{ "default-address-pools": [{ "base": "10.200.0.0/16", "size": 24 }] }
-``` Compose apps' `amoeba-net` network is renamed to it at install. On a Mac with Apple containers, each app gets a host-only network. Services written by hand into `services.json`, and apps installed before this, keep the shared network and no sandbox until reinstalled.
+Compose apps' `amoeba-net` network is renamed to it at install. On a Mac with Apple containers, each app gets a host-only network. Services written by hand into `services.json`, and apps installed before this, keep the shared network and no sandbox until reinstalled.
+
+## `files`
+
+Folders of files the app reads but cannot change: scripts, SQL definitions, prompts, report templates. Amoeba keeps them and mounts each one read-only into the container, and an admin changes them over the API without rebuilding the image. Image apps only.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `mount` | yes | Absolute path inside the container, e.g. `/scripts`. Not `/`, and not on or under `/proc`, `/sys`, `/dev`, `/tmp`, `/run` or `/var/tmp`. |
+| `description` | no | What the folder holds, shown to admins. |
+| `seed` | no | A folder in the package copied in on first install. |
+| `max_bytes` | no | Most bytes the folder may hold. Default 1 MiB, at most 64 MiB. |
+
+```yaml
+files:
+  - mount: /scripts
+    description: Lightpanda replay scripts
+    seed: scripts            # scripts/ in this package
+```
+
+Each folder's name in the API is the mount path's parts joined by `-` (`/app/sql` is `app-sql`). An admin token can then:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" $AMOEBA/admin/apps/replay/files                       # folders and files, with sizes and SHA-256
+curl -H "Authorization: Bearer $TOKEN" $AMOEBA/admin/apps/replay/files/scripts/compare.js    # one file
+curl -X PUT --data-binary @compare.js -H "Authorization: Bearer $TOKEN" \
+     $AMOEBA/admin/apps/replay/files/scripts/compare.js                                       # write it
+curl -X DELETE -H "Authorization: Bearer $TOKEN" $AMOEBA/admin/apps/replay/files/scripts/old.js
+curl -H "Authorization: Bearer $TOKEN" $AMOEBA/admin/apps/replay/file-history                 # who changed what
+```
+
+- **The app sees a change at once.** Each write replaces the file in one step, so the app never reads half of it. Nothing restarts; an app that loads its files only at start needs a restart (`docker restart <name>`) to pick them up.
+- **Upgrades keep the files.** Reinstalling the same app keeps what is there, so an admin's edits survive; the seed is only copied into a folder that does not exist yet. Another app taking the name starts from its own seed. Uninstalling deletes them.
+- **Every change is recorded** in `/etc/amoeba/audit/files.jsonl`: who, when, the file, and its SHA-256 before and after. Seeded files are recorded as made by `install`.
+- **Not for secrets.** The files are readable by the app's user; use [`schema.secrets`](#schema) for credentials.
+- **Names**: letters, digits, `_`, `-` and `.`, up to 8 folders deep. Names starting with `.` are refused.
+
+**Docker 26 or newer** is needed when Amoeba keeps its state in a Docker volume (the quick start, the public setup and the hardened setup), because each app's folder is mounted as a subpath of that volume. Older Docker refuses to start the app with a message saying so. With `./config` bind-mounted (`docker-compose.yml`) or Amoeba running natively, the folder is bind-mounted and any Docker version works. Apple containers bind-mount it too.
 
 ## Verifying the caller
 

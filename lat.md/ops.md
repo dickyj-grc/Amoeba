@@ -4,7 +4,7 @@ Operator commands in `amoeba-admin` for running a gateway for real: encrypted ba
 
 ## Backup and restore
 
-`amoeba-admin backup <file|->` zips the whole state directory (`/etc/amoeba`) and encrypts it with age; `restore` puts it back. Users, catalog, approved tools, OAuth clients and grants, secrets and certificates come back together.
+`amoeba-admin backup <file|->` zips the whole state directory (`/etc/amoeba`) and encrypts it with age; `restore` puts it back. Users, catalog, tools, OAuth grants, secrets, app files and certificates come back together.
 
 [[src/ops/backup.rs#create]] always encrypts: a scrypt passphrase (`AMOEBA_BACKUP_PASSPHRASE` or `--passphrase-file`, at least 12 characters, never a command-line argument) or an age public key (`--recipient age1…`, restored with `--identity`). Files keep their permissions, and the output file is left out of its own backup. `-` writes to stdout, so `docker exec amoeba amoeba-admin backup - > amoeba.age` works from the host. [[src/ops/backup.rs#restore]] refuses an archive without its `AMOEBA_BACKUP` marker, any path that would leave the directory, and a non-empty directory unless `--force`.
 
