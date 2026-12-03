@@ -83,13 +83,25 @@ Through the gateway an app receives a token naming the caller, not the forged co
 
 Each sandboxed app gets a Docker network of its own, shared only with the gateway, so one app cannot reach another's port and skip the gateway's checks.
 
-Before this, every app shared `amoeba-net`, so an AI-built app could call the database service directly with made-up identity headers. [[src/lifecycle/docker_container.rs#DockerContainerDriver]] creates `amoeba-app-<name>`, always internal, and attaches the gateway's container to it (`AMOEBA_SELF_CONTAINER`, else its hostname). An app with egress also joins the shared `amoeba-egress` network, whose bridge has inter-container traffic off; the gateway never joins it. An earlier draft made egress apps' own networks non-internal, and Docker then picked one as the gateway's default route, so removing it cut the gateway's connections. Without a gateway container to attach (native mode), it falls back to the shared network with a warning. Apple containers get a host-only network per app instead. Services without a sandbox (written by hand, or installed before this) stay on the shared network until reinstalled. Uninstalling removes the network. Each network takes an address range from Docker's pools, which by default allow about 30 bridge networks per host.
+Before this, every app shared `amoeba-net`, so an AI-built app could call the database service directly with made-up identity headers. [[src/lifecycle/docker_container.rs#DockerContainerDriver]] creates `amoeba-app-<name>`, always internal, and attaches the gateway's container to it (`AMOEBA_SELF_CONTAINER`, else its hostname). An app with egress also joins the shared `amoeba-egress` network, whose bridge has inter-container traffic off; the gateway never joins it. An earlier draft made egress apps' own networks non-internal, and Docker then picked one as the gateway's default route, so removing it cut the gateway's connections. Without a gateway container to attach (native mode), it falls back to the shared network with a warning. Apple containers get a host-only network per app instead. Services without a sandbox (written by hand, or installed before this) stay on the shared network until reinstalled. Uninstalling removes the network. Each network gets a small address range from Amoeba, not Docker's pools (see below).
 
 Rebuilding the gateway creates a new container, which is no longer on those networks. [[src/lifecycle/docker_container.rs#DockerContainerDriver#ensure_started]] attaches it again before the port is checked, including when the app container is already running.
 
 ### Compose apps get their own network
 
 At install, a compose app's external `amoeba-net` network is renamed to the app's own ([[src/lifecycle/sandbox.rs#isolate_compose_network]]); the compose driver creates it and attaches the gateway before `up`.
+
+Networks a stack declares for itself are made by Compose and still take ranges from Docker's pools.
+
+### Small ranges from one pool
+
+Amoeba picks each app network's address range itself, so hundreds of apps fit on a host with Docker's default settings.
+
+Left to choose, Docker takes a /16 or /20 per network from its default pools, which run out after about 30 networks. [[src/lifecycle/subnet.rs#create_with_free_subnet]] instead takes the first free block of `10.213.0.0/16` (`AMOEBA_APP_SUBNET_POOL` overrides it): a /28 for a single container (13 hosts) and a /26 for a compose app (61 hosts). That gives 4096 single-container apps.
+
+It lists the ranges Docker's networks hold, IPv4 only, and picks the first block that overlaps none ([[src/lifecycle/subnet.rs#next_free]]). If Docker refuses a block as overlapping, as when two apps start at once, it tries the next, up to five times. When the pool is full, Docker picks the range, as before.
+
+Existing networks are kept with whatever range they have; only new or recreated ones get a block. `amoeba-egress` is one network for all apps, so it still takes a range from Docker's pools.
 
 ## Sandbox
 

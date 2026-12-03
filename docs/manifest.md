@@ -265,11 +265,9 @@ sandbox:
 
 **Its own network.** On Docker, each app gets a network shared only with the gateway (`amoeba-app-<name>`), so no app can reach another app's port and skip the gateway's checks. Apps with `egress` also join `amoeba-egress`, where containers cannot reach each other.
 
-Each network takes an address range from Docker's default pools, which allow about 30 bridge networks per host. For more apps, give Docker smaller ranges in `/etc/docker/daemon.json` and restart it:
+Amoeba gives each network a small address range of its own from `10.213.0.0/16`: a /28 for a single container, a /26 for a compose app. That fits thousands of apps per host, with no change to Docker's settings. If that range is already in use on your network (a VPN, say), set `AMOEBA_APP_SUBNET_POOL` on the gateway to another one, such as `10.250.0.0/16`. Networks made before this keep the range Docker gave them.
 
-```json
-{ "default-address-pools": [{ "base": "10.200.0.0/16", "size": 24 }] }
-``` Compose apps' `amoeba-net` network is renamed to it at install. On a Mac with Apple containers, each app gets a host-only network. Services written by hand into `services.json`, and apps installed before this, keep the shared network and no sandbox until reinstalled.
+Compose apps' `amoeba-net` network is renamed to it at install. On a Mac with Apple containers, each app gets a host-only network. Services written by hand into `services.json`, and apps installed before this, keep the shared network and no sandbox until reinstalled.
 
 ## Verifying the caller
 

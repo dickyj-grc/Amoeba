@@ -7,4 +7,5 @@ pub mod docker_container;
 pub mod driver;
 pub mod reaper;
 pub mod sandbox;
+pub mod subnet;
 pub mod tasks;
