@@ -9,6 +9,7 @@
 
 pub mod build;
 pub mod deploy;
+pub mod files;
 pub mod hub;
 pub mod library;
 pub mod manager;

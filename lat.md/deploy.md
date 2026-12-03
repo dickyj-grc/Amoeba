@@ -150,3 +150,43 @@ A test walks every bundled manifest against the schema and fails when a manifest
 The deploy dialog opens on "App library": search by name, tag, image (any tag or digest) or GitHub URL, pick an app, and fill only its declared inputs.
 
 [[web/src/lib/library.ts#searchLibrary]] ranks exact image or repo matches first; [[web/src/lib/library.ts#normalizeQuery]] strips schemes, `.git`, tags, digests and `docker.io/`. When an image or repo typed in the Docker Image or Git tab is a library app ([[web/src/lib/library.ts#libraryMatch]]), the tab offers its library setup. After deploy, the service's `interface` shows in the table, starts the Test dialog with its sample request, and sets the MCP path in the token dialog.
+
+## App files
+
+Folders Amoeba keeps for an app and mounts read-only into its container: scripts, SQL definitions, prompts. An admin changes them without a rebuild, and each change is recorded.
+
+The app reads them but cannot change them, so changed logic is an admin's decision, not the app's. [[src/apps/files.rs]] holds the storage, checks and audit log; [[src/apps/manager.rs#AppManager]] ties them to install, uninstall and the admin API.
+
+### Declaring files
+
+A manifest's `files` lists up to 8 folders by `mount` path, each with an optional `seed` folder from the package and a `max_bytes` limit (default 1 MiB, at most 64 MiB). Image apps only.
+
+[[src/apps/files.rs#validate_manifest_files]] refuses a relative mount, `/`, anything on or under `/proc`, `/sys`, `/dev`, `/tmp`, `/run` or `/var/tmp`, two mounts stored under the same folder name, and unknown keys. A folder's name is the mount's parts joined by `-` ([[src/config/schema.rs#FileMount#id]]). The catalog keeps the list as `files` on the service; [[src/config/watcher.rs#validate_files]] refuses it on compose services.
+
+### Seeded at install
+
+Each folder lives at `<config dir>/files/<app>/<id>/`. On install, a folder that does not exist yet is created and its seed copied in; one that exists is kept.
+
+So an upgrade of the same app keeps an admin's edits, while another app taking the name (a different [[src/config/schema.rs#AppSource]]) starts from its own seed: [[src/apps/manager.rs#AppManager#materialize_files]] removes the old folders first. Seeds are read and checked before anything is written, so a refused install leaves nothing behind. Uninstall deletes the app's folders.
+
+The `files` root is `0700`, its folders `0755` and files `0644`: the container's user (often 65534) must read them, and the root keeps other host users out. `build.rs` embeds library packages' seed folders.
+
+### Mounted read-only
+
+Both container drivers mount each folder read-only at its path. The gateway may itself run in a container, so Docker is told where the folder really is.
+
+[[src/lifecycle/sandbox.rs#files_source]] inspects the gateway's own container and finds the mount holding `<config dir>/files` ([[src/lifecycle/sandbox.rs#files_source_from_mounts]]). A named volume (`amoeba-data`) is mounted with a volume subpath, which needs Docker 26 (API 1.45); older Docker gets a clear refusal. A bind-mounted config dir, or a gateway running natively, gives a bind mount of the host path. Mounts are part of the container's spec label, so adding files recreates it. Apple containers get `--mount type=bind,…,readonly`.
+
+Mounts are set when a container is created, which the hardened setup's socket proxy already allows; the volumes API stays blocked.
+
+### Changing a file
+
+`PUT` writes a whole file through a temporary file and one rename, so the app never reads half of it; the running app sees it at once and nothing restarts.
+
+[[src/apps/files.rs#write]] refuses names that are hidden or leave the folder, a folder over its limit, and more than 1000 files. Writes are serialized with the catalog lock. Each write, delete and seeded file appends a line to `<config dir>/audit/files.jsonl` ([[src/apps/files.rs#AuditRecord]]): when, who (the token's subject, or `install`), the app, folder and path, and SHA-256 before and after.
+
+### Admin API
+
+Admin-only routes under `/admin/apps/<name>`: `files` lists folders, `files/<folder>/<path>` reads, writes and deletes one file, and `file-history` returns the audit records.
+
+[[src/routing/apps_admin.rs#list_app_files]] shows each folder's mount, limit, bytes used and files with SHA-256. Reading returns the bytes with `x-amoeba-sha256`. A missing app, folder or file is 404; a bad name or full folder is 400. The write route accepts bodies up to 64 MiB.

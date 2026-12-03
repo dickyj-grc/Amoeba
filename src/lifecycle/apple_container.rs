@@ -13,6 +13,7 @@
 //! the freshly-resolved IP on every call — the caller (`routing::proxy`)
 //! caches it in `ServiceRuntimeState` for reuse by warm requests.
 
+use super::docker_container::AppFilesMounts;
 use super::driver::{DriverError, SPEC_LABEL, resolve_env_from_secret, spec_fingerprint};
 use super::sandbox::{self, DEFAULT_MEMORY_MB, SCRATCH_PATHS};
 use crate::config::schema::Sandbox;
@@ -33,6 +34,8 @@ pub struct AppleContainerDriver {
     command: Vec<String>,
     /// Confinement and a network of its own; `None` runs it as before.
     sandbox: Option<Sandbox>,
+    /// App files bind-mounted read-only (the gateway runs natively here).
+    files: AppFilesMounts,
 }
 
 impl AppleContainerDriver {
@@ -55,7 +58,14 @@ impl AppleContainerDriver {
             env_from_secret,
             command,
             sandbox,
+            files: AppFilesMounts::default(),
         }
+    }
+
+    /// Mounts the app's `files` folders read-only into the container.
+    pub fn with_files(mut self, files: AppFilesMounts) -> Self {
+        self.files = files;
+        self
     }
 
     /// Ensures the container exists and is running, then returns its current
@@ -63,6 +73,7 @@ impl AppleContainerDriver {
     /// since it's cheap (one more `inspect`) and keeps this function's
     /// contract simple: "the returned string is always current."
     pub async fn ensure_started(&self) -> Result<String, DriverError> {
+        self.files.ensure_dirs()?;
         let user = match &self.sandbox {
             Some(sandbox) => sandbox::run_as_user(&self.image, true, sandbox.run_as_root).await,
             None => None,
@@ -187,6 +198,17 @@ impl AppleContainerDriver {
             if let Some(user) = user {
                 args.push("--user".into());
                 args.push(user.into());
+            }
+        }
+        if !self.files.mounts.is_empty() {
+            let root = std::path::absolute(&self.files.root).unwrap_or(self.files.root.clone());
+            for mount in &self.files.mounts {
+                args.push("--mount".into());
+                args.push(format!(
+                    "type=bind,source={},target={},readonly",
+                    root.join(self.files.folder(mount)).display(),
+                    mount.mount
+                ));
             }
         }
         if let Some(cpus) = self.cpu_cores {
@@ -338,6 +360,35 @@ mod tests {
         assert_eq!(
             args[image_at + 1..],
             ["/bin/lightpanda", "mcp", "--port", "8080"]
+        );
+    }
+
+    #[test]
+    fn app_files_are_bind_mounted_read_only() {
+        let driver = AppleContainerDriver::new(
+            "web".into(),
+            "img".into(),
+            None,
+            None,
+            HashMap::new(),
+            HashMap::new(),
+            Vec::new(),
+            None,
+        )
+        .with_files(AppFilesMounts {
+            app: "web".into(),
+            root: "/Users/me/.amoeba/files".into(),
+            mounts: vec![crate::config::schema::FileMount {
+                mount: "/app/sql".into(),
+                description: String::new(),
+                max_bytes: None,
+            }],
+        });
+        let args = driver.run_args(&HashMap::new(), None);
+        let at = args.iter().position(|a| a == "--mount").unwrap();
+        assert_eq!(
+            args[at + 1],
+            "type=bind,source=/Users/me/.amoeba/files/web/app-sql,target=/app/sql,readonly"
         );
     }
 

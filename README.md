@@ -152,6 +152,19 @@ The [database service](#8-database-service) lets agents use PostgreSQL without t
 
 Every approved query and table is also an MCP tool, and an agent is shown only the tools its roles may use.
 
+### Change an app's scripts and queries without a rebuild
+
+An app can declare **app files**: folders Amoeba keeps and mounts read-only into the container, such as browser replay scripts, SQL definitions or prompts.
+
+```yaml
+files:
+  - mount: /scripts
+    description: Lightpanda replay scripts
+    seed: scripts          # starting files from the package
+```
+
+An admin replaces one with `PUT /admin/apps/<app>/files/scripts/compare.js` and the app sees it at once. The app itself can't change them, and every change is recorded with who made it and the file's hash before and after (`GET /admin/apps/<app>/file-history`). The example `finance-db` keeps its approved queries this way. See [`files`](docs/manifest.md#files) in the manifest reference; with Amoeba's state in a Docker volume (the quick start), this needs Docker 26 or newer.
+
 ## How Amoeba compares
 
 These projects overlap with parts of Amoeba, and each is the better choice for some jobs. Compared from each project's own documentation in November 2026; if something here is wrong or out of date, please [open an issue](https://github.com/dickyj-grc/Amoeba/issues).

@@ -77,7 +77,7 @@ Tools are `query_<name>` and `<table>_list`, `_get`, `_insert`, `_update`, `_del
 
 The service is installed as an app package. `examples/app-packages/finance-db` is a working example with demo data in `demo.sql`.
 
-The package declares `DATABASE_URL` as a secret, so only the database service's container receives it, and ships its definitions as the `DB_DEFINITIONS` env default (kept equal to `definitions.json`). Its `operation_rules` name each table and query (see [[gateway#Operation resolution#From an app package]]) and `permissions` grants them, so the gateway refuses a caller before the service is involved.
+The package declares `DATABASE_URL` as a secret, so only the database service's container receives it, and ships its definitions as app files ([[deploy#App files]]): `defs/definitions.json` is seeded into a read-only `/defs` mount and `DB_DEFINITIONS_FILE` points at it, so an admin changes queries with one `PUT` and the service reloads them within seconds. Its `operation_rules` name each table and query (see [[gateway#Operation resolution#From an app package]]) and `permissions` grants them, so the gateway refuses a caller before the service is involved.
 
 ### Signed identity
 

@@ -30,6 +30,137 @@ pub fn gateway_container() -> Option<String> {
         })
 }
 
+/// Where Docker finds the gateway's app files root (`<config dir>/files`).
+/// The gateway may itself run in a container, where its own paths mean
+/// nothing to the Docker host, so the root is found through its mounts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilesSource {
+    /// In a named volume (`amoeba-data`); `prefix` is the root's path inside
+    /// it. Mounted with a volume subpath, which needs Docker 26 (API 1.45).
+    Volume { name: String, prefix: String },
+    /// A folder on the Docker host: a bind-mounted config dir, or the
+    /// gateway's own path when it runs natively.
+    Bind { root: std::path::PathBuf },
+}
+
+impl FilesSource {
+    /// The Docker mount of one app folder (`<app>/<id>` under the root),
+    /// read-only.
+    pub fn mount(&self, folder: &str, target: &str) -> bollard::models::Mount {
+        use bollard::models::{Mount, MountTypeEnum, MountVolumeOptions};
+        match self {
+            FilesSource::Volume { name, prefix } => Mount {
+                target: Some(target.to_string()),
+                source: Some(name.clone()),
+                typ: Some(MountTypeEnum::VOLUME),
+                read_only: Some(true),
+                volume_options: Some(MountVolumeOptions {
+                    no_copy: Some(true),
+                    subpath: Some(
+                        [prefix.as_str(), folder]
+                            .into_iter()
+                            .filter(|p| !p.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("/"),
+                    ),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            FilesSource::Bind { root } => Mount {
+                target: Some(target.to_string()),
+                source: Some(root.join(folder).to_string_lossy().into_owned()),
+                typ: Some(MountTypeEnum::BIND),
+                read_only: Some(true),
+                ..Default::default()
+            },
+        }
+    }
+}
+
+/// The source of `files_root` given the gateway container's mounts: the
+/// mount whose destination holds it, deepest first. `None` when no mount
+/// does, so files written there would vanish with the container.
+pub fn files_source_from_mounts(
+    files_root: &std::path::Path,
+    mounts: &[bollard::models::MountPoint],
+) -> Option<FilesSource> {
+    use bollard::models::MountPointTypeEnum;
+    mounts
+        .iter()
+        .filter_map(|m| {
+            let dest = std::path::Path::new(m.destination.as_deref()?);
+            let rel = files_root.strip_prefix(dest).ok()?;
+            Some((dest.components().count(), m, rel.to_path_buf()))
+        })
+        .max_by_key(|(depth, _, _)| *depth)
+        .and_then(|(_, m, rel)| match m.typ {
+            Some(MountPointTypeEnum::VOLUME) => Some(FilesSource::Volume {
+                name: m.name.clone()?,
+                prefix: rel.to_string_lossy().into_owned(),
+            }),
+            Some(MountPointTypeEnum::BIND) => Some(FilesSource::Bind {
+                root: std::path::Path::new(m.source.as_deref()?).join(rel),
+            }),
+            _ => None,
+        })
+}
+
+/// Resolves (once per process) where Docker finds the files root, and checks
+/// that a volume subpath is supported.
+pub async fn files_source(
+    docker: &bollard::Docker,
+    files_root: &std::path::Path,
+) -> Result<FilesSource, String> {
+    static SOURCE: std::sync::OnceLock<FilesSource> = std::sync::OnceLock::new();
+    if let Some(source) = SOURCE.get() {
+        return Ok(source.clone());
+    }
+    let source = match gateway_container() {
+        None => FilesSource::Bind {
+            root: std::path::absolute(files_root).map_err(|e| e.to_string())?,
+        },
+        Some(gateway) => {
+            let inspect = docker
+                .inspect_container(
+                    &gateway,
+                    None::<bollard::container::InspectContainerOptions>,
+                )
+                .await
+                .map_err(|e| format!("could not inspect the gateway container '{gateway}': {e}"))?;
+            files_source_from_mounts(files_root, inspect.mounts.as_deref().unwrap_or_default())
+                .ok_or_else(|| {
+                    format!(
+                        "app files need {} on a volume or bind mount of the gateway container",
+                        files_root.display()
+                    )
+                })?
+        }
+    };
+    if matches!(source, FilesSource::Volume { .. }) {
+        let version = docker
+            .version()
+            .await
+            .map_err(|e| format!("could not read the Docker version: {e}"))?;
+        let api = version.api_version.unwrap_or_default();
+        if !api_at_least(&api, 1, 45) {
+            return Err(format!(
+                "app files on a Docker volume need Docker 26 or newer (API 1.45); this host runs Docker {} (API {api})",
+                version.version.unwrap_or_default()
+            ));
+        }
+    }
+    let _ = SOURCE.set(source.clone());
+    Ok(source)
+}
+
+/// Whether a Docker API version (`1.45`) is at least `major.minor`.
+pub fn api_at_least(version: &str, major: u32, minor: u32) -> bool {
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    let found = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    found >= (major, minor)
+}
+
 /// A compose file with its `amoeba-net` network (the external network apps
 /// join to be reached by the gateway) pointed at `network` instead, so the
 /// stack shares a network with the gateway only. Unchanged when the file has
@@ -186,6 +317,60 @@ pub async fn run_as_user(image: &str, apple: bool, run_as_root: bool) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_root_is_found_through_the_gateways_mounts() {
+        use bollard::models::{MountPoint, MountPointTypeEnum};
+        let root = std::path::Path::new("/etc/amoeba/files");
+        let volume = MountPoint {
+            typ: Some(MountPointTypeEnum::VOLUME),
+            name: Some("amoeba_amoeba-data".into()),
+            destination: Some("/etc/amoeba".into()),
+            ..Default::default()
+        };
+        let source = files_source_from_mounts(root, std::slice::from_ref(&volume)).unwrap();
+        assert_eq!(
+            source,
+            FilesSource::Volume {
+                name: "amoeba_amoeba-data".into(),
+                prefix: "files".into()
+            }
+        );
+        let mount = source.mount("web/scripts", "/scripts");
+        assert_eq!(
+            mount.volume_options.unwrap().subpath.as_deref(),
+            Some("files/web/scripts")
+        );
+        assert_eq!(mount.read_only, Some(true));
+
+        // A bind mount of the config dir; the deepest mount wins.
+        let bind = MountPoint {
+            typ: Some(MountPointTypeEnum::BIND),
+            source: Some("/srv/amoeba/config".into()),
+            destination: Some("/etc/amoeba".into()),
+            ..Default::default()
+        };
+        let socket = MountPoint {
+            typ: Some(MountPointTypeEnum::BIND),
+            source: Some("/var/run/docker.sock".into()),
+            destination: Some("/var/run/docker.sock".into()),
+            ..Default::default()
+        };
+        let source = files_source_from_mounts(root, &[socket.clone(), bind]).unwrap();
+        assert_eq!(
+            source.mount("web/scripts", "/scripts").source.as_deref(),
+            Some("/srv/amoeba/config/files/web/scripts")
+        );
+        assert_eq!(files_source_from_mounts(root, &[socket]), None);
+    }
+
+    #[test]
+    fn docker_api_versions_compare_numerically() {
+        assert!(api_at_least("1.45", 1, 45));
+        assert!(api_at_least("1.56", 1, 45));
+        assert!(!api_at_least("1.44", 1, 45));
+        assert!(!api_at_least("", 1, 45));
+    }
 
     #[test]
     fn egress_is_the_default_route() {

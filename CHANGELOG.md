@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### App files
+
+- **Manifest `files`**: folders Amoeba keeps for an app and mounts read-only into its container (scripts, SQL definitions, prompts), optionally seeded from a folder in the package. Image apps on Docker and Apple containers.
+- **Admin API**: `GET /admin/apps/<name>/files`, `GET|PUT|DELETE /admin/apps/<name>/files/<folder>/<path>` and `GET /admin/apps/<name>/file-history`. A write replaces the file in one step and the app sees it without a restart; upgrades of the same app keep edited files.
+- **Audit log**: every write, delete and seeded file is appended to `/etc/amoeba/audit/files.jsonl` with who made it and SHA-256 before and after.
+- **`finance-db` keeps its definitions as app files** (`/defs/definitions.json`, `DB_DEFINITIONS_FILE`) instead of the inline `DB_DEFINITIONS` default, so new queries need no reinstall.
+- With Amoeba's state in a Docker volume (quick start, public and hardened setups), app files need **Docker 26 or newer** (volume subpaths); older Docker refuses to start such an app with a message saying so.
+
 ## 0.1.8 — 2026-12-02
 
 Production-ready on one VM: public HTTPS in one command, a private mode with no open ports, narrower Docker access, health checks and safe upgrades, and signed multi-arch releases.

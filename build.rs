@@ -1,8 +1,9 @@
 //! Embeds every app package named in `library/index.json`.
 //!
 //! A new library app is a folder plus an index entry. This script picks up
-//! `amoeba.yaml` and, for compose apps, `compose.yaml`, so the list does not
-//! have to be repeated as `include_bytes!` in `src/apps/library.rs`.
+//! `amoeba.yaml`, for compose apps `compose.yaml`, and the folders named by
+//! `files[].seed`, so the list does not have to be repeated as
+//! `include_bytes!` in `src/apps/library.rs`.
 
 use std::fs;
 use std::path::Path;
@@ -42,12 +43,23 @@ fn main() {
     for package in &packages {
         let dir = root.join(package);
         println!("cargo:rerun-if-changed={}", dir.display());
-        let mut files = vec!["amoeba.yaml"];
+        let mut files = vec!["amoeba.yaml".to_string()];
         if dir.join("compose.yaml").is_file() {
-            files.push("compose.yaml");
+            files.push("compose.yaml".to_string());
+        }
+        // Seed folders named by `files[].seed` ship with the package.
+        let manifest = fs::read_to_string(dir.join("amoeba.yaml")).unwrap_or_default();
+        for seed in seed_folders(&manifest) {
+            let mut found = Vec::new();
+            walk(&dir, &dir.join(&seed), &mut found);
+            assert!(
+                !found.is_empty(),
+                "{package}: files seed '{seed}' is missing or empty"
+            );
+            files.extend(found);
         }
         out.push_str(&format!("    (\n        \"{package}\",\n        &[\n"));
-        for file in files {
+        for file in &files {
             let path = dir.join(file);
             assert!(path.is_file(), "missing library file {}", path.display());
             let literal = path.display().to_string().replace('\\', "\\\\");
@@ -61,4 +73,45 @@ fn main() {
 
     let dest = Path::new(&std::env::var("OUT_DIR").unwrap()).join("packages.rs");
     fs::write(dest, out).expect("write packages.rs");
+}
+
+/// The `seed:` values in a manifest. A line scan, since build scripts here
+/// have no YAML parser; seeds are plain folder names.
+fn seed_folders(manifest: &str) -> Vec<String> {
+    manifest
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim().trim_start_matches("- ");
+            let value = line.strip_prefix("seed:")?;
+            let value = value.trim().trim_matches(['"', '\'']).trim_matches('/');
+            (!value.is_empty()).then(|| value.to_string())
+        })
+        .collect()
+}
+
+/// Files under `folder`, as paths relative to `base`, sorted. Hidden entries
+/// are skipped, as the gateway refuses them.
+fn walk(base: &Path, folder: &Path, out: &mut Vec<String>) {
+    println!("cargo:rerun-if-changed={}", folder.display());
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            walk(base, &path, out);
+        } else if path.is_file() {
+            let rel = path
+                .strip_prefix(base)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push(rel);
+        }
+    }
 }
