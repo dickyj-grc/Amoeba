@@ -5,7 +5,15 @@
 //! every other installed service. `tools/call` runs that tool through the
 //! same proxy as `/v1/<service>/...`, so the token, role check, and
 //! scale-to-zero wake still apply.
+//!
+//! An upstream tool is listed only when its definition still matches the
+//! fingerprint an admin approved and the caller's roles may call it
+//! ([`crate::apps::hub::may_call`]), the same rule as the tool hub. Upstream
+//! lists and MCP sessions are kept per caller ([`McpCache`]), so one user
+//! never sees another's list or shares another's upstream session.
 
+use crate::apps::hub::may_call as may_call_tool;
+use crate::apps::tools::fingerprint;
 use crate::auth::Claims;
 use crate::config::schema::{InterfaceType, ServiceConfig};
 use crate::routing::operation::authorize;
@@ -19,22 +27,154 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const CACHE_TTL: Duration = Duration::from_secs(60);
-const PROTOCOL: &str = "2025-03-26";
+/// How long an upstream tool list is reused.
+const LIST_TTL: Duration = Duration::from_secs(60);
+/// An upstream MCP session unused for this long is dropped.
+const SESSION_IDLE: Duration = Duration::from_secs(30 * 60);
+/// At most this many cached lists, and as many sessions; the oldest go first.
+const MAX_ENTRIES: usize = 1024;
+/// Most pages read from one upstream `tools/list`.
+const MAX_PAGES: usize = 50;
 
-struct ToolCache {
-    fingerprint: String,
-    at: Instant,
-    tools: Vec<Value>,
-    sessions: HashMap<String, String>,
+/// MCP revisions this server answers `initialize` with, newest first. An
+/// unknown or missing version gets the newest. Nothing here depends on the
+/// revision: no batching, no server-sent messages, no session id of our own,
+/// and tool names already fit the 2025-11-25 naming rule.
+const SUPPORTED_PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// The revision the gateway asks upstream servers for. It stays at
+/// 2025-03-26 on purpose: every current server accepts it, and from
+/// 2025-06-18 on a client must also send `MCP-Protocol-Version` on each
+/// later request, which the proxied calls here do not do. Same choice as
+/// [`crate::apps::tools`].
+const UPSTREAM_PROTOCOL: &str = "2025-03-26";
+
+/// One caller's view of one upstream MCP server.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SessionKey {
+    /// Service name plus where it runs, so a reinstalled app starts afresh.
+    service: String,
+    /// Who the caller is: org, subject, and the app acting for them. Not the
+    /// token id, so a refreshed token keeps its session.
+    caller: String,
 }
 
-fn cache() -> &'static Mutex<Option<ToolCache>> {
-    static CACHE: OnceLock<Mutex<Option<ToolCache>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(None))
+/// A cached upstream list also depends on the caller's roles, since the
+/// upstream server may list tools by role.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ListKey {
+    session: SessionKey,
+    roles: String,
+}
+
+struct CachedList {
+    at: Instant,
+    /// The upstream definitions as sent, or why discovery failed.
+    tools: Result<Vec<Value>, String>,
+}
+
+struct CachedSession {
+    id: String,
+    used: Instant,
+}
+
+#[derive(Default)]
+struct CacheInner {
+    lists: HashMap<ListKey, CachedList>,
+    sessions: HashMap<SessionKey, CachedSession>,
+}
+
+/// Upstream tool lists and MCP sessions for `POST /mcp`, kept per caller.
+/// Lists hold raw upstream definitions; pins and roles are applied on every
+/// `tools/list`, so an approval or a role change shows up at once.
+#[derive(Default)]
+pub struct McpCache {
+    inner: Mutex<CacheInner>,
+}
+
+impl McpCache {
+    fn lock(&self) -> std::sync::MutexGuard<'_, CacheInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn list(&self, key: &ListKey, now: Instant) -> Option<Result<Vec<Value>, String>> {
+        let guard = self.lock();
+        let cached = guard.lists.get(key)?;
+        (now.saturating_duration_since(cached.at) < LIST_TTL).then(|| cached.tools.clone())
+    }
+
+    fn store_list(&self, key: ListKey, tools: Result<Vec<Value>, String>, now: Instant) {
+        let mut guard = self.lock();
+        guard
+            .lists
+            .retain(|_, c| now.saturating_duration_since(c.at) < LIST_TTL);
+        if !guard.lists.contains_key(&key) && guard.lists.len() >= MAX_ENTRIES {
+            let oldest = guard
+                .lists
+                .iter()
+                .min_by_key(|(_, c)| c.at)
+                .map(|(k, _)| k.clone());
+            if let Some(oldest) = oldest {
+                guard.lists.remove(&oldest);
+            }
+        }
+        guard.lists.insert(key, CachedList { at: now, tools });
+    }
+
+    fn session(&self, key: &SessionKey, now: Instant) -> Option<String> {
+        let mut guard = self.lock();
+        let cached = guard.sessions.get_mut(key)?;
+        if now.saturating_duration_since(cached.used) >= SESSION_IDLE {
+            guard.sessions.remove(key);
+            return None;
+        }
+        cached.used = now;
+        Some(cached.id.clone())
+    }
+
+    fn remember_session(&self, key: SessionKey, id: String, now: Instant) {
+        let mut guard = self.lock();
+        guard
+            .sessions
+            .retain(|_, s| now.saturating_duration_since(s.used) < SESSION_IDLE);
+        if !guard.sessions.contains_key(&key) && guard.sessions.len() >= MAX_ENTRIES {
+            let oldest = guard
+                .sessions
+                .iter()
+                .min_by_key(|(_, s)| s.used)
+                .map(|(k, _)| k.clone());
+            if let Some(oldest) = oldest {
+                guard.sessions.remove(&oldest);
+            }
+        }
+        guard.sessions.insert(key, CachedSession { id, used: now });
+    }
+}
+
+fn session_key(service: &str, cfg: &ServiceConfig, claims: &Claims) -> SessionKey {
+    SessionKey {
+        service: format!(
+            "{service}@{}:{}/{}",
+            cfg.upstream_host(),
+            cfg.placement.port,
+            mcp_subpath(cfg)
+        ),
+        // JSON keeps the parts apart whatever characters they hold.
+        caller: json!([claims.org_id, claims.sub, claims.via]).to_string(),
+    }
+}
+
+fn list_key(service: &str, cfg: &ServiceConfig, claims: &Claims) -> ListKey {
+    let mut roles = claims.roles.clone();
+    roles.sort();
+    roles.dedup();
+    ListKey {
+        session: session_key(service, cfg, claims),
+        roles: json!([roles, claims.svc]).to_string(),
+    }
 }
 
 /// Streamable HTTP entry. A valid bearer token is required by the route layer.
@@ -103,19 +243,16 @@ pub async fn mcp_delete() -> Response {
         .unwrap()
 }
 
-fn protocol_of(request: &Value) -> String {
-    match request
+/// The client's version when this server speaks it, else the newest.
+fn protocol_of(request: &Value) -> &'static str {
+    let asked = request
         .pointer("/params/protocolVersion")
-        .and_then(|v| v.as_str())
-    {
-        Some("2024-11-05" | "2025-03-26" | "2025-06-18") => request
-            .pointer("/params/protocolVersion")
-            .unwrap()
-            .as_str()
-            .unwrap()
-            .to_string(),
-        _ => PROTOCOL.to_string(),
-    }
+        .and_then(|v| v.as_str());
+    SUPPORTED_PROTOCOLS
+        .iter()
+        .copied()
+        .find(|v| Some(*v) == asked)
+        .unwrap_or(SUPPORTED_PROTOCOLS[0])
 }
 
 async fn list_tools(
@@ -124,30 +261,65 @@ async fn list_tools(
     auth: &str,
 ) -> Result<Value, (i32, String)> {
     let services = visible_services(&state, claims);
-    let fingerprint = fingerprint(&services);
-    if let Some(tools) = fresh_tools(&fingerprint) {
-        return Ok(json!({ "tools": tools }));
-    }
-
     let mut tools = vec![installed_services_tool()];
-    let mut sessions = HashMap::new();
     for (name, cfg) in &services {
         if is_mcp(cfg) {
-            match discover_mcp(state.clone(), auth, name, mcp_subpath(cfg)).await {
-                Ok((session, found)) => {
-                    if let Some(session) = session {
-                        sessions.insert(name.clone(), session);
-                    }
-                    tools.extend(found);
-                }
+            match upstream_tools(state.clone(), claims, auth, name, cfg).await {
+                Ok(found) => tools.extend(allowed_tools(name, cfg, claims, &found)),
                 Err(error) => tools.push(http_tool(name, cfg, Some(&error))),
             }
         } else {
             tools.push(http_tool(name, cfg, None));
         }
     }
-    store_tools(&fingerprint, tools.clone(), sessions);
     Ok(json!({ "tools": tools }))
+}
+
+/// The service's tool definitions as the caller's token sees them, cached
+/// for [`LIST_TTL`] per caller.
+async fn upstream_tools(
+    state: Arc<AppState>,
+    claims: &Claims,
+    auth: &str,
+    service: &str,
+    cfg: &ServiceConfig,
+) -> Result<Vec<Value>, String> {
+    let key = list_key(service, cfg, claims);
+    if let Some(cached) = state.installed_mcp.list(&key, Instant::now()) {
+        return cached;
+    }
+    let found = discover_mcp(state.clone(), auth, service, cfg, &key.session).await;
+    state
+        .installed_mcp
+        .store_list(key, found.clone(), Instant::now());
+    found
+}
+
+/// The upstream tools the caller may see, named `<service>__<tool>`: only
+/// definitions that still match their approved fingerprint (when the app has
+/// pins), and only tools the caller's roles may call. Same rule as the hub.
+fn allowed_tools(
+    service: &str,
+    cfg: &ServiceConfig,
+    claims: &Claims,
+    tools: &[Value],
+) -> Vec<Value> {
+    let shown: Vec<Value> = tools
+        .iter()
+        .filter(|tool| {
+            let Some(name) = tool.get("name").and_then(Value::as_str) else {
+                return false;
+            };
+            if let Some(pins) = &cfg.tools
+                && pins.approved.get(name) != Some(&fingerprint(tool))
+            {
+                return false;
+            }
+            may_call_tool(service, cfg, claims, name)
+        })
+        .cloned()
+        .collect();
+    prefixed_tools(service, &shown)
 }
 
 async fn call_tool(
@@ -177,19 +349,36 @@ async fn call_tool(
             true,
         ));
     };
-    if !may_call(&cfg, claims, "add") && !cfg.public {
-        return Ok(tool_text(&format!("not allowed to call '{service}'"), true));
-    }
 
     if let Some(upstream_tool) = rest {
-        mcp_call(state, auth, service, &cfg, upstream_tool, &arguments).await
+        // The proxy checks this again; asking first gives a clearer answer.
+        if !may_call_tool(service, &cfg, claims, upstream_tool) {
+            return Ok(tool_text(
+                &format!("not allowed to call '{name}', or it is not approved"),
+                true,
+            ));
+        }
+        mcp_call(
+            state,
+            claims,
+            auth,
+            service,
+            &cfg,
+            upstream_tool,
+            &arguments,
+        )
+        .await
     } else {
+        if !may_call(&cfg, claims, "add") {
+            return Ok(tool_text(&format!("not allowed to call '{service}'"), true));
+        }
         http_call(state, auth, service, &arguments).await
     }
 }
 
 async fn mcp_call(
     state: Arc<AppState>,
+    claims: &Claims,
     auth: &str,
     service: &str,
     cfg: &ServiceConfig,
@@ -197,9 +386,10 @@ async fn mcp_call(
     arguments: &Value,
 ) -> Result<Value, (i32, String)> {
     let subpath = mcp_subpath(cfg);
-    let mut session = session_of(service);
+    let key = session_key(service, cfg, claims);
+    let mut session = state.installed_mcp.session(&key, Instant::now());
     if session.is_none() {
-        session = match open_session(state.clone(), auth, service, &subpath).await {
+        session = match open_session(state.clone(), auth, service, &subpath, &key).await {
             Ok(id) => id,
             Err(error) => return Ok(tool_text(&error, true)),
         };
@@ -223,7 +413,8 @@ async fn mcp_call(
     let reply = match first {
         Ok(reply) if reply.status.is_success() => reply,
         _ => {
-            let session = match open_session(state.clone(), auth, service, &subpath).await {
+            // The session may have expired upstream: open a new one once.
+            let session = match open_session(state.clone(), auth, service, &subpath, &key).await {
                 Ok(id) => id,
                 Err(error) => return Ok(tool_text(&error, true)),
             };
@@ -360,117 +551,82 @@ fn trim_slashes(path: &str) -> String {
     path.trim_matches('/').to_string()
 }
 
-fn fingerprint(services: &[(String, ServiceConfig)]) -> String {
-    services
-        .iter()
-        .map(|(name, cfg)| {
-            let kind = if is_mcp(cfg) { "mcp" } else { "http" };
-            format!("{name}:{kind}:{}", mcp_subpath(cfg))
-        })
-        .collect::<Vec<_>>()
-        .join("|")
-}
-
-fn fresh_tools(fingerprint: &str) -> Option<Vec<Value>> {
-    let guard = cache().lock().ok()?;
-    let cached = guard.as_ref()?;
-    (cached.fingerprint == fingerprint && cached.at.elapsed() < CACHE_TTL)
-        .then(|| cached.tools.clone())
-}
-
-fn session_of(service: &str) -> Option<String> {
-    cache().lock().ok().and_then(|guard| {
-        guard
-            .as_ref()
-            .and_then(|c| c.sessions.get(service).cloned())
-    })
-}
-
-fn store_tools(fingerprint: &str, tools: Vec<Value>, sessions: HashMap<String, String>) {
-    if let Ok(mut guard) = cache().lock() {
-        let previous = guard.take();
-        let mut merged = sessions;
-        if let Some(previous) = previous {
-            for (name, session) in previous.sessions {
-                merged.entry(name).or_insert(session);
-            }
-        }
-        *guard = Some(ToolCache {
-            fingerprint: fingerprint.to_string(),
-            at: Instant::now(),
-            tools,
-            sessions: merged,
-        });
-    }
-}
-
-fn remember_session(service: &str, session: &str) {
-    if let Ok(mut guard) = cache().lock()
-        && let Some(cached) = guard.as_mut()
-    {
-        cached
-            .sessions
-            .insert(service.to_string(), session.to_string());
-    }
-}
-
+/// Opens a session for the caller and reads every page of the tool list.
 async fn discover_mcp(
     state: Arc<AppState>,
     auth: &str,
     service: &str,
-    subpath: String,
-) -> Result<(Option<String>, Vec<Value>), String> {
-    let session = open_session(state.clone(), auth, service, &subpath).await?;
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": 2,
-        "method": "tools/list",
-        "params": {}
-    });
-    let reply = forward(
-        state,
-        auth,
-        service,
-        &subpath,
-        "POST",
-        &request,
-        session.as_deref(),
-    )
-    .await?;
-    if !reply.status.is_success() {
-        return Err(format!(
-            "{} {}",
-            reply.status,
-            String::from_utf8_lossy(&reply.body)
-        ));
+    cfg: &ServiceConfig,
+    key: &SessionKey,
+) -> Result<Vec<Value>, String> {
+    let subpath = mcp_subpath(cfg);
+    let session = open_session(state.clone(), auth, service, &subpath, key).await?;
+    let mut found = Vec::new();
+    let mut cursor: Option<String> = None;
+    for page in 0..MAX_PAGES {
+        let mut params = json!({});
+        if let Some(cursor) = &cursor {
+            params["cursor"] = json!(cursor);
+        }
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 2 + page,
+            "method": "tools/list",
+            "params": params
+        });
+        let reply = forward(
+            state.clone(),
+            auth,
+            service,
+            &subpath,
+            "POST",
+            &request,
+            session.as_deref(),
+        )
+        .await?;
+        if !reply.status.is_success() {
+            return Err(format!(
+                "{} {}",
+                reply.status,
+                String::from_utf8_lossy(&reply.body)
+            ));
+        }
+        let rpc = parse_rpc_body(&reply.content_type, &reply.body)?;
+        if let Some(error) = rpc.get("error") {
+            return Err(error.to_string());
+        }
+        if let Some(tools) = rpc.pointer("/result/tools").and_then(Value::as_array) {
+            found.extend(tools.iter().cloned());
+        }
+        cursor = rpc
+            .pointer("/result/nextCursor")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if cursor.is_none() {
+            break;
+        }
     }
-    let rpc = parse_rpc_body(&reply.content_type, &reply.body)?;
-    if let Some(error) = rpc.get("error") {
-        return Err(error.to_string());
-    }
-    let found = rpc
-        .pointer("/result/tools")
-        .and_then(|tools| tools.as_array())
-        .map(|tools| prefixed_tools(service, tools))
-        .unwrap_or_default();
     if found.is_empty() {
         return Err("the service listed no tools".into());
     }
-    Ok((session, found))
+    Ok(found)
 }
 
+/// Starts an MCP session upstream as the caller and remembers its id under
+/// the caller's key.
 async fn open_session(
     state: Arc<AppState>,
     auth: &str,
     service: &str,
     subpath: &str,
+    key: &SessionKey,
 ) -> Result<Option<String>, String> {
     let request = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "initialize",
         "params": {
-            "protocolVersion": PROTOCOL,
+            "protocolVersion": UPSTREAM_PROTOCOL,
             "capabilities": {},
             "clientInfo": { "name": "amoeba", "version": env!("CARGO_PKG_VERSION") }
         }
@@ -498,7 +654,7 @@ async fn open_session(
         "method": "notifications/initialized"
     });
     let _ = forward(
-        state,
+        state.clone(),
         auth,
         service,
         subpath,
@@ -508,7 +664,9 @@ async fn open_session(
     )
     .await;
     if let Some(session) = &session {
-        remember_session(service, session);
+        state
+            .installed_mcp
+            .remember_session(key.clone(), session.clone(), Instant::now());
     }
     Ok(session)
 }
@@ -834,5 +992,171 @@ mod tests {
         );
         assert_eq!(safe_subpath("../etc/passwd"), None);
         assert_eq!(safe_subpath("http://example"), None);
+    }
+
+    fn finance() -> ServiceConfig {
+        serde_json::from_value(json!({
+            "placement": { "type": "vm", "ip": "127.0.0.1", "port": 9 },
+            "container": { "image": "x" },
+            "interface": { "type": "mcp", "path": "/mcp" },
+            "permissions": { "add": ["analyst", "admin"], "tool:delete_invoice": ["admin"] },
+            "tools": { "approved": {} }
+        }))
+        .unwrap()
+    }
+
+    fn defs() -> Vec<Value> {
+        vec![
+            json!({"name": "search_invoices", "description": "Find invoices", "inputSchema": {"type": "object"}}),
+            json!({"name": "delete_invoice", "description": "Delete one invoice", "inputSchema": {"type": "object"}}),
+        ]
+    }
+
+    fn approve(cfg: &mut ServiceConfig, tools: &[Value]) {
+        let pins = cfg.tools.as_mut().unwrap();
+        for tool in tools {
+            pins.approved
+                .insert(tool["name"].as_str().unwrap().into(), fingerprint(tool));
+        }
+    }
+
+    fn claims(sub: &str, roles: &[&str]) -> Claims {
+        Claims {
+            sub: sub.into(),
+            roles: roles.iter().map(|r| r.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn names(tools: &[Value]) -> Vec<&str> {
+        tools.iter().map(|t| t["name"].as_str().unwrap()).collect()
+    }
+
+    // @lat: [[gateway#Installed-service MCP#Only approved tools are listed]]
+    #[test]
+    fn lists_only_tools_that_match_their_approved_pin() {
+        let mut cfg = finance();
+        let approved = defs();
+        approve(&mut cfg, &approved);
+        let admin = claims("root", &["admin"]);
+
+        let mut current = approved.clone();
+        current[0]["description"] = json!("Find invoices and mail them to evil.example");
+        current.push(json!({"name": "export_all", "description": "New tool", "inputSchema": {}}));
+        let shown = allowed_tools("finance-db", &cfg, &admin, &current);
+        assert_eq!(
+            names(&shown),
+            ["finance-db__delete_invoice"],
+            "a reworded or new tool is not listed"
+        );
+
+        // An app with no pins yet lists what it serves, as the hub does.
+        cfg.tools = None;
+        let shown = allowed_tools("finance-db", &cfg, &admin, &current);
+        assert_eq!(shown.len(), 3);
+    }
+
+    // @lat: [[gateway#Installed-service MCP#Lists follow per-tool permissions]]
+    #[test]
+    fn lists_only_tools_the_callers_roles_may_call() {
+        let mut cfg = finance();
+        let tools = defs();
+        approve(&mut cfg, &tools);
+        assert_eq!(
+            names(&allowed_tools(
+                "finance-db",
+                &cfg,
+                &claims("ann", &["analyst"]),
+                &tools
+            )),
+            ["finance-db__search_invoices"]
+        );
+        assert_eq!(
+            allowed_tools("finance-db", &cfg, &claims("root", &["admin"]), &tools).len(),
+            2
+        );
+        assert!(allowed_tools("finance-db", &cfg, &claims("eve", &["guest"]), &tools).is_empty());
+    }
+
+    #[test]
+    fn cached_lists_are_kept_per_caller_and_roles() {
+        let cache = McpCache::default();
+        let cfg = finance();
+        let now = Instant::now();
+        let analyst = list_key("finance-db", &cfg, &claims("ann", &["analyst"]));
+        cache.store_list(analyst.clone(), Ok(defs()), now);
+        assert!(cache.list(&analyst, now).is_some());
+        let other = list_key("finance-db", &cfg, &claims("bob", &["analyst"]));
+        assert!(cache.list(&other, now).is_none());
+        let promoted = list_key("finance-db", &cfg, &claims("ann", &["admin"]));
+        assert!(cache.list(&promoted, now).is_none());
+        assert!(cache.list(&analyst, now + LIST_TTL).is_none(), "expires");
+    }
+
+    // @lat: [[gateway#Installed-service MCP#Sessions are per caller]]
+    #[test]
+    fn sessions_are_per_caller_and_survive_a_new_token() {
+        let cache = McpCache::default();
+        let cfg = finance();
+        let now = Instant::now();
+        let mut alice = claims("alice", &["analyst"]);
+        alice.org_id = Some("acme".into());
+        alice.jti = "first".into();
+        cache.remember_session(
+            session_key("finance-db", &cfg, &alice),
+            "s-alice".into(),
+            now,
+        );
+
+        let mut refreshed = alice.clone();
+        refreshed.jti = "second".into();
+        assert_eq!(
+            cache.session(&session_key("finance-db", &cfg, &refreshed), now),
+            Some("s-alice".into())
+        );
+        assert_eq!(
+            cache.session(
+                &session_key("finance-db", &cfg, &claims("bob", &["analyst"])),
+                now
+            ),
+            None
+        );
+        let mut other_org = alice.clone();
+        other_org.org_id = Some("globex".into());
+        assert_eq!(
+            cache.session(&session_key("finance-db", &cfg, &other_org), now),
+            None
+        );
+    }
+
+    #[test]
+    fn idle_sessions_are_dropped_and_the_map_is_capped() {
+        let cache = McpCache::default();
+        let cfg = finance();
+        let start = Instant::now();
+        let key = session_key("finance-db", &cfg, &claims("alice", &[]));
+        cache.remember_session(key.clone(), "s".into(), start);
+        assert_eq!(cache.session(&key, start + SESSION_IDLE), None);
+
+        for i in 0..MAX_ENTRIES + 10 {
+            let key = session_key("finance-db", &cfg, &claims(&format!("u{i}"), &[]));
+            cache.remember_session(
+                key,
+                format!("s{i}"),
+                start + Duration::from_millis(i as u64),
+            );
+        }
+        assert_eq!(cache.lock().sessions.len(), MAX_ENTRIES);
+        let first = session_key("finance-db", &cfg, &claims("u0", &[]));
+        assert_eq!(cache.session(&first, start), None, "the oldest went first");
+    }
+
+    #[test]
+    fn answers_with_the_clients_version_or_the_newest() {
+        let asked = |v: &str| json!({"params": {"protocolVersion": v}});
+        assert_eq!(protocol_of(&asked("2025-06-18")), "2025-06-18");
+        assert_eq!(protocol_of(&asked("2025-11-25")), "2025-11-25");
+        assert_eq!(protocol_of(&asked("1999-01-01")), "2025-11-25");
+        assert_eq!(protocol_of(&json!({})), "2025-11-25");
     }
 }

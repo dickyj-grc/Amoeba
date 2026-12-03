@@ -331,7 +331,33 @@ The console's home shows "Connect ChatGPT or Claude" with the tool hub's URL and
 
 `POST /mcp` is one MCP server for every service already installed. A client registers Amoeba once and then sees those services' tools.
 
-[[src/routing/installed_mcp.rs#mcp_handler]] checks the bearer token, lists the MCP tools the caller may use (named `service__tool`), and offers one HTTP tool for each other service. `tools/call` goes through [[src/routing/proxy.rs#proxy_handler]], so the same role check and scale-to-zero wake apply. The list is cached for about a minute. `GET /mcp` returns 405 because this server does not stream unsolicited messages.
+[[src/routing/installed_mcp.rs#mcp_handler]] checks the bearer token, lists the MCP tools the caller may use (named `service__tool`), and offers one HTTP tool for each other service. `tools/call` goes through [[src/routing/proxy.rs#proxy_handler]], so the same role check and scale-to-zero wake apply. `GET /mcp` returns 405 because this server does not stream unsolicited messages.
+
+`initialize` answers with the client's MCP version when it is 2024-11-05, 2025-03-26, 2025-06-18 or 2025-11-25, else with 2025-11-25. Toward the apps the gateway still asks for 2025-03-26. Every server accepts it, and later versions need an extra header on each request.
+
+### Only approved tools are listed
+
+An upstream tool is listed only if its definition still matches the fingerprint an admin approved. A reworded or new tool stays hidden, so its text never reaches the model.
+
+[[src/routing/installed_mcp.rs#allowed_tools]] applies the same rule as the tool hub. An app with no pins yet lists all its tools, as the hub does. Calls are checked again by the proxy.
+
+### Lists follow per-tool permissions
+
+Each caller sees only the tools their roles may call. Different users can get different lists.
+
+The check is [[src/apps/hub.rs#may_call]]: delegation, the app's role for its MCP path, and any `tool:<name>` or `tool:*` entry.
+
+### Per-caller cache
+
+Upstream tool lists are cached for about a minute per caller and role set. Pins and roles are applied on every `tools/list`, so an approval shows at once.
+
+[[src/routing/installed_mcp.rs#McpCache]] lives in `AppState`. A list is keyed by the app (name, host, port, path), the caller, and their roles. Expired lists are dropped, and at most 1024 are kept.
+
+### Sessions are per caller
+
+Upstream MCP sessions are kept per app and per caller, so a stateful server such as a browser never shares state between users.
+
+The caller is the token's org, subject and acting app, not its id, so a refreshed token keeps its session. A session idle for 30 minutes is dropped, and at most 1024 are kept; the oldest goes first.
 
 ### Tool names
 
