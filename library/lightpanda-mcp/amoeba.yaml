@@ -28,6 +28,10 @@ sandbox:
   egress: true
 resources:
   memory: 1Gi
+# Flow guard: what calls to this app can do with data.
+flow:
+  untrusted_input: true
+  sends_out: true
 interface:
   type: mcp
   path: /mcp

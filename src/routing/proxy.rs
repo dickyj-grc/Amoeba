@@ -509,6 +509,28 @@ pub async fn proxy_handler(
         }
     }
 
+    // Flow guard: refuse a call that sends data out when this user's
+    // session already read untrusted input and private data.
+    if let Some(claims) = &claims
+        && let Some((flags, tools)) = crate::routing::flow::call_flags(service_cfg, &called_tools)
+    {
+        let target = if tools.is_empty() {
+            service_name.clone()
+        } else {
+            format!("{service_name} {tools}")
+        };
+        let session = crate::routing::flow::session_key(claims.org_id.as_deref(), &claims.sub);
+        if let crate::routing::flow::Decision::Block(message) =
+            state.flow.check(&session, &target, flags)
+        {
+            return Ok(rejection_with(
+                StatusCode::FORBIDDEN,
+                "flow-blocked",
+                message,
+            ));
+        }
+    }
+
     // Who called, for the usage log: "alice", or "alice via scraper".
     let caller_label = match &claims {
         Some(Claims {
@@ -930,6 +952,7 @@ mod tests {
             tools: None,
             source: None,
             overrides: None,
+            flow: None,
             deployed_by: None,
             files: Vec::new(),
         }

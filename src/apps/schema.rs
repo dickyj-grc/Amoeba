@@ -87,6 +87,30 @@ pub struct AppManifest {
     /// scripts an admin can change without a rebuild. Image apps only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<AppFiles>,
+
+    /// What calls to the app can do with data, for the flow guard. Unset,
+    /// it is derived: declared secrets mean `private_data`, and
+    /// `sandbox.egress` means `untrusted_input` and `sends_out`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<crate::config::schema::FlowLabels>,
+}
+
+impl AppManifest {
+    /// The declared flow labels, or ones derived from what the app may reach.
+    pub fn flow_labels(&self) -> crate::config::schema::FlowLabels {
+        if let Some(flow) = &self.flow {
+            return flow.clone();
+        }
+        let egress = self.sandbox.as_ref().is_some_and(|s| s.egress);
+        crate::config::schema::FlowLabels {
+            app: crate::config::schema::FlowFlags {
+                private_data: !self.schema.secrets.is_empty(),
+                untrusted_input: egress,
+                sends_out: egress,
+            },
+            tools: Default::default(),
+        }
+    }
 }
 
 /// One `files` entry: where it is mounted and what it starts with.

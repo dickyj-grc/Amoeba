@@ -337,6 +337,7 @@ mod tests {
             tools: None,
             source: None,
             overrides: None,
+            flow: None,
             deployed_by: None,
             files: Vec::new(),
         }

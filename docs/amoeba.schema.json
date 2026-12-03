@@ -169,6 +169,29 @@
         }
       }
     },
+    "flow": {
+      "type": "object",
+      "description": "What calls to the app can do with data, for the flow guard: a call that sends out is refused once the same user's recent calls read both untrusted input and private data. Unset: declared secrets mean private_data; sandbox.egress means untrusted_input and sends_out.",
+      "additionalProperties": false,
+      "properties": {
+        "private_data": { "type": "boolean", "default": false, "description": "Returns data that must not leak: a database, private files or repos." },
+        "untrusted_input": { "type": "boolean", "default": false, "description": "Returns content outsiders could have written: web pages, search results, issues, emails." },
+        "sends_out": { "type": "boolean", "default": false, "description": "Can send data outside: any URL, a message, a public post." },
+        "tools": {
+          "type": "object",
+          "description": "Labels for single MCP tools, replacing the app's for that tool.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "private_data": { "type": "boolean", "default": false },
+              "untrusted_input": { "type": "boolean", "default": false },
+              "sends_out": { "type": "boolean", "default": false }
+            }
+          }
+        }
+      }
+    },
     "rate_limit_per_minute": {
       "type": "integer",
       "minimum": 0,

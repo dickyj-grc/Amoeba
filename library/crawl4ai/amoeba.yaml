@@ -14,6 +14,10 @@ permissions:
   delete: [admin, mcp:crawl4ai]
 resources:
   memory: 2Gi
+# Flow guard: what calls to this app can do with data.
+flow:
+  untrusted_input: true
+  sends_out: true
 interface:
   type: http
   path: /playground

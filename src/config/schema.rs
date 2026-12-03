@@ -447,6 +447,10 @@ pub struct ServiceConfig {
     /// Folders mounted read-only into the app's container. See [`FileMount`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileMount>,
+    /// What calls to this app can do with data, for the flow guard. Absent
+    /// on services written by hand: the guard then ignores them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<FlowLabels>,
 }
 
 /// A folder of files Amoeba keeps for an app and mounts read-only into its
@@ -474,6 +478,70 @@ impl FileMount {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join("-")
+    }
+}
+
+/// What a call to an app (or one of its tools) can do with data, for the
+/// flow guard ([`crate::routing::flow`]): an agent that has read untrusted
+/// input and private data may not then call something that sends data out.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct FlowFlags {
+    /// Returns data that must not leak: a database, private files or repos.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private_data: bool,
+    /// Returns content someone outside could have written: web pages, search
+    /// results, issues or emails. Prompt injection arrives this way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted_input: bool,
+    /// Can send data outside: any URL, a message, a public post.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sends_out: bool,
+}
+
+impl FlowFlags {
+    pub fn is_empty(&self) -> bool {
+        !(self.private_data || self.untrusted_input || self.sends_out)
+    }
+}
+
+/// An app's flow labels, with optional per-tool labels that replace the
+/// app's for that MCP tool (e.g. a repo app whose `create_issue` sends out
+/// but whose `get_file` only reads private data).
+// Read through FlowLabelsRaw: `flatten` would silently accept a misspelt
+// label, and serde does not support deny_unknown_fields with it.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Default)]
+#[serde(from = "FlowLabelsRaw")]
+pub struct FlowLabels {
+    #[serde(flatten)]
+    pub app: FlowFlags,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tools: std::collections::BTreeMap<String, FlowFlags>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FlowLabelsRaw {
+    #[serde(default)]
+    private_data: bool,
+    #[serde(default)]
+    untrusted_input: bool,
+    #[serde(default)]
+    sends_out: bool,
+    #[serde(default)]
+    tools: std::collections::BTreeMap<String, FlowFlags>,
+}
+
+impl From<FlowLabelsRaw> for FlowLabels {
+    fn from(raw: FlowLabelsRaw) -> Self {
+        FlowLabels {
+            app: FlowFlags {
+                private_data: raw.private_data,
+                untrusted_input: raw.untrusted_input,
+                sends_out: raw.sends_out,
+            },
+            tools: raw.tools,
+        }
     }
 }
 

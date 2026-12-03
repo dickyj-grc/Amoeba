@@ -32,6 +32,10 @@ schema:
       N8N_API_KEY:
         description: "Optional n8n API key for workflow tools."
         required: false
+# Flow guard: what calls to this app can do with data.
+flow:
+  private_data: true
+  sends_out: true
 interface:
   type: mcp
   path: /mcp

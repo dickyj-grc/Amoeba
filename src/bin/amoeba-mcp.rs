@@ -1017,6 +1017,7 @@ async fn install_app_on_amoeba(
                 })
                 .collect(),
         },
+        flow: None,
         files: Vec::new(),
     };
 

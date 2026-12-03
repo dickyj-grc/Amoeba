@@ -51,6 +51,9 @@ pub struct AppState {
     /// `POST /mcp`'s upstream tool lists and MCP sessions, per caller
     /// ([`crate::routing::installed_mcp`]).
     pub installed_mcp: crate::routing::installed_mcp::McpCache,
+    /// What each user's agent session read recently, to stop a call that
+    /// would leak it ([`crate::routing::flow`]).
+    pub flow: crate::routing::flow::FlowGuard,
     /// When each pinned MCP app's tool list was last read.
     tool_checks: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     pub users_file: String,
@@ -132,6 +135,7 @@ impl AppState {
             )),
             tool_index: crate::apps::hub::ToolIndex::persistent(config_dir.join("tool_index.json")),
             installed_mcp: Default::default(),
+            flow: Default::default(),
             tool_checks: Default::default(),
             users_file: users_file.to_string(),
             catalog_path: config_path.to_string(),

@@ -1182,6 +1182,7 @@ fn build_service_config(
         tools: None,
         source: None,
         overrides: None,
+        flow: Some(manifest.flow_labels()),
         deployed_by: None,
         files: manifest.files.iter().map(AppFiles::to_mount).collect(),
     }

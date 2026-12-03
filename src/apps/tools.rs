@@ -70,6 +70,8 @@ pub fn tool_operation(service: &ServiceConfig, tool: &str) -> Option<String> {
 /// Whether requests to `service` may call tools the gateway must inspect.
 pub fn inspects_tool_calls(service: &ServiceConfig) -> bool {
     service.tools.is_some()
+        // The flow guard needs the tool when tools carry their own labels.
+        || service.flow.as_ref().is_some_and(|f| !f.tools.is_empty())
         || service.permissions.keys().any(|k| k.starts_with("tool:"))
         || service.tenant_permissions.as_ref().is_some_and(|by_org| {
             by_org

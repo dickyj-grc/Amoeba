@@ -12,6 +12,10 @@ permissions:
   read: [admin, mcp:searxng]
   add: [admin, mcp:searxng]
   delete: [admin, mcp:searxng]
+# Flow guard: what calls to this app can do with data.
+flow:
+  untrusted_input: true
+  sends_out: true
 interface:
   type: http
   path: /search

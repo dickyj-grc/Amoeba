@@ -19,6 +19,12 @@
 - **`finance-db` keeps its definitions as app files** (`/defs/definitions.json`, `DB_DEFINITIONS_FILE`) instead of the inline `DB_DEFINITIONS` default, so new queries need no reinstall.
 - With Amoeba's state in a Docker volume (quick start, public and hardened setups), app files need **Docker 26 or newer** (volume subpaths); older Docker refuses to start such an app with a message saying so.
 
+### Flow guard against prompt-injection leaks
+
+- **The gateway refuses the call that would complete a leak**: once a user's recent calls (60 minutes) have read both untrusted input (web pages, search, issues) and private data (databases, files, private repos), calls to apps that send data out are refused with 403 `flow-blocked` and a message naming the sources. Reads are never refused. It covers `/v1`, `/mcp`, the hub and calls apps make for their caller.
+- **Manifest `flow`**: `private_data`, `untrusted_input`, `sends_out`, and per-tool labels. Unset, they are derived from declared secrets and `sandbox.egress`. Library apps declare theirs.
+- `AMOEBA_FLOW_GUARD=enforce|monitor|off` (default `enforce`), `AMOEBA_FLOW_WINDOW_MINUTES` (60). `GET /admin/flow` shows sessions and refused calls; `POST /admin/flow/clear` resets one.
+
 ### Upgrade notes
 
 - Scripts calling `POST /admin/mcp-token` move to `POST /auth/mcp-token`. Tokens made before this upgrade keep working until they expire, with the roles they were made with.

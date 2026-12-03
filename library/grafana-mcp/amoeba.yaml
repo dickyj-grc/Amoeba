@@ -25,6 +25,9 @@ schema:
       GRAFANA_SERVICE_ACCOUNT_TOKEN:
         description: "Grafana service account token."
         required: true
+# Flow guard: what calls to this app can do with data.
+flow:
+  private_data: true
 interface:
   type: mcp
   path: /mcp
