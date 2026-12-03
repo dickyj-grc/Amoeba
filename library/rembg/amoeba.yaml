@@ -1,6 +1,6 @@
 api_version: v1
 name: rembg
-description: "rembg HTTP server. GET /api/remove?url=... or POST an image."
+description: "rembg HTTP server. POST an image to /api/remove."
 author: Amoeba app library
 app:
   type: image
@@ -20,6 +20,21 @@ permissions:
   delete: [admin, mcp:rembg]
 resources:
   memory: 2Gi
+schema:
+    env:
+      NUMBA_CACHE_DIR:
+        description: "numba's cache. Keep it under /tmp: the rest of the filesystem is read-only."
+        default: "/tmp/numba"
+      MPLCONFIGDIR:
+        description: "matplotlib's config folder, under /tmp for the same reason."
+        default: "/tmp/matplotlib"
+# Not live-tested (image too large); set from the upstream Dockerfile and docs.
+# Its default model is built into the image under /root/.rembg, which only
+# root can read, so it keeps root (still without capabilities, read-only
+# root). There is no outbound access: uploads work, ?url= sources and other
+# models (downloaded on first use) do not.
+sandbox:
+  run_as_root: true
 interface:
   type: http
   path: /api

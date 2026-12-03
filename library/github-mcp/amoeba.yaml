@@ -15,16 +15,47 @@ permissions:
   read: [admin, mcp:github-mcp]
   add: [admin, mcp:github-mcp]
   delete: [admin, mcp:github-mcp]
+# In HTTP mode the server reads the token from each request's Authorization
+# header, not from its env; without this every call gets 401 Unauthorized.
+upstream_auth:
+  type: bearer_static
+  secret: GITHUB_PERSONAL_ACCESS_TOKEN
+# It calls api.github.com, outside the app's gateway-only network.
+sandbox:
+  egress: true
 schema:
     secrets:
       GITHUB_PERSONAL_ACCESS_TOKEN:
         description: "GitHub personal access token used for API calls."
         required: true
-# Flow guard: what calls to this app can do with data.
+# Flow guard. Reads return private repos and text anyone can write (issues,
+# comments), so the app is private_data + untrusted_input. Only the tools
+# that write (readOnlyHint false in its tools/list) send out. With all three
+# on the app, the guard refused every call after the first, even the MCP
+# handshake. Tools added upstream later fall back to the app's labels.
 flow:
   private_data: true
   untrusted_input: true
-  sends_out: true
+  tools:
+    add_comment_to_pending_review: { sends_out: true }
+    add_issue_comment: { sends_out: true }
+    add_reply_to_pull_request_comment: { sends_out: true }
+    assign_copilot_to_issue: { sends_out: true }
+    create_branch: { sends_out: true }
+    create_or_update_file: { sends_out: true }
+    create_pull_request: { sends_out: true }
+    create_repository: { sends_out: true }
+    delete_file: { sends_out: true }
+    fork_repository: { sends_out: true }
+    issue_write: { sends_out: true }
+    merge_pull_request: { sends_out: true }
+    pull_request_review_write: { sends_out: true }
+    push_files: { sends_out: true }
+    request_copilot_review: { sends_out: true }
+    sub_issue_write: { sends_out: true }
+    update_issue_comment: { sends_out: true }
+    update_pull_request: { sends_out: true }
+    update_pull_request_branch: { sends_out: true }
 interface:
   type: mcp
   path: /

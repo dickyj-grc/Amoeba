@@ -1,13 +1,24 @@
 api_version: v1
 name: mcp-fetch
-description: "Reference MCP fetch server. Reads a URL and extracts readable content."
+description: "Reference MCP fetch server, served over HTTP by Supergateway. Reads a URL and extracts readable content."
 author: Amoeba app library
 app:
   type: image
-  image: mcp/fetch:latest
+  # mcp/fetch speaks MCP over stdio only (it has no --transport flag) and keeps
+  # its Python under /root. Supergateway serves the same reference server over
+  # streamable HTTP; uvx installs it from PyPI when the container starts.
+  image: supercorp/supergateway:uvx
   command:
-    - "--transport"
-    - "streamable-http"
+    - "--stdio"
+    - "uvx mcp-server-fetch"
+    - "--outputTransport"
+    - "streamableHttp"
+    - "--port"
+    - "${PORT}"
+    - "--stateful"
+    # Each MCP session runs its own server process; idle ones end after 5 min.
+    - "--sessionTimeout"
+    - "300000"
 placement:
   port: 3001
   cooldown_seconds: 300
@@ -16,11 +27,16 @@ permissions:
   read: [admin, mcp:mcp-fetch]
   add: [admin, mcp:mcp-fetch]
   delete: [admin, mcp:mcp-fetch]
-schema:
-    env:
-      HOST:
-        description: "Bind address. Keep 0.0.0.0 so the gateway can reach the server."
-        default: "0.0.0.0"
+# It fetches web pages, so it needs outbound access (which also lets uvx
+# install the server). The install (about 80 MB) is larger than the 64 MB
+# /tmp, and the image runs as root with its caches in /root, which only
+# root can write: so it keeps root (still without capabilities) and a
+# writable root filesystem. The cache is lost when the container is
+# recreated, and the next start downloads it again.
+sandbox:
+  egress: true
+  read_only_root: false
+  run_as_root: true
 # Flow guard: what calls to this app can do with data.
 flow:
   untrusted_input: true

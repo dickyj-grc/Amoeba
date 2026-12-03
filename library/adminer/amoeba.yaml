@@ -16,6 +16,11 @@ schema:
     env:
       ADMINER_DEFAULT_SERVER:
         description: "Optional database host shown in the login form."
+# It connects to a database server elsewhere, which the default sandbox
+# (gateway-only network) cannot reach. Egress lets it reach any host; with a
+# database in a known Docker network, `sandbox.networks` is tighter.
+sandbox:
+  egress: true
 # Flow guard: what calls to this app can do with data.
 flow:
   private_data: true

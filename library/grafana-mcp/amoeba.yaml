@@ -21,10 +21,19 @@ schema:
       GRAFANA_URL:
         description: "Grafana base URL, for example https://myinstance.grafana.net."
         required: true
+      GRAFANA_USAGE_STATS:
+        description: "Anonymous usage statistics sent to Grafana Labs. Off unless set to enabled."
+        default: "disabled"
+        options: ["disabled", "enabled"]
     secrets:
       GRAFANA_SERVICE_ACCOUNT_TOKEN:
         description: "Grafana service account token."
         required: true
+# GRAFANA_URL is usually a Grafana Cloud site or a server elsewhere, outside
+# the app's gateway-only network. Egress lets it reach any host;
+# `sandbox.networks` is tighter for a Grafana in a known Docker network.
+sandbox:
+  egress: true
 # Flow guard: what calls to this app can do with data.
 flow:
   private_data: true

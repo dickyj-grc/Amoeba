@@ -28,6 +28,19 @@ schema:
         description: "cpu matches this image. A GPU image is a different tag."
         default: "cpu"
         options: ["cpu"]
+# The image ships no model: the first start downloads the selected one from
+# Hugging Face into ~/.cache (the tiny model alone is about 75 MB, more than
+# the 64 MB /tmp). The image runs as root with HOME=/root, which only root
+# can write, so it keeps root (still without capabilities) and a writable
+# root filesystem, and egress is on for the download. The model is lost
+# when the container is recreated.
+sandbox:
+  read_only_root: false
+  run_as_root: true
+  egress: true
+# Flow guard: egress only downloads the model; audio is transcribed locally
+# and nothing is sent out.
+flow: {}
 interface:
   type: http
   path: /docs

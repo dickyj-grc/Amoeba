@@ -24,6 +24,11 @@ schema:
         description: "PostgreSQL URI, for example postgresql://user:pass@host:5432/db."
         required: true
         validation_pattern: "^postgres(ql)?://"
+# DATABASE_URI points at a database outside the app's gateway-only network.
+# Egress lets it reach any host; `sandbox.networks` is tighter when the
+# database is in a known Docker network.
+sandbox:
+  egress: true
 # Flow guard: what calls to this app can do with data.
 flow:
   private_data: true

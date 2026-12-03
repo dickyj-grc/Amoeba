@@ -12,6 +12,15 @@ permissions:
   read: [admin, mcp:imgproxy]
   add: [admin, mcp:imgproxy]
   delete: [admin, mcp:imgproxy]
+# It only processes images fetched from a source URL. With the default
+# sandbox (no outbound network) every source fails with "Source is
+# unreachable"; egress lets it fetch them.
+sandbox:
+  egress: true
+# Flow guard: it fetches any URL (a way out) and returns outside content.
+flow:
+  untrusted_input: true
+  sends_out: true
 interface:
   type: http
   path: /health

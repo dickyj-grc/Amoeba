@@ -12,6 +12,14 @@ permissions:
   read: [admin, mcp:it-tools]
   add: [admin, mcp:it-tools]
   delete: [admin, mcp:it-tools]
+# nginx in this image writes temp files under /var/cache/nginx, which the
+# read-only root refuses. This config (mounted over the image's conf.d) moves
+# them to /tmp; nothing else changes. Its pid file goes to /run, which the
+# sandbox makes writable for the non-root user.
+files:
+  - mount: /etc/nginx/conf.d
+    description: nginx site config with temp paths in /tmp
+    seed: nginx-conf
 interface:
   type: http
   path: /

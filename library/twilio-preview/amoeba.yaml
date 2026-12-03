@@ -26,9 +26,9 @@ sandbox:
   egress: true
 resources:
   memory: 256Mi
-# Flow guard: what calls to this app can do with data.
-flow:
-  sends_out: true
+# Flow guard: egress only downloads the fixed sample file at start; calls
+# get canned responses and send nothing out, so it has no labels.
+flow: {}
 interface:
   type: http
   path: /DeployedDevices/Fleets

@@ -14,10 +14,14 @@ permissions:
   delete: [admin, mcp:gotenberg]
 resources:
   memory: 1Gi
+# The sandbox has no outbound network, so it converts what callers upload
+# (HTML, Office files) and keeps those documents inside. Converting a public
+# URL (/forms/chromium/convert/url) or HTML that loads remote assets would
+# need `sandbox.egress: true`, which also makes it a way out for data.
 interface:
   type: http
-  path: /forms/chromium/convert/url
-  summary: "HTTP API on port 3000. GET /health, then POST a document to /forms/chromium/convert/url or /forms/libreoffice/convert."
+  path: /forms/chromium/convert/html
+  summary: "HTTP API on port 3000. GET /health, then POST files to /forms/chromium/convert/html or /forms/libreoffice/convert. URL conversion needs outbound access, which this install does not have."
   docs: https://gotenberg.dev/docs/getting-started/installation
   try:
     method: GET

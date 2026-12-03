@@ -17,11 +17,18 @@ schema:
       PGRST_SERVER_HOST:
         description: "Bind address. Keep 0.0.0.0 so the gateway can reach it."
         default: "0.0.0.0"
+      PGRST_DB_ANON_ROLE:
+        description: "Database role for requests without a PostgREST JWT. Amoeba already checks the caller; without it every request is refused."
     secrets:
       PGRST_DB_URI:
         description: "PostgreSQL URI, for example postgres://user:pass@host:5432/db."
         required: true
         validation_pattern: "^postgres(ql)?://"
+# PGRST_DB_URI points at a database outside the app's gateway-only network.
+# Egress lets it reach any host; `sandbox.networks` is tighter when the
+# database is in a known Docker network.
+sandbox:
+  egress: true
 # Flow guard: what calls to this app can do with data.
 flow:
   private_data: true

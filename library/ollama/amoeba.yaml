@@ -14,6 +14,21 @@ permissions:
   delete: [admin, mcp:ollama]
 resources:
   memory: 4Gi
+# Not live-tested (image too large); set from the upstream Dockerfile and docs.
+# Ollama writes its key to $HOME/.ollama (HOME is /root) at start and
+# exits if it cannot, and pulled models (hundreds of MB to GB) go there too,
+# far more than the 64 MB /tmp. Only root can write /root, so it keeps root
+# (still without capabilities) and a writable root filesystem. Egress lets
+# POST /api/pull download models. Models are lost when the container is
+# recreated.
+sandbox:
+  egress: true
+  read_only_root: false
+  run_as_root: true
+# Flow guard: cloud models and /api/push send data to ollama.com; answers
+# come from a local model, not from outsiders.
+flow:
+  sends_out: true
 interface:
   type: http
   path: /api/tags

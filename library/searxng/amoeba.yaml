@@ -12,6 +12,21 @@ permissions:
   read: [admin, mcp:searxng]
   add: [admin, mcp:searxng]
   delete: [admin, mcp:searxng]
+schema:
+    secrets:
+      SEARXNG_SECRET:
+        description: "Random secret key for SearXNG, at least 16 characters."
+        required: true
+        validation_pattern: "^.{16,}$"
+# The image writes settings.yml into /etc/searxng at start, which the
+# read-only root refuses; these settings (JSON results on) are mounted there.
+files:
+  - mount: /etc/searxng
+    description: SearXNG settings.yml
+    seed: settings
+# It queries public search engines, so it needs outbound access.
+sandbox:
+  egress: true
 # Flow guard: what calls to this app can do with data.
 flow:
   untrusted_input: true

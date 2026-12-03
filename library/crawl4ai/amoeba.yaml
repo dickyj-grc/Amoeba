@@ -14,6 +14,30 @@ permissions:
   delete: [admin, mcp:crawl4ai]
 resources:
   memory: 2Gi
+schema:
+    env:
+      CRAWL4_AI_BASE_DIRECTORY:
+        description: "Where it keeps its database and cache. Keep /tmp: $HOME is read-only."
+        default: "/tmp"
+    secrets:
+      CRAWL4AI_API_TOKEN:
+        description: "Any random string, at least 16 characters. Without it the server listens on 127.0.0.1 only and the gateway cannot reach it. Amoeba sends it for you."
+        required: true
+        validation_pattern: "^.{16,}$"
+# Amoeba checks callers and sends the server token itself.
+upstream_auth:
+  type: bearer_static
+  secret: CRAWL4AI_API_TOKEN
+# Not live-tested (image too large); set from the upstream Dockerfile and docs.
+# It crawls the web, so it needs outbound access. Its bundled Redis saves
+# to /var/lib/redis (owned by the image's user) and stops accepting writes
+# when it cannot, so the root stays writable; the image's own non-root user
+# and the rest of the sandbox stay on. Chromium's page pool needs more than
+# 256 processes and threads.
+sandbox:
+  egress: true
+  read_only_root: false
+  pids_limit: 1024
 # Flow guard: what calls to this app can do with data.
 flow:
   untrusted_input: true

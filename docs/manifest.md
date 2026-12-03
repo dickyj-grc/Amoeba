@@ -225,7 +225,7 @@ schema:
 | Field | Type | Meaning |
 |---|---|---|
 | `description` | string | Shown next to the input. |
-| `required` | bool | Default `true`. |
+| `required` | bool | Default `true`. An optional secret left empty is not set in the app's environment. |
 | `validation_pattern` | string | Regex the value must match, e.g. `^postgres(ql)?://`. |
 | `inject` | `env` or `proxy` | `env` (default) sets it in the container environment. `proxy` keeps it on the gateway and sends it as `X-Amoeba-Secret-<KEY>` per request. |
 | `file` | string | Path in the package of an age-encrypted file holding the value, decrypted at install. |
@@ -250,7 +250,7 @@ An app installed from a package runs confined, so code an AI just wrote can't do
 
 | Field | Default | Meaning |
 |---|---|---|
-| `read_only_root` | `true` | Root filesystem read-only. `/tmp`, `/run` and `/var/tmp` stay writable (in memory, 64 MB each). |
+| `read_only_root` | `true` | Root filesystem read-only. `/tmp`, `/run` and `/var/tmp` stay writable by any user (in memory, 64 MB each, files there cannot be executed directly). Point caches at them with env defaults in `schema.env` (e.g. `HOME: {default: /tmp}`), or mount config with [`files`](#files). |
 | `egress` | `false` | Outbound connections. Off, the app reaches only the gateway: no internet, no other apps. Turn on for apps that call outside APIs, browse the web, or use a database elsewhere. |
 | `run_as_root` | `false` | An image that runs as root runs as user 65534 (nobody) instead. Images with their own non-root user keep it. |
 | `pids_limit` | `256` | Most processes and threads. |

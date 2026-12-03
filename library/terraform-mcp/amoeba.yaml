@@ -24,7 +24,13 @@ schema:
       TFE_TOKEN:
         description: "Optional HCP Terraform or Terraform Enterprise token."
         required: false
-# Flow guard: what calls to this app can do with data.
+# It reads the public Terraform Registry (and HCP Terraform with a token),
+# outside the app's gateway-only network.
+sandbox:
+  egress: true
+# Flow guard: registry docs are written by outsiders. Its calls go only to
+# the registry and the configured Terraform host, so it is not marked as
+# sending out.
 flow:
   untrusted_input: true
 interface:

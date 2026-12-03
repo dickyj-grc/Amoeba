@@ -1,0 +1,12 @@
+# Amoeba's SearXNG settings: the image's defaults plus JSON results.
+# The image would write its own settings.yml into /etc/searxng, which the
+# sandbox's read-only root refuses, so this one is mounted read-only instead.
+# server.secret_key comes from the SEARXNG_SECRET secret.
+use_default_settings: true
+search:
+  formats:
+    - html
+    - json
+server:
+  # The limiter needs Valkey; Amoeba already checks and rate-limits callers.
+  limiter: false

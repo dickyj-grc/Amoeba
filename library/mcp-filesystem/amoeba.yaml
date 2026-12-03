@@ -1,14 +1,28 @@
 api_version: v1
 name: mcp-filesystem
-description: "Reference MCP filesystem server limited to /tmp inside the container. Amoeba cannot mount a host directory."
+description: "Reference MCP filesystem server, served over HTTP by Supergateway, limited to /tmp/files inside the container (about 40 MB, in memory). Amoeba cannot mount a host directory."
 author: Amoeba app library
 app:
   type: image
-  image: mcp/filesystem:latest
+  # mcp/filesystem speaks MCP over stdio only. Supergateway serves the same
+  # reference server over streamable HTTP. The server is installed with npm
+  # into /tmp at the first session (about 22 MB) and run with node, since
+  # /tmp does not allow executing files directly.
+  image: supercorp/supergateway:latest
   command:
-    - "--transport"
-    - "streamable-http"
-    - "/tmp"
+    - "--stdio"
+    # The first session installs it (one at a time: the gateway opens a
+    # session to read the tools while a client may open another); every
+    # session then runs it with node.
+    - "mkdir -p /tmp/files && until [ -f /tmp/srv/ok ]; do if mkdir /tmp/srv.lock 2>/dev/null; then npm install --silent --no-fund --no-audit --cache /tmp/npm-cache --prefix /tmp/srv @modelcontextprotocol/server-filesystem >&2 && touch /tmp/srv/ok; rm -rf /tmp/npm-cache; rmdir /tmp/srv.lock; [ -f /tmp/srv/ok ] || exit 1; else sleep 1; fi; done && exec node /tmp/srv/node_modules/@modelcontextprotocol/server-filesystem/dist/index.js /tmp/files"
+    - "--outputTransport"
+    - "streamableHttp"
+    - "--port"
+    - "${PORT}"
+    - "--stateful"
+    # Each MCP session runs its own server process; idle ones end after 5 min.
+    - "--sessionTimeout"
+    - "300000"
 placement:
   port: 3001
   cooldown_seconds: 300
@@ -19,16 +33,20 @@ permissions:
   delete: [admin, mcp:mcp-filesystem]
 schema:
     env:
-      HOST:
-        description: "Bind address. Keep 0.0.0.0 so the gateway can reach the server."
-        default: "0.0.0.0"
+      HOME:
+        description: "Home for npm and node caches. Keep /tmp: the rest of the filesystem is read-only."
+        default: "/tmp"
+# Egress only so npm can install the server when a session starts; the
+# server itself makes no network calls.
+sandbox:
+  egress: true
 # Flow guard: what calls to this app can do with data.
 flow:
   private_data: true
 interface:
   type: mcp
   path: /mcp
-  summary: "Read and write files over MCP. This install only sees the container's own /tmp, not your disk."
+  summary: "Read and write files over MCP. This install only sees the container's own /tmp/files, not your disk, and loses them when it stops."
   docs: https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem
   try:
     method: POST

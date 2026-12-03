@@ -1,6 +1,6 @@
 api_version: v1
 name: piston
-description: "Piston code execution API. GET /api/v2/runtimes is empty until runtimes are installed."
+description: "Piston code execution API. It does not start under Amoeba: it needs a privileged container to create cgroups for its isolate sandbox."
 author: Amoeba app library
 app:
   type: image
@@ -12,6 +12,10 @@ permissions:
   read: [admin, mcp:piston]
   add: [admin, mcp:piston]
   delete: [admin, mcp:piston]
+# Known not to work. Its entrypoint writes to /sys/fs/cgroup, chowns and su's
+# to its own user, and isolate needs SYS_ADMIN and namespaces: upstream runs
+# it with --privileged, which the sandbox never grants (SYS_ADMIN is refused).
+# Installing language runtimes would also need egress.
 interface:
   type: http
   path: /api/v2/runtimes
