@@ -144,6 +144,12 @@ impl AppManager {
         files::files_root(&self.config_dir())
     }
 
+    /// An app's writable data folders: `data/<app>` and `cache/<app>`.
+    fn data_dirs(&self, app: &str) -> [PathBuf; 2] {
+        let dir = self.config_dir();
+        [dir.join("data").join(app), dir.join("cache").join(app)]
+    }
+
     /// Installs or updates an app from a `.zip` package and user-supplied
     /// values. The catalog update is serialized with the internal mutex.
     pub async fn install(
@@ -187,6 +193,13 @@ impl AppManager {
         // install from overwriting the existing service's secrets.
         let current = load_catalog(&self.catalog_path)?;
         check_name_free(&app_name, current.services.get(&app_name), values.replace)?;
+        // A container someone made by hand with this name would be replaced
+        // when the app starts; refuse instead.
+        if matches!(manifest.app, AppSpec::Image { .. }) && foreign_container(&app_name).await {
+            return Err(AppManagerError::Conflict(
+                crate::lifecycle::sandbox::foreign_container_message(&app_name),
+            ));
+        }
         check_owner(&app_name, current.services.get(&app_name), &values)?;
         refuse_compose_on_apple_container(
             &manifest,
@@ -333,9 +346,13 @@ impl AppManager {
             }
         }
         let app_files_dir = self.files_root().join(app_name);
-        if app_files_dir.exists() {
-            if let Err(e) = fs::remove_dir_all(&app_files_dir) {
-                warn!(app = %app_name, "failed to remove files dir: {e}");
+        for dir in [app_files_dir]
+            .into_iter()
+            .chain(self.data_dirs(app_name))
+            .filter(|d| d.exists())
+        {
+            if let Err(e) = fs::remove_dir_all(&dir) {
+                warn!(app = %app_name, "failed to remove {}: {e}", dir.display());
             }
         }
 
@@ -353,8 +370,16 @@ impl AppManager {
     ) -> Result<(), AppManagerError> {
         let root = self.files_root();
         let app_dir = root.join(app);
-        if !keep && app_dir.exists() {
-            fs::remove_dir_all(&app_dir)?;
+        if !keep {
+            // Another app taking the name starts without the old one's files
+            // and data.
+            for dir in [app_dir.clone()]
+                .into_iter()
+                .chain(self.data_dirs(app))
+                .filter(|d| d.exists())
+            {
+                fs::remove_dir_all(&dir)?;
+            }
         }
         for (mount, seed) in seeds {
             let dir = files::mount_dir(&root, app, mount);
@@ -667,6 +692,43 @@ fn read_seeds(
         .collect()
 }
 
+/// Whether a Docker container named `name` exists that Amoeba did not make.
+/// False when there is none, or Docker cannot be asked.
+async fn foreign_container(name: &str) -> bool {
+    let Ok(output) = Command::new("docker")
+        .args([
+            "inspect",
+            "--type",
+            "container",
+            "--format",
+            "{{json .Config.Labels}}\n{{json .NetworkSettings.Networks}}",
+            name,
+        ])
+        .stderr(Stdio::null())
+        .output()
+        .await
+    else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut lines = text.lines();
+    let labels: serde_json::Value =
+        serde_json::from_str(lines.next().unwrap_or("null")).unwrap_or_default();
+    let networks: serde_json::Value =
+        serde_json::from_str(lines.next().unwrap_or("null")).unwrap_or_default();
+    let has_label = labels
+        .get(crate::lifecycle::driver::SPEC_LABEL_NAME)
+        .is_some();
+    let names = networks
+        .as_object()
+        .map(|m| m.keys().map(String::as_str).collect::<Vec<_>>())
+        .unwrap_or_default();
+    !crate::lifecycle::sandbox::made_by_amoeba(name, has_label, names.into_iter())
+}
+
 fn files_error(e: FilesError) -> AppManagerError {
     match e {
         FilesError::Invalid(m) | FilesError::TooLarge(m) => AppManagerError::Validation(m),
@@ -810,6 +872,16 @@ pub(crate) fn validate_manifest(manifest: &AppManifest) -> Result<(), AppManager
             ));
         }
         files::validate_manifest_files(&manifest.files).map_err(AppManagerError::Validation)?;
+    }
+    if !manifest.data.is_empty() {
+        if matches!(manifest.app, AppSpec::Compose { .. }) {
+            return Err(AppManagerError::Validation(
+                "data is supported for image apps; a compose app can declare its own volumes"
+                    .into(),
+            ));
+        }
+        let file_mounts: Vec<String> = manifest.files.iter().map(|f| f.mount.clone()).collect();
+        files::validate_data(&manifest.data, &file_mounts).map_err(AppManagerError::Validation)?;
     }
 
     if let Some(auth) = &manifest.upstream_auth {
@@ -1190,6 +1262,7 @@ fn build_service_config(
         flow: Some(manifest.flow_labels()),
         deployed_by: None,
         files: manifest.files.iter().map(AppFiles::to_mount).collect(),
+        data: manifest.data.clone(),
     }
 }
 
@@ -1219,20 +1292,32 @@ async fn stop_service_containers(
     apple: bool,
 ) -> Result<(), AppManagerError> {
     if service.stack_spec.is_some() {
-        let output = Command::new("docker")
-            .args(["compose", "-p", app_name, "down"])
-            .output()
-            .await?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            warn!(app = %app_name, "docker compose down failed: {stderr}");
-        }
-    } else if service.container.is_some() && !apple {
-        for cmd in [["stop", app_name].as_slice(), &["rm", "-f", app_name]].iter() {
-            let output = Command::new("docker").args(*cmd).output().await?;
+        // `rm -v` removes the containers with their anonymous volumes; the
+        // stack's named volumes stay, as `down` without `-v` keeps them.
+        for args in [
+            ["compose", "-p", app_name, "rm", "--stop", "--force", "-v"].as_slice(),
+            &["compose", "-p", app_name, "down"],
+        ] {
+            let output = Command::new("docker").args(args).output().await?;
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
-                warn!(app = %app_name, "docker {} failed: {}", cmd[0], stderr);
+                warn!(app = %app_name, "docker {} failed: {stderr}", args.join(" "));
+            }
+        }
+    } else if service.container.is_some() && !apple {
+        if foreign_container(app_name).await {
+            warn!(app = %app_name, "{}", crate::lifecycle::sandbox::foreign_container_message(app_name));
+        } else {
+            // `-v`: the image's anonymous volumes go with the container.
+            let output = Command::new("docker")
+                .args(["rm", "-f", "-v", app_name])
+                .output()
+                .await?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                if !stderr.contains("No such container") {
+                    warn!(app = %app_name, "docker rm failed: {stderr}");
+                }
             }
         }
     }
@@ -1886,7 +1971,10 @@ permissions:
         // Without a file to read, a reference would stop the app starting.
         let catalog = load_catalog(&catalog_path).unwrap();
         let svc = catalog.services.get("test-image").unwrap();
-        assert_eq!(svc.env_from_secret.get("TOKEN").unwrap(), "test-image/TOKEN");
+        assert_eq!(
+            svc.env_from_secret.get("TOKEN").unwrap(),
+            "test-image/TOKEN"
+        );
         assert!(!svc.env_from_secret.contains_key("EXTRA"));
         assert!(!svc.env_from_secret.contains_key("BLANK"));
     }
@@ -2679,6 +2767,65 @@ permissions:
 
         manager.uninstall("test-image").await.unwrap();
         assert!(!temp_dir.path().join("files/test-image").exists());
+    }
+
+    // @lat: [[deploy#App data folders]]
+    #[tokio::test]
+    async fn data_folders_are_kept_on_upgrade_and_removed_on_uninstall() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let catalog_path = temp_dir.path().join("services.json");
+        let manager = AppManager::new(&catalog_path);
+        let manifest = format!(
+            "{}data:\n  - mount: /root/.ollama\n    backup: false\n  - mount: /files\n",
+            image_manifest()
+        );
+        let package = package_zip_with_manifest(&manifest);
+        manager
+            .install(&package, token_values("package"))
+            .await
+            .unwrap();
+        let svc = &load_catalog(&catalog_path).unwrap().services["test-image"];
+        assert_eq!(svc.data.len(), 2);
+        assert!(!svc.data[0].backup && svc.data[1].backup);
+
+        // What the app wrote (the driver creates the folders at start).
+        let model = temp_dir.path().join("cache/test-image/root-.ollama/model");
+        let note = temp_dir.path().join("data/test-image/files/note");
+        for path in [&model, &note] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "x").unwrap();
+        }
+        // An upgrade of the same app keeps both.
+        manager
+            .install(&package, token_values("package"))
+            .await
+            .unwrap();
+        assert!(model.exists() && note.exists());
+        // Another app taking the name starts empty.
+        manager
+            .install(&package, token_values("upload"))
+            .await
+            .unwrap();
+        assert!(!model.exists() && !note.exists());
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+        fs::write(&note, "x").unwrap();
+        manager.uninstall("test-image").await.unwrap();
+        assert!(!temp_dir.path().join("data/test-image").exists());
+
+        // Mounts may not overlap each other or app files.
+        let overlap = format!(
+            "{}files:\n  - mount: /app\ndata:\n  - mount: /app/cache\n",
+            image_manifest()
+        );
+        let err = manager
+            .install(
+                &package_zip_with_manifest(&overlap),
+                token_values("package"),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("overlaps"), "{err}");
     }
 
     // @lat: [[deploy#App files#Changing a file]]

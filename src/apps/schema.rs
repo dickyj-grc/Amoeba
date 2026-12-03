@@ -88,6 +88,11 @@ pub struct AppManifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<AppFiles>,
 
+    /// Writable folders the app keeps across restarts and upgrades, such as
+    /// downloaded models or files its users save. Image apps only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data: Vec<crate::config::schema::DataMount>,
+
     /// What calls to the app can do with data, for the flow guard. Unset,
     /// it is derived: declared secrets mean `private_data`, and
     /// `sandbox.egress` means `untrusted_input` and `sends_out`.

@@ -1,20 +1,21 @@
 api_version: v1
 name: mcp-filesystem
-description: "Reference MCP filesystem server, served over HTTP by Supergateway, limited to /tmp/files inside the container (about 40 MB, in memory). Amoeba cannot mount a host directory."
+description: "Reference MCP filesystem server, served over HTTP by Supergateway. It reads and writes /files, a folder Amoeba keeps across restarts and includes in backups; it cannot reach your host's disk."
 author: Amoeba app library
 app:
   type: image
   # mcp/filesystem speaks MCP over stdio only. Supergateway serves the same
   # reference server over streamable HTTP. The server is installed with npm
-  # into /tmp at the first session (about 22 MB) and run with node, since
-  # /tmp does not allow executing files directly.
+  # into the /cache data folder at the first session (about 22 MB), once,
+  # and serves /files, which is kept across restarts.
   image: supercorp/supergateway:latest
   command:
     - "--stdio"
     # The first session installs it (one at a time: the gateway opens a
-    # session to read the tools while a client may open another); every
-    # session then runs it with node.
-    - "mkdir -p /tmp/files && until [ -f /tmp/srv/ok ]; do if mkdir /tmp/srv.lock 2>/dev/null; then npm install --silent --no-fund --no-audit --cache /tmp/npm-cache --prefix /tmp/srv @modelcontextprotocol/server-filesystem >&2 && touch /tmp/srv/ok; rm -rf /tmp/npm-cache; rmdir /tmp/srv.lock; [ -f /tmp/srv/ok ] || exit 1; else sleep 1; fi; done && exec node /tmp/srv/node_modules/@modelcontextprotocol/server-filesystem/dist/index.js /tmp/files"
+    # session to read the tools while a client may open another; a lock left
+    # by a killed install is cleared after 5 minutes); every session then
+    # runs it with node.
+    - "find /cache/srv.lock -maxdepth 0 -mmin +5 -exec rmdir {} \\; 2>/dev/null; until [ -f /cache/srv/ok ]; do if mkdir /cache/srv.lock 2>/dev/null; then npm install --silent --no-fund --no-audit --cache /tmp/npm-cache --prefix /cache/srv @modelcontextprotocol/server-filesystem >&2 && touch /cache/srv/ok; rm -rf /tmp/npm-cache; rmdir /cache/srv.lock; [ -f /cache/srv/ok ] || exit 1; else sleep 1; fi; done && exec node /cache/srv/node_modules/@modelcontextprotocol/server-filesystem/dist/index.js /files"
     - "--outputTransport"
     - "streamableHttp"
     - "--port"
@@ -43,10 +44,18 @@ sandbox:
 # Flow guard: what calls to this app can do with data.
 flow:
   private_data: true
+# /cache keeps the npm install across restarts; /files is what the server
+# serves and users save, so it is kept and backed up.
+data:
+  - mount: /cache
+    description: The installed filesystem server.
+    backup: false
+  - mount: /files
+    description: The files the server reads and writes.
 interface:
   type: mcp
   path: /mcp
-  summary: "Read and write files over MCP. This install only sees the container's own /tmp/files, not your disk, and loses them when it stops."
+  summary: "Read and write files over MCP in /files, which Amoeba keeps and backs up. It does not see your host's disk."
   docs: https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem
   try:
     method: POST

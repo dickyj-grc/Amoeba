@@ -27,6 +27,10 @@ pub enum Unlock {
 /// Zips `dir` (skipping `exclude`, e.g. the output file itself) and
 /// encrypts it for `key`. Returns the encrypted bytes and the file count.
 // @lat: [[ops#Backup and restore]]
+/// The top-level folder left out of every backup: apps' data folders with
+/// `backup: false`.
+pub const CACHE_DIR: &str = "cache";
+
 pub fn create(dir: &Path, exclude: Option<&Path>, key: Key) -> Result<(Vec<u8>, usize), String> {
     if !dir.is_dir() {
         return Err(format!("{} is not a directory", dir.display()));
@@ -61,6 +65,11 @@ pub fn create(dir: &Path, exclude: Option<&Path>, key: Key) -> Result<(Vec<u8>, 
                 .as_ref()
                 .is_some_and(|x| path.canonicalize().ok().as_ref() == Some(x))
             {
+                continue;
+            }
+            // Apps' data folders marked `backup: false` (models, package
+            // caches) live here and can be downloaded again.
+            if current == dir && entry.file_name() == CACHE_DIR {
                 continue;
             }
             let rel = path
@@ -258,6 +267,29 @@ mod tests {
     }
 
     // @lat: [[ops#Backup and restore#Unreadable without the key]]
+    #[test]
+    fn app_caches_are_left_out() {
+        let src = state_dir();
+        std::fs::create_dir_all(src.path().join("cache/ollama/models")).unwrap();
+        std::fs::write(src.path().join("cache/ollama/models/big"), "x").unwrap();
+        std::fs::create_dir_all(src.path().join("data/fs/files")).unwrap();
+        std::fs::write(src.path().join("data/fs/files/note"), "keep").unwrap();
+        let (bytes, _) = create(src.path(), None, Key::Passphrase("pw-123456".into())).unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        restore(
+            &bytes,
+            Unlock::Passphrase("pw-123456".into()),
+            dst.path(),
+            true,
+        )
+        .unwrap();
+        assert!(!dst.path().join("cache").exists());
+        assert_eq!(
+            std::fs::read_to_string(dst.path().join("data/fs/files/note")).unwrap(),
+            "keep"
+        );
+    }
+
     #[test]
     fn a_backup_cannot_be_read_without_the_key() {
         let src = state_dir();

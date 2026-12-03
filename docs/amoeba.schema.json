@@ -162,10 +162,25 @@
         "required": ["mount"],
         "additionalProperties": false,
         "properties": {
-          "mount": { "type": "string", "pattern": "^/[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$", "description": "Absolute path inside the container, e.g. /scripts. Not on or under /proc, /sys, /dev, /tmp, /run or /var/tmp." },
+          "mount": { "type": "string", "pattern": "^(/(?!\\.\\.?(/|$))[A-Za-z0-9_.-]+)+$", "description": "Absolute path inside the container, e.g. /scripts. Not on or under /proc, /sys, /dev, /tmp, /run or /var/tmp." },
           "description": { "type": "string" },
           "seed": { "type": "string", "description": "A folder in the package copied in on first install. An upgrade of the same app keeps the files already there." },
           "max_bytes": { "type": "integer", "minimum": 1, "maximum": 67108864, "default": 1048576, "description": "Most bytes the folder may hold." }
+        }
+      }
+    },
+    "data": {
+      "type": "array",
+      "maxItems": 8,
+      "description": "Writable folders the app keeps across restarts, recreations and upgrades: downloaded models, installed packages, files its users save. Removed on uninstall; another app taking the name starts empty. Image apps only.",
+      "items": {
+        "type": "object",
+        "required": ["mount"],
+        "additionalProperties": false,
+        "properties": {
+          "mount": { "type": "string", "pattern": "^(/(?!\\.\\.?(/|$))[A-Za-z0-9_.-]+)+$", "description": "Absolute path inside the container, e.g. /root/.ollama. Not on or under /proc, /sys, /dev, /tmp, /run or /var/tmp, and not on, inside or around a files mount." },
+          "description": { "type": "string" },
+          "backup": { "type": "boolean", "default": true, "description": "Include it in amoeba-admin backup. Set false for what downloads again, such as models and package caches." }
         }
       }
     },

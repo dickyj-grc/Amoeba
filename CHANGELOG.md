@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### App data folders, and Amoeba keeps to its own containers
+
+- **Manifest `data`**: writable folders an app keeps across restarts, recreations and upgrades (models, packages, users' files), removed on uninstall. `backup: false` keeps them under `cache/`, which `amoeba-admin backup` leaves out.
+- libretranslate, whisper-asr, ollama and mcp-fetch keep their downloads; mcp-filesystem keeps the files it serves (backed up) instead of losing them whenever it stopped.
+- **Amoeba removes or replaces only containers it made.** Installing over the name of a container made by hand is refused (409); before, it was force-removed when the app started. Uninstall leaves such a container alone too.
+- **Anonymous volumes go with the container** on uninstall and when a changed spec recreates it, instead of piling up.
+
 ### Personal tokens for every user
 
 - **`POST /auth/mcp-token`** replaces `POST /admin/mcp-token`: any signed-in user can make a token for the CLI and `/mcp`, not only admins. The console's CLI & MCP dialog offers three kinds:

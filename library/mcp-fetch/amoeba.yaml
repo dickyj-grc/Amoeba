@@ -41,6 +41,11 @@ sandbox:
 flow:
   untrusted_input: true
   sends_out: true
+# uvx's installed packages, so a restart does not install them again.
+data:
+  - mount: /root/.cache
+    description: Installed Python packages (uv cache).
+    backup: false
 interface:
   type: mcp
   path: /mcp

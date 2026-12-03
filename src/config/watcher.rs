@@ -89,6 +89,16 @@ pub fn validate_service_access(name: &str, svc: &ServiceConfig) -> Result<(), St
 /// `files` folders are mounted by the single-container drivers only, and
 /// each needs a safe path and a folder name of its own.
 fn validate_files(name: &str, svc: &ServiceConfig) -> Result<(), String> {
+    if !svc.data.is_empty() {
+        if svc.container.is_none() {
+            return Err(format!(
+                "service '{name}' declares data, which only single-container services support"
+            ));
+        }
+        let file_mounts: Vec<String> = svc.files.iter().map(|f| f.mount.clone()).collect();
+        crate::apps::files::validate_data(&svc.data, &file_mounts)
+            .map_err(|e| format!("service '{name}': {e}"))?;
+    }
     if svc.files.is_empty() {
         return Ok(());
     }

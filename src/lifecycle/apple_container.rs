@@ -211,6 +211,16 @@ impl AppleContainerDriver {
                 ));
             }
         }
+        for mount in &self.files.data {
+            let root = self.files.data_root(mount);
+            let root = std::path::absolute(&root).unwrap_or(root);
+            args.push("--mount".into());
+            args.push(format!(
+                "type=bind,source={},target={}",
+                root.join(&self.files.app).join(mount.id()).display(),
+                mount.mount
+            ));
+        }
         if let Some(cpus) = self.cpu_cores {
             args.push("-c".into());
             args.push(cpus.to_string());
@@ -383,12 +393,22 @@ mod tests {
                 description: String::new(),
                 max_bytes: None,
             }],
+            data: vec![crate::config::schema::DataMount {
+                mount: "/root/.cache".into(),
+                description: String::new(),
+                backup: true,
+            }],
         });
         let args = driver.run_args(&HashMap::new(), None);
         let at = args.iter().position(|a| a == "--mount").unwrap();
         assert_eq!(
             args[at + 1],
             "type=bind,source=/Users/me/.amoeba/files/web/app-sql,target=/app/sql,readonly"
+        );
+        // Data folders are writable, under data/ when backed up.
+        assert_eq!(
+            args[at + 3],
+            "type=bind,source=/Users/me/.amoeba/data/web/root-.cache,target=/root/.cache"
         );
     }
 

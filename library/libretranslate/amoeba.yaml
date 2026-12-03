@@ -33,6 +33,12 @@ sandbox:
 # Flow guard: egress only downloads models; translation runs locally and
 # sends nothing out.
 flow: {}
+# Downloaded language models, kept across restarts and upgrades (not backed
+# up: they download again).
+data:
+  - mount: /home/libretranslate/.local
+    description: Downloaded language models.
+    backup: false
 interface:
   type: http
   path: /translate

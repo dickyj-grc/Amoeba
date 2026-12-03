@@ -29,6 +29,11 @@ sandbox:
 # come from a local model, not from outsiders.
 flow:
   sends_out: true
+# Pulled models (GBs) and the server key, kept across restarts and upgrades.
+data:
+  - mount: /root/.ollama
+    description: Pulled models and the server key.
+    backup: false
 interface:
   type: http
   path: /api/tags

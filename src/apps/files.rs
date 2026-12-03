@@ -40,6 +40,18 @@ fn is_safe_part(part: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
+/// A mount path part: like [`is_safe_part`], but a leading `.` is fine
+/// (`/root/.ollama`, `~/.cache`); only `.` and `..` are refused.
+fn is_safe_mount_part(part: &str) -> bool {
+    part != "."
+        && part != ".."
+        && !part.is_empty()
+        && part.len() <= 128
+        && part
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
 /// Checks a mount path: absolute, plain parts, not `/` or a reserved path.
 pub fn validate_mount(mount: &str) -> Result<(), String> {
     let Some(rest) = mount.strip_prefix('/') else {
@@ -49,9 +61,9 @@ pub fn validate_mount(mount: &str) -> Result<(), String> {
     if rest.is_empty() {
         return Err("files cannot be mounted on /".into());
     }
-    if mount.len() > 128 || !rest.split('/').all(is_safe_part) {
+    if mount.len() > 128 || !rest.split('/').all(is_safe_mount_part) {
         return Err(format!(
-            "files mount '{mount}' may use only letters, digits, '_', '-' and '.' in each part"
+            "mount '{mount}' may use only letters, digits, '_', '-' and '.' in each part, and no '.' or '..'"
         ));
     }
     let normalized = format!("/{rest}");
@@ -92,6 +104,57 @@ pub fn validate_manifest_files(files: &[crate::apps::schema::AppFiles]) -> Resul
         }
     }
     Ok(())
+}
+
+/// Checks a manifest's `data` folders: count, mount paths, distinct folder
+/// names, and no mount on, inside or around another `files` or `data` one.
+pub fn validate_data(
+    data: &[crate::config::schema::DataMount],
+    files: &[String],
+) -> Result<(), String> {
+    if data.len() > MAX_MOUNTS {
+        return Err(format!("at most {MAX_MOUNTS} data entries"));
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut paths: Vec<String> = files.iter().map(|m| normalize(m)).collect();
+    for entry in data {
+        validate_mount(&entry.mount)?;
+        if !ids.insert(entry.id()) {
+            return Err(format!(
+                "data mount '{}' clashes with another entry (both are stored as '{}')",
+                entry.mount,
+                entry.id()
+            ));
+        }
+        let path = normalize(&entry.mount);
+        if let Some(other) = paths.iter().find(|p| nested(p, &path)) {
+            return Err(format!(
+                "data mount '{}' overlaps the mount '{other}'",
+                entry.mount
+            ));
+        }
+        paths.push(path);
+    }
+    Ok(())
+}
+
+fn normalize(mount: &str) -> String {
+    format!("/{}", mount.trim_matches('/'))
+}
+
+/// Whether one path is the other or inside it.
+fn nested(a: &str, b: &str) -> bool {
+    a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
+}
+
+/// Creates a data folder: its root (`data` or `cache`) owner-only, the
+/// folder itself writable by any user, since the container's user (an
+/// image's own, 65534, or root) must write to it.
+pub fn ensure_data_dir(root: &Path, dir: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(root)?;
+    set_mode(root, 0o700)?;
+    fs::create_dir_all(dir)?;
+    set_mode(dir, 0o777)
 }
 
 /// Checks a file path relative to its folder and splits it into parts.
@@ -426,15 +489,7 @@ mod tests {
             assert!(validate_mount(ok).is_ok(), "{ok}");
         }
         for bad in [
-            "scripts",
-            "/",
-            "/proc",
-            "/proc/x",
-            "/tmp/x",
-            "/run",
-            "/a/../b",
-            "/a/.hidden",
-            "/a b",
+            "scripts", "/", "/proc", "/proc/x", "/tmp/x", "/run", "/a/../b", "/a/./b", "/a b",
             "/a//b",
         ] {
             assert!(validate_mount(bad).is_err(), "{bad}");

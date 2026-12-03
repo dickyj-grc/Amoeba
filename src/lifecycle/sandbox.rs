@@ -30,6 +30,26 @@ pub fn gateway_container() -> Option<String> {
         })
 }
 
+/// Whether a container named after app `app` was made by Amoeba: it carries
+/// the spec label, or sits on a network Amoeba gives its apps (containers
+/// from before the label). Amoeba never removes or replaces a container
+/// that fails this, such as one a person made by hand with the same name.
+pub fn made_by_amoeba<'a>(
+    app: &str,
+    has_spec_label: bool,
+    mut networks: impl Iterator<Item = &'a str>,
+) -> bool {
+    let own = network_name(app);
+    has_spec_label || networks.any(|n| n == own || n == "amoeba-net" || n == EGRESS_NETWORK)
+}
+
+/// The refusal for a container Amoeba did not make.
+pub fn foreign_container_message(name: &str) -> String {
+    format!(
+        "a Docker container named '{name}' already exists and was not made by Amoeba; remove or rename it, or install the app under another name"
+    )
+}
+
 /// Where Docker finds the gateway's app files root (`<config dir>/files`).
 /// The gateway may itself run in a container, where its own paths mean
 /// nothing to the Docker host, so the root is found through its mounts.
@@ -44,16 +64,15 @@ pub enum FilesSource {
 }
 
 impl FilesSource {
-    /// The Docker mount of one app folder (`<app>/<id>` under the root),
-    /// read-only.
-    pub fn mount(&self, folder: &str, target: &str) -> bollard::models::Mount {
+    /// The Docker mount of one app folder (`<app>/<id>` under the root).
+    pub fn mount(&self, folder: &str, target: &str, read_only: bool) -> bollard::models::Mount {
         use bollard::models::{Mount, MountTypeEnum, MountVolumeOptions};
         match self {
             FilesSource::Volume { name, prefix } => Mount {
                 target: Some(target.to_string()),
                 source: Some(name.clone()),
                 typ: Some(MountTypeEnum::VOLUME),
-                read_only: Some(true),
+                read_only: Some(read_only),
                 volume_options: Some(MountVolumeOptions {
                     no_copy: Some(true),
                     subpath: Some(
@@ -71,7 +90,7 @@ impl FilesSource {
                 target: Some(target.to_string()),
                 source: Some(root.join(folder).to_string_lossy().into_owned()),
                 typ: Some(MountTypeEnum::BIND),
-                read_only: Some(true),
+                read_only: Some(read_only),
                 ..Default::default()
             },
         }
@@ -112,8 +131,16 @@ pub async fn files_source(
     docker: &bollard::Docker,
     files_root: &std::path::Path,
 ) -> Result<FilesSource, String> {
-    static SOURCE: std::sync::OnceLock<FilesSource> = std::sync::OnceLock::new();
-    if let Some(source) = SOURCE.get() {
+    // Once per root (files, data, cache) for the life of the process.
+    static SOURCES: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<std::path::PathBuf, FilesSource>>,
+    > = std::sync::OnceLock::new();
+    let sources = SOURCES.get_or_init(Default::default);
+    if let Some(source) = sources
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(files_root)
+    {
         return Ok(source.clone());
     }
     let source = match gateway_container() {
@@ -150,7 +177,10 @@ pub async fn files_source(
             ));
         }
     }
-    let _ = SOURCE.set(source.clone());
+    sources
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(files_root.to_path_buf(), source.clone());
     Ok(source)
 }
 
@@ -336,7 +366,7 @@ mod tests {
                 prefix: "files".into()
             }
         );
-        let mount = source.mount("web/scripts", "/scripts");
+        let mount = source.mount("web/scripts", "/scripts", true);
         assert_eq!(
             mount.volume_options.unwrap().subpath.as_deref(),
             Some("files/web/scripts")
@@ -358,10 +388,27 @@ mod tests {
         };
         let source = files_source_from_mounts(root, &[socket.clone(), bind]).unwrap();
         assert_eq!(
-            source.mount("web/scripts", "/scripts").source.as_deref(),
+            source
+                .mount("web/scripts", "/scripts", true)
+                .source
+                .as_deref(),
             Some("/srv/amoeba/config/files/web/scripts")
         );
         assert_eq!(files_source_from_mounts(root, &[socket]), None);
+    }
+
+    // @lat: [[gateway#Sandbox#Only its own containers]]
+    #[test]
+    fn only_containers_amoeba_made_count_as_its_own() {
+        assert!(made_by_amoeba("web", true, std::iter::empty()));
+        // From before the spec label: on an Amoeba network.
+        assert!(made_by_amoeba("web", false, ["amoeba-net"].into_iter()));
+        assert!(made_by_amoeba("web", false, ["amoeba-app-web"].into_iter()));
+        // Made by hand, on the default bridge or none.
+        assert!(!made_by_amoeba("web", false, ["bridge"].into_iter()));
+        assert!(!made_by_amoeba("web", false, std::iter::empty()));
+        // Another app's network does not make it this app's.
+        assert!(!made_by_amoeba("web", false, ["amoeba-app-db"].into_iter()));
     }
 
     #[test]
