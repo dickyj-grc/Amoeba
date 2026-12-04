@@ -1,0 +1,65 @@
+name: Library apps
+
+# Checks every library app a pull request adds or changes, then runs each one
+# in the sandbox through a gateway built from the pull request.
+# The same steps run locally: scripts/check-library-app.sh <id>.
+
+on:
+  pull_request:
+    paths:
+      - "library/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: library-apps-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Find changed apps
+        id: changed
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags origin "$BASE_REF"
+          apps=""
+          for id in $(git diff --name-only "origin/$BASE_REF...HEAD" -- library/ \
+                      | awk -F/ 'NF > 2 { print $2 }' | sort -u); do
+            # A removed app has nothing to run.
+            if [ -f "library/$id/amoeba.yaml" ]; then apps="$apps $id"; fi
+          done
+          apps="${apps# }"
+          echo "apps=$apps" >> "$GITHUB_OUTPUT"
+          echo "Changed library apps: ${apps:-none}"
+
+      - name: Check manifests
+        env:
+          APPS: ${{ steps.changed.outputs.apps }}
+        run: |
+          cargo build -q --bin amoeba-admin
+          # The whole library: index entries, folders, ids.
+          ./target/debug/amoeba-admin check-app --all
+          for id in $APPS; do
+            ./target/debug/amoeba-admin check-app "library/$id"
+          done
+
+      - name: Run changed apps in the sandbox
+        if: steps.changed.outputs.apps != ''
+        env:
+          APPS: ${{ steps.changed.outputs.apps }}
+        run: |
+          # shellcheck disable=SC2086
+          scripts/check-library-app.sh --no-checker $APPS

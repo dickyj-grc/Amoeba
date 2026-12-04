@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Adding a library app is an easy first contribution
+
+- **`amoeba-admin check-app library/<id>`** (or `--all`) checks an app package: errors for what an install or the library test would refuse, warnings for an unpinned image, `egress` without `flow`, a relaxed sandbox without a comment, and no `interface.try`.
+- **`scripts/check-library-app.sh <id>`** builds the gateway, installs the app from the library in the sandbox and sends its sample request. CI runs it on pull requests that change `library/`.
+- **`docs/library-apps.md`**: a one-page guide. Plus issue forms, a pull request template and a Code of Conduct.
+- `Dockerfile.mcp` now copies `build.rs`, which the library bundle needs.
 ### Quick start tested on every pull request; Claude configs use released builds
 
 - **Quick start smoke test** (`.github/workflows/quickstart.yml`, `scripts/smoke-quickstart.sh`): runs the README's one-line install against the image built from the pull request, signs in, installs Lightpanda from the library, lets it sleep and calls its `markdown` tool through `/mcp` with a Use apps token. Developers can run the script against local Docker.

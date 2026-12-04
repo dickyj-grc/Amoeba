@@ -1,0 +1,60 @@
+name: New library app
+description: Suggest an app for the App library, or claim one you will add.
+title: "Library app: "
+labels: [library-app]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Library apps are one-click installs of published images. Adding one is a good first pull request: see [docs/library-apps.md](https://github.com/dickyj-grc/Amoeba/blob/main/docs/library-apps.md).
+  - type: input
+    id: name
+    attributes:
+      label: App name
+      placeholder: IT Tools
+    validations:
+      required: true
+  - type: input
+    id: image
+    attributes:
+      label: Image
+      description: The published image, ideally with a version tag.
+      placeholder: ghcr.io/owner/app:1.2.3
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What it does
+      description: One or two sentences, and why it is useful behind Amoeba.
+    validations:
+      required: true
+  - type: input
+    id: port
+    attributes:
+      label: Port
+      description: The port the app listens on inside the container.
+      placeholder: "8080"
+  - type: textarea
+    id: secrets
+    attributes:
+      label: Settings and secrets it needs
+      description: API keys, passwords, URLs. Leave empty if none.
+  - type: dropdown
+    id: internet
+    attributes:
+      label: Does it need the internet?
+      description: Library apps run without outbound access unless they need it.
+      options:
+        - "No"
+        - Yes, to download models or packages
+        - Yes, it calls a SaaS API or fetches web pages
+        - Not sure
+    validations:
+      required: true
+  - type: checkboxes
+    id: pr
+    attributes:
+      label: Contribution
+      options:
+        - label: I would like to open the pull request for this app myself.

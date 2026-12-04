@@ -5,6 +5,7 @@
 ## Docs
 
 - [amoeba.yaml manifest reference](https://github.com/dickyj-grc/Amoeba/blob/main/docs/manifest.md): every field, validation rule and example for describing an app to Amoeba.
+- [Adding a library app](https://github.com/dickyj-grc/Amoeba/blob/main/docs/library-apps.md): add a ready-made app to the App library and check it with `amoeba-admin check-app`.
 - [amoeba.yaml JSON Schema](https://raw.githubusercontent.com/dickyj-grc/Amoeba/main/docs/amoeba.schema.json): the same rules, machine-readable.
 - [amoeba-mcp](https://github.com/dickyj-grc/Amoeba/blob/main/docs/mcp-server.md): MCP server for deploying and managing services on Amoeba.
 - [MCP compatibility](https://github.com/dickyj-grc/Amoeba/blob/main/docs/compatibility.md): which MCP spec revisions each endpoint speaks, conformance results, and supported AI clients.

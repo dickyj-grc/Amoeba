@@ -145,7 +145,43 @@ Each runs under the default sandbox ([[gateway#Sandbox]]) and relaxes only what 
 
 `docs/manifest.md` documents every `amoeba.yaml` field for people and AI tools, with `docs/amoeba.schema.json` as its machine-readable form, linked from the README and listed in `llms.txt`.
 
-A test walks every bundled manifest against the schema and fails when a manifest uses a key the schema lacks, so new fields cannot ship undocumented. `docs/index.md` makes `docs/` ready to serve with GitHub Pages.
+A test walks every bundled manifest against the schema ([[src/apps/check.rs#schema_problems]], shared with the checker) and fails when a manifest uses a key the schema lacks, so new fields cannot ship undocumented. `docs/index.md` makes `docs/` ready to serve with GitHub Pages.
+
+### Checking a library app
+
+`amoeba-admin check-app library/<id>` (or `--all`) checks a package before review, with errors that exit 1 and warnings that only print. `docs/library-apps.md` is the contributor guide.
+
+[[src/apps/check.rs#check_package]] reads the folder from disk, so a new app is checked without a rebuild. In this repository it also finds the package's index entry ([[src/apps/check.rs#find_repo_root]]). [[src/apps/check.rs#check_all]] checks every index entry plus the library as a whole.
+
+#### Errors
+
+What an install, the build or the library test would refuse: the manifest does not parse, fails [[src/apps/manager.rs#validate_manifest]] or uses a key missing from `docs/amoeba.schema.json`.
+
+Seed folders are read with the install's own [[src/apps/files.rs#seed_files]] and must hold files; a compose app's compose file must exist.
+
+#### Index entry
+
+A folder under `library/` needs an index entry whose `package` names it and whose `id` is the folder name. Its manifest needs an `interface`, a lowercase name, and an image listed in the entry's `images`.
+
+A library compose app must name its file `compose.yaml`, the only one `build.rs` bundles. `--all` also reports duplicate ids and folders missing from the index.
+
+#### Warnings
+
+What a reviewer would ask about: an image with no tag or `:latest`, `sandbox.egress` without a `flow` block, and no `interface.try`.
+
+`read_only_root: false` or `run_as_root: true` without a YAML comment on the line or above it in its block ([[src/apps/check.rs#has_comment_for]]) also warns. Most library apps use `:latest` today, so that stays a warning.
+
+#### Whole library
+
+A test runs the checker over the real library, so every bundled app passes it with at most warnings.
+
+### Sandbox run in CI
+
+`.github/workflows/library-apps.yml` runs on pull requests that touch `library/`. It checks the changed apps, then runs each one in the sandbox with `scripts/check-library-app.sh`.
+
+The script builds the gateway image from the checkout and starts it like the quick start (container `amoeba-libcheck`, volume `amoeba-libcheck-data`, the Docker socket, `AMOEBA_BOOTSTRAP=1`, `AMOEBA_SELF_CONTAINER`). It signs in as admin with `/etc/amoeba/admin-password` and installs each app from the library under its id, with dummy values for required settings and secrets.
+
+It sends the app's `interface.try` through `/v1/<id>/…`, retrying while it answers 503 (up to 300 s). An app passes when the answer is not a 5xx and its container is still running; a failure prints `GET /admin/apps/<id>` and `docker logs <id>`. Images over 2 GB compressed (`docker manifest inspect`) are skipped with a notice. It removes only what it created: apps, gateway, volume, networks and images it pulled or built.
 
 ### Console library tab
 
