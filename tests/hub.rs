@@ -289,3 +289,32 @@ async fn the_hub_needs_a_token() {
             .contains("/.well-known/oauth-protected-resource/mcp/hub")
     );
 }
+
+#[tokio::test]
+async fn the_hub_refuses_a_foreign_origin() {
+    let hub = spawn().await;
+    let token = local_engine(SECRET)
+        .issue_token(
+            "alice",
+            None,
+            &["analyst".to_string()],
+            std::time::Duration::from_secs(600),
+        )
+        .unwrap();
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{}{}", hub.port, hub::HUB_PATH);
+    for (origin, status) in [
+        ("http://evil.example.com", 403),
+        ("http://localhost:6274", 200),
+    ] {
+        let res = client
+            .post(&url)
+            .bearer_auth(&token)
+            .header("origin", origin)
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"ping"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), status, "{origin}");
+    }
+}

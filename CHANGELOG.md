@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### MCP conformance in CI
+
+- **The official MCP conformance suite runs on every pull request** against `/mcp` and `/mcp/hub`. Spec 2025-11-25 is required, with a checked baseline; 2026-07-28 runs too but does not block, since Amoeba does not speak it yet. Results and supported AI clients: `docs/compatibility.md`.
+- **`/mcp` and `/mcp/hub` refuse a foreign `Origin` with 403** (the spec's DNS-rebinding rule). Allowed: no `Origin` (native and server-side clients), loopback origins, and the gateway's public URL.
+- **`/mcp` answers an unknown tool with JSON-RPC error -32602**, as the hub does, instead of a tool result.
+
 ### App data folders, and Amoeba keeps to its own containers
 
 - **Manifest `data`**: writable folders an app keeps across restarts, recreations and upgrades (models, packages, users' files), removed on uninstall. `backup: false` keeps them under `cache/`, which `amoeba-admin backup` leaves out.
