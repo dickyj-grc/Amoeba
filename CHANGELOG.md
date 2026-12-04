@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Quick start tested on every pull request; Claude configs use released builds
+
+- **Quick start smoke test** (`.github/workflows/quickstart.yml`, `scripts/smoke-quickstart.sh`): runs the README's one-line install against the image built from the pull request, signs in, installs Lightpanda from the library, lets it sleep and calls its `markdown` tool through `/mcp` with a Use apps token. Developers can run the script against local Docker.
+- **Claude Desktop examples** run `amoeba-mcp` from the binary installer or the `ghcr.io/dickyj-grc/amoeba-mcp` image, with a Deploy token, instead of a source build and an admin token. `docs/mcp-server.md` also shows how to connect Claude to `/mcp` with a Use apps token.
+
 ### App data folders, and Amoeba keeps to its own containers
 
 - **Manifest `data`**: writable folders an app keeps across restarts, recreations and upgrades (models, packages, users' files), removed on uninstall. `backup: false` keeps them under `cache/`, which `amoeba-admin backup` leaves out.

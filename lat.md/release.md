@@ -63,3 +63,46 @@ It installs Docker from Docker's apt repository when `docker compose` is missing
 `scripts/install-binaries.sh` is a POSIX `sh` installer that picks the target from `uname`, downloads the tarball and its `.sha256`, checks it and installs the three binaries.
 
 `AMOEBA_VERSION` selects the release (`latest` by default, or an exact version such as `0.1.8`) and `AMOEBA_INSTALL_DIR` the directory (default `/usr/local/bin` if writable, else `~/.local/bin`).
+
+## Quick start smoke test
+
+Every pull request and push to `main` runs the README's quick-start one-liner against the gateway image built from that commit, then calls an app through `/mcp`.
+
+`.github/workflows/quickstart.yml` builds the image with Buildx (GitHub Actions cache, also reading the release build's amd64 cache), loads it as `ghcr.io/dickyj-grc/amoeba:smoke` and runs `scripts/smoke-quickstart.sh`. A developer runs the same script against local Docker; without `SMOKE_SKIP_BUILD=1` it builds the image itself.
+
+### Same command as the README
+
+The script reads the one-liner from `README.md` and changes only its URL, to `file://` of the checkout's `docker-compose.quickstart.yml`. So a broken README line or compose file fails the job.
+
+It sets `AMOEBA_VERSION=smoke`, the pin the compose file already documents. Compose pulls only missing images and this tag exists only locally, so the published image is never used. No README or compose change was needed.
+
+### Steps
+
+What the script checks, in order, as a user would do it.
+
+1. Wait for `/healthz` and `/readyz`.
+2. Read the admin password with `docker logs amoeba 2>&1 | grep password` and sign in (`POST /auth/login`).
+3. Install `lightpanda-mcp` from the library as `smoke-lightpanda` (its own name, so a local `lightpanda` is never touched). Wait until `GET /admin/apps/<name>` says `ready`.
+4. Set the app's cooldown to 10 s (`PATCH /admin/apps/<name>/settings`) and wait until it sleeps.
+5. Give `admin` the role `mcp:smoke-lightpanda` and sign in again. A Use apps token drops `admin`, so without it the token reaches nothing ([[gateway#Personal tokens]]).
+6. Make a `use` token (`POST /auth/mcp-token`) and check it carries the app role and not `admin`.
+7. Over `POST /mcp`: `initialize`, then `tools/list` until `smoke-lightpanda__*` tools appear. This list wakes the sleeping app: the cold start.
+8. `tools/call smoke-lightpanda__markdown` on `https://example.com/` and check the page text came back (it links to `iana.org/`).
+
+The flow guard stays at its default (`enforce`): Lightpanda reads untrusted input and sends out but holds no private data, so its calls are never refused. Install pins the app's tools, so they are listed as approved; no approval step is needed.
+
+The app is put to sleep first because install already starts it once, to pin its tools. A `tools/list` sent while install is still preparing the app gets a 503, and the gateway keeps that failed list for about a minute.
+
+### Cleanup
+
+On failure it prints `docker logs` of the gateway and the app. It always uninstalls the app, then removes the containers, the data volume and the app network.
+
+It refuses to start when an `amoeba` container or the `amoeba_amoeba-data` volume exists, so it never touches a real install. The `amoeba-net` network, the Lightpanda image and the gateway image are removed only if the script created them. `SMOKE_KEEP=1` leaves everything running.
+
+## Client configs
+
+The docs connect Claude with released artifacts and the narrowest token, never a source build or a full admin token.
+
+`docs/mcp-server.md` and `examples/claude-desktop-mcp-config.json` run `amoeba-mcp` from the binary installer or the `ghcr.io/dickyj-grc/amoeba-mcp` image, with a Deploy token ([[gateway#Personal tokens#Deploy tokens]]). The image joins `amoeba-net`, where the gateway is its default `http://amoeba:8080`.
+
+To use the apps, Claude connects to `/mcp` with a Use apps token: Claude Code with `claude mcp add --transport http`, Claude Desktop through the `mcp-remote` stdio bridge. A public HTTPS gateway can be a Claude custom connector at `/mcp/hub` with OAuth instead.

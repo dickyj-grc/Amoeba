@@ -2,7 +2,7 @@
 
 The `amoeba-mcp` server lets AI agents (Claude, ChatGPT, Gemini) deploy and manage microservices on an Amoeba gateway through the [Model Context Protocol](https://modelcontextprotocol.io/) (MCP).
 
-To *use* services that are already installed, register the gateway itself once. `POST /mcp` on the gateway lists those services' tools and runs them. For this dev stack that URL is `http://127.0.0.1:8064/mcp`, with the admin JWT in an `Authorization: Bearer` header. The program described below does not list those tools; it only deploys and administers.
+To *use* the apps that are already installed, connect Claude to the gateway's own `/mcp` instead ([below](#use-the-installed-apps-from-claude)). `amoeba-mcp` does not list those apps' tools; it only deploys and manages apps.
 
 ## How it works
 
@@ -24,57 +24,64 @@ The MCP server is launched by the AI client as a subprocess. It communicates via
 
 ## Quick start
 
-### 1. Build
+### 1. Get a Deploy token
+
+In the console, open **CLI & MCP**, choose **Deploy**, pick a lifetime and create the token. It is shown once.
+
+A Deploy token carries only the `deployer` role. It can install, build, configure and remove the apps it deployed, and nothing else: no users, other people's apps, tokens, sign-ins or tool approval. It expires after at most 90 days; make a new one then. Do not give `amoeba-mcp` a Full admin token.
+
+### 2. Install amoeba-mcp
+
+Pick one.
+
+**Binary** (macOS on Apple Silicon, Linux x86_64 and aarch64). Every release carries it; the installer checks the checksum:
 
 ```bash
-cargo build --release --bin amoeba-mcp
+curl -fsSL https://raw.githubusercontent.com/dickyj-grc/Amoeba/main/scripts/install-binaries.sh | sh
 ```
 
-The binary is at `target/release/amoeba-mcp`.
+It installs `amoeba`, `amoeba-mcp` and `amoeba-admin` to `/usr/local/bin` when that is writable, else to `~/.local/bin`, and prints the directory. Set `AMOEBA_VERSION` (e.g. `0.1.8`) for a specific release and `AMOEBA_INSTALL_DIR` for another directory.
 
-### 2. Configure environment
+**Docker image** `ghcr.io/dickyj-grc/amoeba-mcp` (`linux/amd64`, `linux/arm64`; tags `:X.Y.Z`, `:X.Y`, `:latest`). Nothing to install besides Docker; also the choice on Windows.
+
+To build from source instead: `cargo build --release --bin amoeba-mcp` (the binary is `target/release/amoeba-mcp`).
+
+### 3. Configure environment
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `AMOEBA_URL` | No | `http://localhost:8080` | Base URL of the Amoeba gateway |
+| `AMOEBA_URL` | No | `http://localhost:8080` (image: `http://amoeba:8080`) | Base URL of the Amoeba gateway |
 | `AMOEBA_TOKEN` | **Yes** | — | A **Deploy** token from the console (CLI & MCP → Deploy). It can install, build, configure and remove the apps it deployed, and nothing else in the admin API. |
 | `AMOEBA_REGISTRY` | No | — | Registry prefix for pushed images (e.g. `registry.example.com/amoeba`) |
 | `AMOEBA_BUILD_DIR` | No | `$TMPDIR/amoeba-builds` | Temp directory for build contexts |
-| `AMOEBA_CATALOG_PATH` | No | `/etc/amoeba/services.json` | Path to services.json for policy updates |
+| `AMOEBA_ORG` | No | `mcp` | Org used when a deploy does not name one |
 | `AMOEBA_MCP_LOG` | No | `error` | Log level (uses `tracing-subscriber` env filter) |
 
-### 3. Get an admin token
-
-```bash
-# If using Amoeba's local JWT mode:
-curl -X POST http://localhost:8080/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"your-password"}'
-```
+`amoeba-mcp` builds images with the Docker it can reach. Without `AMOEBA_REGISTRY`, run it on the gateway's host, so the gateway finds the images it built.
 
 ### 4. Configure your AI client
 
 #### Claude Desktop
 
-Add to `~/.claude/claude_desktop_config.json` or the project's `.mcp.json`:
+Open **Settings → Developer → Edit Config**. The file is `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS and `%APPDATA%\Claude\claude_desktop_config.json` on Windows. Restart Claude Desktop after saving.
+
+With the binary, use the full path the installer printed:
 
 ```json
 {
   "mcpServers": {
     "amoeba": {
-      "command": "/path/to/target/release/amoeba-mcp",
+      "command": "/usr/local/bin/amoeba-mcp",
       "env": {
         "AMOEBA_URL": "http://localhost:8080",
-        "AMOEBA_TOKEN": "eyJhbGciOiJIUzI1NiIs...",
-        "AMOEBA_REGISTRY": "registry.example.com/amoeba",
-        "AMOEBA_MCP_LOG": "error"
+        "AMOEBA_TOKEN": "<Deploy token>"
       }
     }
   }
 }
 ```
 
-#### With Docker
+With the image, on the machine that runs the quick start. The container joins `amoeba-net`, where the gateway is `http://amoeba:8080` (the image's default `AMOEBA_URL`). `-e AMOEBA_TOKEN` with no value passes the token from `env`, so it does not appear in the arguments:
 
 ```json
 {
@@ -83,15 +90,54 @@ Add to `~/.claude/claude_desktop_config.json` or the project's `.mcp.json`:
       "command": "docker",
       "args": [
         "run", "-i", "--rm",
+        "--network", "amoeba-net",
         "-v", "/var/run/docker.sock:/var/run/docker.sock",
-        "-e", "AMOEBA_URL=http://host.docker.internal:8080",
-        "-e", "AMOEBA_TOKEN=eyJhbGciOiJIUzI1NiIs...",
-        "amoeba-mcp"
-      ]
+        "-e", "AMOEBA_TOKEN",
+        "ghcr.io/dickyj-grc/amoeba-mcp:0.1"
+      ],
+      "env": {
+        "AMOEBA_TOKEN": "<Deploy token>"
+      }
     }
   }
 }
 ```
+
+The same `mcpServers` block works in Claude Code's project `.mcp.json`. [examples/claude-desktop-mcp-config.json](../examples/claude-desktop-mcp-config.json) has the binary version.
+
+### Use the installed apps from Claude
+
+`POST /mcp` on the gateway is one MCP server for every app you may use. Tools are named `<app>__<tool>`, e.g. `lightpanda__markdown`. It takes a **Use apps** token: console → **CLI & MCP** → **Use apps**. That token carries your roles without `admin` and `deployer`, so it reaches the apps your roles unlock and none of the admin API. It lasts up to a year. An admin who wants to call an app gives their own user the app's role (`mcp:<app>`) first, in **Users**; new roles end older tokens, so make the token afterwards.
+
+Claude Code takes the URL and the header directly:
+
+```bash
+claude mcp add --transport http amoeba http://localhost:8080/mcp \
+  --header "Authorization: Bearer <Use apps token>"
+```
+
+Claude Desktop starts local servers only as commands, so it reaches a local or private gateway through a stdio bridge such as [`mcp-remote`](https://github.com/geelen/mcp-remote) (needs Node.js). The header is split this way because Claude Desktop on Windows mangles arguments with spaces:
+
+```json
+{
+  "mcpServers": {
+    "amoeba-apps": {
+      "command": "npx",
+      "args": [
+        "-y", "mcp-remote", "http://localhost:8080/mcp",
+        "--header", "Authorization:${AUTH_HEADER}"
+      ],
+      "env": {
+        "AUTH_HEADER": "Bearer <Use apps token>"
+      }
+    }
+  }
+}
+```
+
+`mcp-remote` allows plain HTTP only for `localhost`; for another host use HTTPS or add `--allow-http` on a trusted network.
+
+A gateway on a public HTTPS domain can instead be added as a custom connector (Claude → **Customize → Connectors → Add custom connector**). Claude connects to it from Anthropic's cloud, so the URL must be public and on port 443. Use `https://<your domain>/mcp/hub`: it signs each person in with OAuth, so no token is pasted ([README](../README.md#on-a-public-domain-with-https)).
 
 ## Tools reference
 
