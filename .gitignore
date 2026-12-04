@@ -38,3 +38,6 @@ services/*/target/
 
 # Private planning notes (the repo is public)
 progress.md
+
+# MCP conformance results (scripts/conformance/suite.sh)
+conformance-results/
