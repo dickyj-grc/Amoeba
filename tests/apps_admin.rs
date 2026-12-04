@@ -35,6 +35,8 @@ struct TestClaims {
     roles: Vec<String>,
     exp: usize,
     jti: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
 }
 
 fn token_with_roles(roles: &[&str]) -> String {
@@ -42,7 +44,12 @@ fn token_with_roles(roles: &[&str]) -> String {
 }
 
 fn token_for(sub: &str, roles: &[&str]) -> String {
+    token_of_kind(sub, roles, None)
+}
+
+fn token_of_kind(sub: &str, roles: &[&str], kind: Option<&str>) -> String {
     let claims = TestClaims {
+        kind: kind.map(String::from),
         sub: sub.into(),
         org_id: None,
         roles: roles.iter().map(|r| r.to_string()).collect(),
@@ -929,5 +936,28 @@ async fn service_tokens_are_marked_so_they_cannot_mint_personal_tokens() {
         .unwrap();
     assert_eq!(claims.kind.as_deref(), Some("service"));
     assert!(!claims.is_sign_in());
+    std::fs::remove_file(&catalog).ok();
+}
+
+// @lat: [[gateway#Personal tokens]]
+#[tokio::test]
+async fn a_use_token_keeps_admin_but_not_the_admin_api() {
+    let catalog = temp_catalog_path("use-kind");
+    let app = build_app(&catalog);
+    let use_token = token_of_kind("root", &["admin", "deployer"], Some("use"));
+    for (method, uri) in [("GET", "/admin/apps"), ("GET", "/admin/apps/x/tools")] {
+        let res = app
+            .clone()
+            .oneshot(plain_request(method, uri, &use_token))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{uri}");
+    }
+    let sign_in = token_for("root", &["admin"]);
+    let res = app
+        .oneshot(plain_request("GET", "/admin/apps", &sign_in))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
     std::fs::remove_file(&catalog).ok();
 }

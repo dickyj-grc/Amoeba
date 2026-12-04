@@ -29,7 +29,7 @@ use futures_util::{FutureExt, StreamExt};
 use std::net::SocketAddr;
 use std::sync::{Arc, atomic::Ordering};
 use std::time::Instant;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 /// A request to an app whose start failed at least this long ago starts it
 /// again. The pause keeps a broken app from being restarted on every call.
@@ -64,6 +64,10 @@ fn rejection_with(status: StatusCode, reason: &'static str, detail: String) -> R
         .body(Body::from(detail))
         .unwrap()
 }
+
+/// The rejection reason when an app the gateway thought was running did not
+/// answer (stopped outside Amoeba); the next request starts it again.
+pub const APP_RESTARTING: &str = "app-restarting";
 
 /// The rejection reason for a cold start still running after
 /// [`cold_start_max_wait`]. The hub turns it into a retryable JSON-RPC error.
@@ -919,6 +923,24 @@ pub async fn proxy_handler(
             builder
                 .body(body)
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        }
+        // Nothing answered at the app's address: its container was stopped
+        // or removed outside Amoeba while the gateway thought it was up.
+        // Mark it stopped so the next request starts it again, instead of
+        // 502s until the idle timer runs out.
+        Err(e)
+            if e.is_connect()
+                && (service_cfg.container.is_some() || service_cfg.stack_spec.is_some()) =>
+        {
+            warn!(service = %service_name, "app did not answer ({e}); starting it again on the next request");
+            runtime.mark_stopped();
+            Ok(retry_later(
+                APP_RESTARTING,
+                format!(
+                    "app '{service_name}' was not running; it starts again on the next request, retry shortly"
+                ),
+                1,
+            ))
         }
         Err(_) => Err(StatusCode::BAD_GATEWAY),
     }

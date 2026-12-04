@@ -117,6 +117,12 @@ Each service records where it came from as `source` ([[src/config/schema.rs#AppS
 
 The console shows the same form ([[web/src/components/SettingsFields.tsx#SettingsFields]]) as "Adjust" before a library deploy and as each service's Settings dialog, sending only changed fields ([[web/src/lib/settings.ts#changedSettings]]). Typing a taken name shows who holds it, with "Use <name>-2" and "Replace it"; the Git and Dockerfile tabs check before building.
 
+### Pulls have a time limit
+
+An image pull that outlasts `AMOEBA_PULL_TIMEOUT_SECS` (default 15 minutes) is stopped, and the app reports the error instead of staying "being prepared" forever.
+
+[[src/apps/manager.rs#run_pull]] runs the `docker pull`, `container image pull` or `docker compose pull` and kills it at the limit. A pull from a registry that stalled once kept an app waiting for over ten minutes with no error.
+
 ### Changed specs recreate the container
 
 Reinstalling an app (e.g. Lightpanda from the Docker Image tab, then from the library) must run the new spec, not restart the old container under the same name.

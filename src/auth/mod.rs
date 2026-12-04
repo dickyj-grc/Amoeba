@@ -48,6 +48,13 @@ impl Claims {
     /// A console sign-in token: not a personal, OAuth, delegated or service
     /// token. Only these may mint personal tokens, so a token cannot be
     /// used to make a longer-lived or stronger one.
+    /// Whether this token may use the admin API at all. A `use` personal
+    /// token keeps its user's roles, `admin` included, so it reaches the apps
+    /// those roles unlock, but the admin API refuses it.
+    pub fn opens_admin_api(&self) -> bool {
+        self.kind.as_deref() != Some("use")
+    }
+
     pub fn is_sign_in(&self) -> bool {
         self.kind.is_none()
             && self.svc.is_none()

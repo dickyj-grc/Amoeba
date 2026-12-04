@@ -32,6 +32,10 @@ use std::time::{Duration, Instant};
 
 /// How long an upstream tool list is reused.
 const LIST_TTL: Duration = Duration::from_secs(60);
+/// How long a failed discovery is remembered: long enough that a burst of
+/// calls does not hit an app that is still starting, short enough that the
+/// app's tools appear soon after it is ready (it was the full minute).
+const LIST_ERROR_TTL: Duration = Duration::from_secs(5);
 /// An upstream MCP session unused for this long is dropped.
 const SESSION_IDLE: Duration = Duration::from_secs(30 * 60);
 /// At most this many cached lists, and as many sessions; the oldest go first.
@@ -103,7 +107,12 @@ impl McpCache {
     fn list(&self, key: &ListKey, now: Instant) -> Option<Result<Vec<Value>, String>> {
         let guard = self.lock();
         let cached = guard.lists.get(key)?;
-        (now.saturating_duration_since(cached.at) < LIST_TTL).then(|| cached.tools.clone())
+        let ttl = if cached.tools.is_ok() {
+            LIST_TTL
+        } else {
+            LIST_ERROR_TTL
+        };
+        (now.saturating_duration_since(cached.at) < ttl).then(|| cached.tools.clone())
     }
 
     fn store_list(&self, key: ListKey, tools: Result<Vec<Value>, String>, now: Instant) {
@@ -1091,6 +1100,10 @@ mod tests {
         let promoted = list_key("finance-db", &cfg, &claims("ann", &["admin"]));
         assert!(cache.list(&promoted, now).is_none());
         assert!(cache.list(&analyst, now + LIST_TTL).is_none(), "expires");
+        // A failed discovery is forgotten within seconds, not a minute.
+        cache.store_list(analyst.clone(), Err("starting".into()), now);
+        assert!(cache.list(&analyst, now + Duration::from_secs(1)).is_some());
+        assert!(cache.list(&analyst, now + LIST_ERROR_TTL).is_none());
     }
 
     // @lat: [[gateway#Installed-service MCP#Sessions are per caller]]

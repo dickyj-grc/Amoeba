@@ -118,8 +118,9 @@ pub async fn login(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TokenKind {
-    /// Call apps through `/mcp` and `/v1`: the user's roles without `admin`
-    /// or `deployer`, so the admin API is closed. Any signed-in user.
+    /// Call apps through `/mcp` and `/v1` with all of the user's roles, so
+    /// an admin's token reaches the apps that grant `admin`; the admin API
+    /// refuses this kind. Any signed-in user.
     #[default]
     Use,
     /// What `amoeba-mcp` needs: only the `deployer` role, which opens the
@@ -152,13 +153,12 @@ impl TokenKind {
     /// The roles a token of this kind gets from its user's roles, or why the
     /// user may not have one.
     pub fn roles_for(self, user_roles: &[String]) -> Result<Vec<String>, String> {
-        use crate::auth::middleware::{ADMIN_ROLE, DEPLOYER_ROLE, is_admin, is_deployer};
+        use crate::auth::middleware::{DEPLOYER_ROLE, is_admin, is_deployer};
         match self {
-            TokenKind::Use => Ok(user_roles
-                .iter()
-                .filter(|r| *r != ADMIN_ROLE && *r != DEPLOYER_ROLE)
-                .cloned()
-                .collect()),
+            // All of the user's roles, so the apps they can use answer to the
+            // token; the `use` kind closes the admin API instead
+            // ([`crate::auth::Claims::opens_admin_api`]).
+            TokenKind::Use => Ok(user_roles.to_vec()),
             TokenKind::Deploy if is_admin(user_roles) || is_deployer(user_roles) => {
                 Ok(vec![DEPLOYER_ROLE.to_string()])
             }
@@ -274,7 +274,7 @@ pub async fn list_mcp_tokens(
     claims: axum::extract::Extension<Claims>,
     axum::extract::Query(query): axum::extract::Query<ListTokensQuery>,
 ) -> Result<Json<Vec<crate::auth::issued::IssuedToken>>, (StatusCode, String)> {
-    let everyone = query.all && crate::auth::middleware::is_admin(&claims.roles);
+    let everyone = query.all && crate::auth::middleware::has_admin_rights(&claims);
     if query.all && !everyone {
         return Err((
             StatusCode::FORBIDDEN,
@@ -299,7 +299,7 @@ pub async fn revoke_mcp_token(
         .await
         .ok_or_else(not_found)?;
     let own = token.sub.as_deref() == Some(claims.sub.as_str());
-    if !own && !crate::auth::middleware::is_admin(&claims.roles) {
+    if !own && !crate::auth::middleware::has_admin_rights(&claims) {
         // Someone else's token looks like no token at all.
         return Err(not_found());
     }

@@ -15,7 +15,7 @@
 use crate::apps::hub::{self, DEFAULT_LIMIT, MAX_LIMIT};
 use crate::auth::Claims;
 use crate::auth::middleware::verify_request_token;
-use crate::routing::proxy::{COLD_START_PENDING, proxy_handler};
+use crate::routing::proxy::{APP_RESTARTING, COLD_START_PENDING, proxy_handler};
 use crate::routing::ratelimit;
 use crate::routing::resource_metadata::WELL_KNOWN_PREFIX;
 use crate::state::AppState;
@@ -106,7 +106,7 @@ fn rpc_error(id: &Value, code: i64, message: &str) -> Response {
 pub const RETRY_LATER_CODE: i64 = -32001;
 
 /// Proxy rejection reasons that mean the app is starting, not broken.
-const RETRYABLE_REASONS: &[&str] = &[COLD_START_PENDING, "app-not-ready"];
+const RETRYABLE_REASONS: &[&str] = &[COLD_START_PENDING, "app-not-ready", APP_RESTARTING];
 
 /// Why a call through the proxy failed.
 #[derive(Debug, PartialEq)]

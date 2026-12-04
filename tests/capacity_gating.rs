@@ -296,8 +296,11 @@ async fn second_request_to_already_warm_service_skips_both_gates_and_reaches_the
     let second = app.clone().oneshot(get("/v1/svc/health")).await.unwrap();
     // Not a fresh activation (still within cooldown) -> both the capacity gate
     // and the driver-boot-check are skipped entirely -> reaches the real
-    // (unreachable) backend -> 502, never re-rejected with 503.
-    assert_eq!(second.status(), StatusCode::BAD_GATEWAY);
+    // (unreachable) backend. Nothing answers there, so the gateway marks it
+    // stopped and says to retry: `app-restarting`, never a capacity or
+    // driver rejection.
+    assert_eq!(second.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(rejection_reason(&second), Some("app-restarting"));
 
     std::fs::remove_file(&path).ok();
 }

@@ -60,6 +60,12 @@ pub fn is_admin(roles: &[String]) -> bool {
     roles.iter().any(|r| r == ADMIN_ROLE)
 }
 
+/// Admin rights for this request: the `admin` role on a token that may use
+/// the admin API (not a `use` personal token).
+pub fn has_admin_rights(claims: &Claims) -> bool {
+    claims.opens_admin_api() && is_admin(&claims.roles)
+}
+
 pub fn is_deployer(roles: &[String]) -> bool {
     roles.iter().any(|r| r == DEPLOYER_ROLE)
 }
@@ -78,6 +84,10 @@ pub async fn require_deploy_access(
         .extensions()
         .get::<Claims>()
         .ok_or(StatusCode::UNAUTHORIZED)?;
+    // A `use` token reaches apps, never the admin API.
+    if !claims.opens_admin_api() {
+        return Err(StatusCode::FORBIDDEN);
+    }
     if is_admin(&claims.roles) {
         return Ok(next.run(req).await);
     }
@@ -103,7 +113,7 @@ pub async fn require_admin_role(req: Request, next: Next) -> Result<Response, St
         .get::<Claims>()
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
-    if is_admin(&claims.roles) {
+    if has_admin_rights(claims) {
         Ok(next.run(req).await)
     } else {
         Err(StatusCode::FORBIDDEN)

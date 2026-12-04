@@ -281,7 +281,7 @@ const DAY: u64 = 24 * 60 * 60;
 
 // @lat: [[gateway#Personal tokens]]
 #[tokio::test]
-async fn every_user_gets_a_use_token_without_admin() {
+async fn every_user_gets_a_use_token_that_cannot_use_the_admin_api() {
     let path = temp_users_file("use-token");
     seed_user(&path);
     let app = build_app(&path);
@@ -299,10 +299,46 @@ async fn every_user_gets_a_use_token_without_admin() {
     let exp = issued["expires_at"].as_u64().unwrap();
     assert!(exp.abs_diff(now + 30 * DAY) <= 5);
 
-    // An admin's everyday token leaves `admin` out.
+    // An admin's everyday token keeps `admin`, so apps that grant `admin`
+    // answer to it, but the admin API refuses it.
     let dicky = sign_in(&app, "dicky", "hunter2").await;
     let (_, issued) = mint(&app, &dicky, json!({"ttl_seconds": 30 * DAY})).await;
-    assert_eq!(issued["roles"], json!(["analyst"]));
+    assert_eq!(issued["roles"], json!(["admin", "analyst"]));
+    let admin_use = issued["token"].as_str().unwrap().to_string();
+    let res = app
+        .clone()
+        .oneshot(json_request(
+            "PATCH",
+            "/admin/users/ana",
+            Some(&admin_use),
+            json!({"roles": ["viewer"]}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = app
+        .clone()
+        .oneshot(json_request(
+            "GET",
+            "/mcp-tokens?all=true",
+            Some(&admin_use),
+            json!(null),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    // The same admin's sign-in still works there.
+    let res = app
+        .clone()
+        .oneshot(json_request(
+            "GET",
+            "/mcp-tokens?all=true",
+            Some(&dicky),
+            json!(null),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
 
     // Never-expiring or over a year is refused.
     for ttl in [0, 367 * DAY] {
