@@ -307,85 +307,16 @@ mod tests {
         assert_eq!(entries().len(), index.len(), "an entry failed to describe");
     }
 
-    /// Keys a manifest may use at `node` of the JSON Schema: its
-    /// `properties`, merged across `oneOf` branches. `None` means any key
-    /// (a map such as `permissions`).
-    fn allowed_keys(node: &serde_json::Value) -> Option<Vec<String>> {
-        let mut keys: Vec<String> = node
-            .get("properties")
-            .and_then(|p| p.as_object())
-            .map(|p| p.keys().cloned().collect())
-            .unwrap_or_default();
-        for branch in node
-            .get("oneOf")
-            .and_then(|b| b.as_array())
-            .into_iter()
-            .flatten()
-        {
-            keys.extend(allowed_keys(branch).unwrap_or_default());
-        }
-        (!keys.is_empty()).then_some(keys)
-    }
-
-    fn check_against_schema(
-        value: &serde_yaml::Value,
-        node: &serde_json::Value,
-        root: &serde_json::Value,
-        at: &str,
-    ) {
-        let node = match node.get("$ref").and_then(|r| r.as_str()) {
-            Some(r) => &root["$defs"][r.trim_start_matches("#/$defs/")],
-            None => node,
-        };
-        let Some(map) = value.as_mapping() else {
-            return;
-        };
-        let Some(allowed) = allowed_keys(node) else {
-            // A map of names (permissions, env, secrets): check each value.
-            if let Some(item) = node.get("additionalProperties").filter(|a| a.is_object()) {
-                for (k, v) in map {
-                    check_against_schema(
-                        v,
-                        item,
-                        root,
-                        &format!("{at}.{}", k.as_str().unwrap_or("?")),
-                    );
-                }
-            }
-            return;
-        };
-        for (key, child) in map {
-            let key = key.as_str().unwrap_or_default();
-            assert!(
-                allowed.iter().any(|k| k == key),
-                "{at}.{key} is used by a manifest but missing from docs/amoeba.schema.json"
-            );
-            let mut child_node = node.get("properties").and_then(|p| p.get(key));
-            for branch in node
-                .get("oneOf")
-                .and_then(|b| b.as_array())
-                .into_iter()
-                .flatten()
-            {
-                child_node =
-                    child_node.or_else(|| branch.get("properties").and_then(|p| p.get(key)));
-            }
-            if let Some(child_node) = child_node {
-                check_against_schema(child, child_node, root, &format!("{at}.{key}"));
-            }
-        }
-    }
-
     // @lat: [[deploy#App library#Manifest reference]]
     #[test]
     fn manifest_schema_covers_every_bundled_manifest() {
-        let schema: serde_json::Value =
-            serde_json::from_str(include_str!("../../docs/amoeba.schema.json"))
-                .expect("docs/amoeba.schema.json is valid JSON");
+        let schema: serde_json::Value = serde_json::from_str(crate::apps::check::MANIFEST_SCHEMA)
+            .expect("docs/amoeba.schema.json is valid JSON");
         for (package, _) in PACKAGES {
             let manifest: serde_yaml::Value =
                 serde_yaml::from_str(manifest_text(package).unwrap()).unwrap();
-            check_against_schema(&manifest, &schema, &schema, package);
+            let problems = crate::apps::check::schema_problems(&manifest, &schema, package);
+            assert!(problems.is_empty(), "{problems:?}");
         }
     }
 

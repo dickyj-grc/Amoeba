@@ -5,10 +5,13 @@ WORKDIR /usr/src/amoeba
 RUN apk add --no-cache musl-dev build-base
 
 COPY Cargo.toml Cargo.lock ./
+COPY build.rs ./
 COPY src ./src
 # amoeba-mcp links the amoeba library, which embeds the app library.
 COPY library ./library
 COPY examples/app-packages ./examples/app-packages
+# The manifest schema, which the app checker embeds.
+COPY docs/amoeba.schema.json ./docs/amoeba.schema.json
 
 RUN cargo build --release --bin amoeba-mcp
 

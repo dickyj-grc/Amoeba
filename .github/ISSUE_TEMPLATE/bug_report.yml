@@ -1,0 +1,51 @@
+name: Bug report
+description: Something in Amoeba does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. For a security problem, use the private form linked in SECURITY.md instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Install the app `it-tools` from the App library
+        2. Open /v1/it-tools/
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Amoeba version or commit
+      placeholder: 0.1.8
+    validations:
+      required: true
+  - type: dropdown
+    id: setup
+    attributes:
+      label: How you run it
+      options:
+        - Quick start (Docker)
+        - docker-compose.hardened.yml
+        - docker-compose.public.yml
+        - Native binary
+        - Native with Apple containers
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The gateway log (`docker logs amoeba`) and, for an app, `docker logs <app>`. Remove secrets and tokens.
+      render: text

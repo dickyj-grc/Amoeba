@@ -357,7 +357,7 @@ Other databases (SQL Server, Oracle) would need their own work in phase 2.
 
 ## Run Locally
 
-Want to contribute? [CONTRIBUTING.md](CONTRIBUTING.md) covers the dev loop, the tests to run and the PR style.
+Want to contribute? [CONTRIBUTING.md](CONTRIBUTING.md) covers the dev loop, the tests to run and the PR style. Adding an app to the App library is a good first one: see [docs/library-apps.md](docs/library-apps.md). Questions go to [Discussions](https://github.com/dickyj-grc/Amoeba/discussions).
 
 To try Amoeba, use the [quick start](#quick-start). To work on Amoeba itself, run it from a checkout with live code changes:
 
@@ -1101,7 +1101,7 @@ Amoeba supports a self-contained app package format so any open-source project c
 
 Every manifest field is documented in the [**`amoeba.yaml` manifest reference**](docs/manifest.md), with a [JSON Schema](docs/amoeba.schema.json) for editors and AI tools.
 
-See `examples/app-packages/hello-world/` for a working example, `examples/app-packages/streaming-echo/` for an SSE streaming example, `examples/app-packages/obscura/` for a headless-browser package, and `library/` for the apps in the console's App library.
+See `examples/app-packages/hello-world/` for a working example, `examples/app-packages/streaming-echo/` for an SSE streaming example, `examples/app-packages/obscura/` for a headless-browser package, and `library/` for the apps in the console's App library ([adding one](docs/library-apps.md)).
 
 ### 7.1 Package structure
 

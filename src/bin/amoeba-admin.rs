@@ -8,6 +8,7 @@
 //!   amoeba-admin backup <file|-> [--dir /etc/amoeba] [--passphrase-file <f> | --recipient <age1…>]
 //!   amoeba-admin restore <file|-> [--dir /etc/amoeba] [--passphrase-file <f> | --identity <keyfile>] [--force]
 //!   amoeba-admin doctor [--dir /etc/amoeba] [--no-docker]
+//!   amoeba-admin check-app <package-dir>... | --all [--root <repo>]
 
 use amoeba::auth::users::UserStore;
 use std::env;
@@ -26,6 +27,7 @@ fn main() -> ExitCode {
         Some("backup") => run_backup(&args[1..]),
         Some("restore") => run_restore(&args[1..]),
         Some("doctor") => return run_doctor(&args[1..]),
+        Some("check-app") => return run_check_app(&args[1..]),
         _ => {
             print_usage();
             return ExitCode::FAILURE;
@@ -50,6 +52,7 @@ fn print_usage() {
          \x20 amoeba-admin backup <file|-> [--dir /etc/amoeba] [--passphrase-file <f> | --recipient <age1...>]\n\
          \x20 amoeba-admin restore <file|-> [--dir /etc/amoeba] [--passphrase-file <f> | --identity <keyfile>] [--force]\n\
          \x20 amoeba-admin doctor [--dir /etc/amoeba] [--no-docker]\n\
+         \x20 amoeba-admin check-app <package-dir>... | --all [--root <repo>]\n\
          \n\
          backup/restore read the passphrase from AMOEBA_BACKUP_PASSPHRASE when no key option is given."
     );
@@ -393,4 +396,90 @@ fn write_private(path: &str, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("cannot write {path}: {e}"))?;
     file.write_all(bytes)
         .map_err(|e| format!("cannot write {path}: {e}"))
+}
+
+/// Checks app packages: `check-app library/<id>` or `check-app --all`.
+/// Exits non-zero when any package has an error; warnings only print.
+fn run_check_app(args: &[String]) -> ExitCode {
+    use amoeba::apps::check::{Report, check_all, check_package, find_repo_root};
+    let mut all = false;
+    let mut root = None;
+    let mut dirs = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--all" => all = true,
+            "--root" => match args.get(i + 1) {
+                Some(r) => {
+                    root = Some(std::path::PathBuf::from(r));
+                    i += 1;
+                }
+                None => {
+                    eprintln!("error: missing value for --root");
+                    return ExitCode::FAILURE;
+                }
+            },
+            other if other.starts_with("--") => {
+                eprintln!("error: unknown flag {other}");
+                return ExitCode::FAILURE;
+            }
+            other => dirs.push(std::path::PathBuf::from(other)),
+        }
+        i += 1;
+    }
+    if all == !dirs.is_empty() {
+        eprintln!("usage: amoeba-admin check-app <package-dir>... | --all [--root <repo>]");
+        return ExitCode::FAILURE;
+    }
+
+    let mut reports: Vec<(String, Report)> = Vec::new();
+    let mut global = Vec::new();
+    if all {
+        let start = root.unwrap_or_else(|| std::path::PathBuf::from("."));
+        let Some(root) = find_repo_root(&start) else {
+            eprintln!(
+                "error: no library/index.json at or above {}",
+                start.display()
+            );
+            return ExitCode::FAILURE;
+        };
+        (reports, global) = check_all(&root);
+    } else {
+        for dir in dirs {
+            let r = check_package(&dir);
+            reports.push((dir.display().to_string(), r));
+        }
+    }
+
+    let (mut errors, mut warnings) = (global.len(), 0);
+    for g in &global {
+        println!("error  {g}");
+    }
+    for (name, r) in &reports {
+        errors += r.errors.len();
+        warnings += r.warnings.len();
+        let status = if !r.errors.is_empty() {
+            "FAIL"
+        } else if !r.warnings.is_empty() {
+            "warn"
+        } else {
+            "ok  "
+        };
+        println!("{status}  {name}");
+        for e in &r.errors {
+            println!("      error: {e}");
+        }
+        for w in &r.warnings {
+            println!("      warning: {w}");
+        }
+    }
+    println!(
+        "{} package(s) checked: {errors} error(s), {warnings} warning(s)",
+        reports.len()
+    );
+    if errors > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }

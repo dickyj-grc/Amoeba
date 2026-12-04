@@ -418,6 +418,7 @@ An install is refused, with a `400` naming the problem, when:
 The console's App library lists ready-made packages for known images, so users can deploy them without knowing their port, command or API. To add one:
 
 1. Create `library/<id>/amoeba.yaml` with an `interface` block.
-2. Add an entry to [`library/index.json`](../library/index.json): `id`, `title`, `summary`, `tags`, the `images` (without tags) and GitHub `repos` that should find it, and `package`.
-3. Add the package's files to `PACKAGES` in `src/apps/library.rs`.
-4. Run `cargo test`: it checks every entry is bundled, valid, matches its listed image and has an `interface`.
+2. Add an entry to [`library/index.json`](../library/index.json): `id`, `title`, `summary`, `tags`, the `images` (without tags) and GitHub `repos` that should find it, and `package`. `build.rs` bundles the folder.
+3. Run `cargo run --bin amoeba-admin -- check-app library/<id>` and `scripts/check-library-app.sh <id>`.
+
+[Adding a library app](library-apps.md) walks through an example, the sandbox and what reviewers look for.

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Adding a library app is an easy first contribution
+
+- **`amoeba-admin check-app library/<id>`** (or `--all`) checks an app package: errors for what an install or the library test would refuse, warnings for an unpinned image, `egress` without `flow`, a relaxed sandbox without a comment, and no `interface.try`.
+- **`scripts/check-library-app.sh <id>`** builds the gateway, installs the app from the library in the sandbox and sends its sample request. CI runs it on pull requests that change `library/`.
+- **`docs/library-apps.md`**: a one-page guide. Plus issue forms, a pull request template and a Code of Conduct.
+- `Dockerfile.mcp` now copies `build.rs`, which the library bundle needs.
+
 ### App data folders, and Amoeba keeps to its own containers
 
 - **Manifest `data`**: writable folders an app keeps across restarts, recreations and upgrades (models, packages, users' files), removed on uninstall. `backup: false` keeps them under `cache/`, which `amoeba-admin backup` leaves out.

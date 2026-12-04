@@ -3,6 +3,10 @@
 Thanks for helping. This page covers running Amoeba locally, the checks a pull
 request must pass, and how pull requests are written and merged.
 
+Questions and ideas go to [GitHub Discussions](https://github.com/dickyj-grc/Amoeba/discussions).
+A good first contribution is a new app for the App library:
+[docs/library-apps.md](docs/library-apps.md) shows how, in one page.
+
 ## Prerequisites
 
 - Rust (stable; the crate uses edition 2024) and `cargo`
@@ -38,6 +42,15 @@ Run these before you open a pull request; CI runs the first two on every PR.
 cargo test                    # Rust unit and integration tests
 cd web && npm ci && npm test  # web console (vitest)
 lat check                     # lat.md links and code refs
+```
+
+For a library app, also run the manifest checker and the sandbox run
+(`scripts/check-library-app.sh` needs Docker; CI runs it on pull requests that
+change `library/`):
+
+```bash
+cargo run --bin amoeba-admin -- check-app library/<id>
+scripts/check-library-app.sh <id>
 ```
 
 The database service has its own crate and needs Postgres:
@@ -82,6 +95,10 @@ A maintainer bumps the version in `Cargo.toml` and `CHANGELOG.md`
 (`chore: release X.Y.Z`), tags `vX.Y.Z` and creates the GitHub release with
 `gh release create vX.Y.Z`. The tag builds and signs the multi-arch images and
 attaches the binaries to the release; see `lat.md/release.md`.
+
+## Code of conduct
+
+Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Security
 
