@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixes
+
+- **A Use apps token keeps all of its user's roles**, `admin` included, so an admin's everyday token reaches the apps that grant `admin` (library apps do). The admin API refuses `use` tokens by their kind instead. Before, it dropped `admin` and reached none of them.
+- **Image pulls have a time limit**: `AMOEBA_PULL_TIMEOUT_SECS`, default 15 minutes. A stalled pull used to keep an app "being prepared" forever.
+- **`/mcp` forgets a failed tool list after 5 seconds**, not a minute, so an app's tools appear soon after it is ready.
+- **An app stopped outside Amoeba starts again** on the next request (503 `app-restarting`, retryable) instead of answering 502 until its idle timer ran out.
 ### Adding a library app is an easy first contribution
 
 - **`amoeba-admin check-app library/<id>`** (or `--all`) checks an app package: errors for what an install or the library test would refuse, warnings for an unpinned image, `egress` without `flow`, a relaxed sandbox without a comment, and no `interface.try`.
@@ -28,7 +34,7 @@
 ### Personal tokens for every user
 
 - **`POST /auth/mcp-token`** replaces `POST /admin/mcp-token`: any signed-in user can make a token for the CLI and `/mcp`, not only admins. The console's CLI & MCP dialog offers three kinds:
-  - **Use apps** (default): the user's roles without `admin` or `deployer`, up to a year. It reaches the apps those roles unlock and none of the admin API.
+  - **Use apps** (default): all of the user's roles, up to a year. It reaches the apps those roles unlock; the admin API refuses it.
   - **Deploy**: only the new `deployer` role, up to 90 days, for admins and deployers. It opens install, build, settings, status and uninstall, and only for apps its user deployed (recorded as `deployed_by`). This is what `amoeba-mcp` should use.
   - **Full admin**: every role, at most 30 days, admins only.
 - **List and revoke**: `GET /auth/mcp-tokens` and `DELETE /auth/mcp-tokens/<jti>`, also in the dialog. Changing a user's roles or password, or deleting them, ends their personal tokens at once.

@@ -375,7 +375,7 @@ The check is [[src/apps/hub.rs#may_call]]: delegation, the app's role for its MC
 
 ### Per-caller cache
 
-Upstream tool lists are cached for about a minute per caller and role set. Pins and roles are applied on every `tools/list`, so an approval shows at once.
+Upstream tool lists are cached for about a minute per caller and role set; a failed discovery only for 5 seconds. Pins and roles are applied on every `tools/list`, so an approval shows at once.
 
 [[src/routing/installed_mcp.rs#McpCache]] lives in `AppState`. A list is keyed by the app (name, host, port, path), the caller, and their roles. Expired lists are dropped, and at most 1024 are kept.
 
@@ -413,11 +413,11 @@ The console's CLI & MCP dialog makes a long-lived token for the CLI, `/mcp` or `
 
 | Kind | Roles | Who | Longest |
 |---|---|---|---|
-| `use` (default) | the user's, without `admin` and `deployer` | everyone | 366 days |
+| `use` (default) | all of the user's; the admin API refuses it | everyone | 366 days |
 | `deploy` | `deployer` only | admins and deployers | 90 days |
 | `admin` | all of the user's | admins | 30 days |
 
-A `use` token reaches the apps the user's roles unlock and nothing in the admin API, so an admin's everyday token is the same kind as everyone else's. There is no never-expiring token ([[src/routing/auth.rs#TokenKind]]).
+A `use` token reaches the apps the user's roles unlock, `admin` included, so an admin's everyday token works with apps that grant `admin`. The admin API refuses it by its kind, not its roles ([[src/auth/mod.rs#Claims#opens_admin_api]], [[src/auth/middleware.rs#has_admin_rights]]), as do the token list's `?all=true` and revoking others' tokens. There is no never-expiring token ([[src/routing/auth.rs#TokenKind]]).
 
 ### Deploy tokens
 
@@ -468,3 +468,10 @@ The session is the user (`<org>/<user>`), not the token, so a new token or an ap
 `GET /admin/flow` lists the mode, the window, sessions holding untrusted input or private data (with where each came from) and the last 200 refused calls. `POST /admin/flow/clear` with `{"session": "<org>/<user>"}` lets that user's agent continue.
 
 Clearing is admin-only, so an injected agent cannot clear its own session ([[src/routing/flow.rs#clear_flow_session]]).
+
+## App stopped outside Amoeba
+
+An app whose container was stopped or removed outside Amoeba, while the gateway still counted it as running, is started again on the next request instead of answering 502 until its idle timer ran out.
+
+When forwarding finds nothing listening at the app's address, [[src/routing/proxy.rs#proxy_handler]] marks the app stopped and answers 503 `app-restarting` with `Retry-After: 1`; the next request takes the cold-start path. The tool hub counts the reason as retryable, and `/mcp` retries a failed tool call once, which starts the app.
+

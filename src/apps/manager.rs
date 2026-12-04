@@ -1710,6 +1710,41 @@ async fn local_image_present(image: &str) -> bool {
     }
 }
 
+/// The longest a pull may take before it is stopped and the app reported as
+/// failed: `AMOEBA_PULL_TIMEOUT_SECS`, default 15 minutes (large images on a
+/// slow link). Without a limit a stalled pull kept the app "being prepared"
+/// forever.
+fn pull_timeout() -> Duration {
+    Duration::from_secs(
+        std::env::var("AMOEBA_PULL_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|s| *s > 0)
+            .unwrap_or(15 * 60),
+    )
+}
+
+/// Runs a pull command, killing it if it outlasts `limit`.
+async fn run_pull(
+    mut cmd: Command,
+    what: &str,
+    limit: Duration,
+) -> Result<std::process::Output, AppManagerError> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let child = cmd.spawn()?;
+    match tokio::time::timeout(limit, child.wait_with_output()).await {
+        Ok(output) => Ok(output?),
+        // Dropping the future drops the child, which kills it.
+        Err(_) => Err(AppManagerError::Command(format!(
+            "{what} took longer than {} s and was stopped; check the registry, or raise AMOEBA_PULL_TIMEOUT_SECS",
+            limit.as_secs()
+        ))),
+    }
+}
+
 /// `apple` selects Apple's `container` CLI, which keeps its own image store,
 /// instead of Docker.
 async fn pull_images(service: &ServiceConfig, apple: bool) -> Result<(), AppManagerError> {
@@ -1719,13 +1754,14 @@ async fn pull_images(service: &ServiceConfig, apple: bool) -> Result<(), AppMana
         if !crate::apps::deploy::should_pull_image(apple_image_present(&container.image).await) {
             return Ok(());
         }
-        let output = Command::new("container")
-            .args(["image", "pull", &container.image])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .await?;
+        let mut cmd = Command::new("container");
+        cmd.args(["image", "pull", &container.image]);
+        let output = run_pull(
+            cmd,
+            &format!("container image pull {}", container.image),
+            pull_timeout(),
+        )
+        .await?;
         if !output.status.success() {
             return Err(AppManagerError::Command(format!(
                 "container image pull {}: {}",
@@ -1739,13 +1775,14 @@ async fn pull_images(service: &ServiceConfig, apple: bool) -> Result<(), AppMana
         if !crate::apps::deploy::should_pull_image(local_image_present(&container.image).await) {
             return Ok(());
         }
-        let output = Command::new("docker")
-            .args(["pull", &container.image])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .await?;
+        let mut cmd = Command::new("docker");
+        cmd.args(["pull", &container.image]);
+        let output = run_pull(
+            cmd,
+            &format!("docker pull {}", container.image),
+            pull_timeout(),
+        )
+        .await?;
         if !output.status.success() {
             return Err(AppManagerError::Command(format!(
                 "docker pull {}: {}",
@@ -1766,12 +1803,8 @@ async fn pull_images(service: &ServiceConfig, apple: bool) -> Result<(), AppMana
         if let Some(path) = &stack.compose_file {
             cmd.arg("-f").arg(path);
         }
-        cmd.arg("pull")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let output = cmd.output().await?;
+        cmd.arg("pull");
+        let output = run_pull(cmd, "docker compose pull", pull_timeout()).await?;
         if !output.status.success() {
             return Err(AppManagerError::Command(format!(
                 "docker compose pull failed: {}",
@@ -1792,6 +1825,29 @@ mod tests {
     use super::*;
     use std::io::Write;
     use zip::write::FileOptions;
+
+    // @lat: [[deploy#App library#Pulls have a time limit]]
+    #[tokio::test]
+    async fn a_pull_that_outlasts_its_limit_is_stopped() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        let started = std::time::Instant::now();
+        let err = run_pull(cmd, "docker pull slow:1", Duration::from_millis(200))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("took longer than"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let mut ok = Command::new("true");
+        ok.arg("x");
+        assert!(
+            run_pull(ok, "x", Duration::from_secs(5))
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+    }
 
     fn package_zip_with_manifest(manifest: &str) -> Vec<u8> {
         package_zip_with_files(manifest, &[])

@@ -166,7 +166,7 @@ pub async fn install_from_library(
 /// to replacing its own apps.
 fn set_installer(values: &mut InstallValues, claims: &crate::auth::Claims) {
     values.deployed_by = Some(claims.sub.clone());
-    values.deployer_only = !crate::auth::middleware::is_admin(&claims.roles);
+    values.deployer_only = !crate::auth::middleware::has_admin_rights(claims);
 }
 
 #[derive(Serialize)]
@@ -181,7 +181,7 @@ pub async fn list_apps(
     let manager = app_manager(&state);
     let mut apps = manager.list_installed().map_err(map_manager_error)?;
     // A deployer sees only the apps it deployed.
-    if !crate::auth::middleware::is_admin(&claims.roles) {
+    if !crate::auth::middleware::has_admin_rights(&claims) {
         let catalog = state.catalog.load();
         apps.retain(|name| {
             catalog
