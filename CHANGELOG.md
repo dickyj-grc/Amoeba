@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.1.9 — 2026-12-04
+
+One MCP endpoint for all installed apps, personal token kinds, prompt-injection flow guard, app files and data folders, an expanded sandboxed app library, and MCP conformance in CI.
+
+### Upgrade notes
+
+- Scripts calling `POST /admin/mcp-token` move to `POST /auth/mcp-token`. Tokens made before this upgrade keep working until they expire, with the roles they were made with.
+
+### One MCP endpoint for installed apps and expanded library
+
+- **`POST /mcp`**: one MCP server covering every installed app. Tools from MCP apps appear as `<service>__<tool>` (filtered by approved tool pins and the caller's roles, with per-caller upstream sessions) and HTTP apps get one tool each; `tools/call` routes through the proxy with role checks and scale-to-zero wake.
+- **Expanded app library (37 apps)** including `github-mcp`, `mcp-atlassian`, `grafana-mcp`, `playwright-mcp`, `postgres-mcp`, `ollama`, `whisper-asr`, `libretranslate`, `docling-serve`, `stirling-pdf`, `searxng` and more, tuned and verified under the default sandbox (`mcp-fetch` and `mcp-filesystem` wrapped with Supergateway, `mode=1777` on sandbox tmpfs mounts such as `/run`, optional empty secrets omitted).
+- **Per-app network subnets from Amoeba's own pool**: `AMOEBA_APP_SUBNET_POOL` (default `10.213.0.0/16`, `/28` single-container or `/26` compose) avoids Docker's ~30-network default bridge pool cap. Rebuilt gateways also rejoin each app network on start.
 
 ### Fixes
 
@@ -8,16 +20,19 @@
 - **Image pulls have a time limit**: `AMOEBA_PULL_TIMEOUT_SECS`, default 15 minutes. A stalled pull used to keep an app "being prepared" forever.
 - **`/mcp` forgets a failed tool list after 5 seconds**, not a minute, so an app's tools appear soon after it is ready.
 - **An app stopped outside Amoeba starts again** on the next request (503 `app-restarting`, retryable) instead of answering 502 until its idle timer ran out.
+
 ### Adding a library app is an easy first contribution
 
 - **`amoeba-admin check-app library/<id>`** (or `--all`) checks an app package: errors for what an install or the library test would refuse, warnings for an unpinned image, `egress` without `flow`, a relaxed sandbox without a comment, and no `interface.try`.
 - **`scripts/check-library-app.sh <id>`** builds the gateway, installs the app from the library in the sandbox and sends its sample request. CI runs it on pull requests that change `library/`.
 - **`docs/library-apps.md`**: a one-page guide. Plus issue forms, a pull request template and a Code of Conduct.
 - `Dockerfile.mcp` now copies `build.rs`, which the library bundle needs.
+
 ### Quick start tested on every pull request; Claude configs use released builds
 
 - **Quick start smoke test** (`.github/workflows/quickstart.yml`, `scripts/smoke-quickstart.sh`): runs the README's one-line install against the image built from the pull request, signs in, installs Lightpanda from the library, lets it sleep and calls its `markdown` tool through `/mcp` with a Use apps token. Developers can run the script against local Docker.
 - **Claude Desktop examples** run `amoeba-mcp` from the binary installer or the `ghcr.io/dickyj-grc/amoeba-mcp` image, with a Deploy token, instead of a source build and an admin token. `docs/mcp-server.md` also shows how to connect Claude to `/mcp` with a Use apps token.
+
 ### MCP conformance in CI
 
 - **The official MCP conformance suite runs on every pull request** against `/mcp` and `/mcp/hub`. Spec 2025-11-25 is required, with a checked baseline; 2026-07-28 runs too but does not block, since Amoeba does not speak it yet. Results and supported AI clients: `docs/compatibility.md`.
@@ -55,10 +70,6 @@
 - On an MCP app's MCP endpoint only `tools/call` counts; `initialize`, `tools/list` and notifications carry no labels. A call's reads count only when the app answered with success.
 - `AMOEBA_FLOW_GUARD=enforce|monitor|off` (default `enforce`), `AMOEBA_FLOW_WINDOW_MINUTES` (60). `GET /admin/flow` shows sessions and refused calls; `POST /admin/flow/clear` resets one.
 
-### Upgrade notes
-
-- Scripts calling `POST /admin/mcp-token` move to `POST /auth/mcp-token`. Tokens made before this upgrade keep working until they expire, with the roles they were made with.
-
 ## 0.1.8 — 2026-12-02
 
 Production-ready on one VM: public HTTPS in one command, a private mode with no open ports, narrower Docker access, health checks and safe upgrades, and signed multi-arch releases.
@@ -94,6 +105,7 @@ Production-ready on one VM: public HTTPS in one command, a private mode with no 
 - **Graceful shutdown:** on SIGTERM the gateway stops accepting, drains open requests for `AMOEBA_DRAIN_SECONDS` (25 s), writes open MCP tasks to disk, and leaves app containers running. Compose sets `stop_grace_period: 30s`.
 - **`amoeba-admin backup` / `restore`**: the whole state directory as one age-encrypted file (passphrase or age key; never unencrypted; `-` for stdout/stdin).
 - **`amoeba-admin doctor`**: checks the config, signing secret, file permissions, Docker access (warns on the raw socket), Docker version skew and the certificate cache.
+- **Sleep countdown in the console:** a running service with an idle shutdown shows how long it has before it is scaled to zero ("Sleeps in 4:32"), "Held awake by a running task" while an MCP task keeps it up, or "Always on". `GET /admin/apps/<name>` adds `sleeps_at`, `held_by_task` and the gateway's `now` to `runtime`.
 
 ### Releases
 
@@ -102,9 +114,6 @@ Production-ready on one VM: public HTTPS in one command, a private mode with no 
 - **Static release binaries** (`amoeba`, `amoeba-mcp`, `amoeba-admin`) for Linux x86_64/aarch64 (musl) and macOS aarch64 on every GitHub release, with checksums, build provenance and `scripts/install-binaries.sh`.
 - Base images pinned (`rust:1.100-alpine3.22`, `alpine:3.22`) and kept current by Dependabot (docker and GitHub Actions).
 - `CONTRIBUTING.md`.
-## Unreleased
-
-- **Sleep countdown in the console:** a running service with an idle shutdown shows how long it has before it is scaled to zero ("Sleeps in 4:32"), "Held awake by a running task" while an MCP task keeps it up, or "Always on". `GET /admin/apps/<name>` adds `sleeps_at`, `held_by_task` and the gateway's `now` to `runtime`.
 
 ## 0.1.7 — 2026-11-30
 
