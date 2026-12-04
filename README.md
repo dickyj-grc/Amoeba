@@ -6,11 +6,15 @@
 # Amoeba
 **Let AI build and deploy your internal apps, safely. One binary, no Kubernetes, idle apps cost nothing.**
 
+[![MCP conformance](https://github.com/dickyj-grc/Amoeba/actions/workflows/conformance.yml/badge.svg)](https://github.com/dickyj-grc/Amoeba/actions/workflows/conformance.yml)
+
 Amoeba is a self-hosted gateway between AI and your systems. It lets agents use your internal systems without ever holding their secrets, and lets you deploy apps that Claude, ChatGPT, or Gemini built the moment they are ready.
 
 > **New:** [amoeba-mcp](docs/mcp-server.md) — an MCP server that lets AI agents (Claude, ChatGPT, Gemini) deploy and manage microservices on Amoeba.
 >
 > **Describing an app for Amoeba?** See the [`amoeba.yaml` manifest reference](docs/manifest.md) and its [JSON Schema](docs/amoeba.schema.json).
+>
+> **Which MCP versions and AI clients?** See [MCP compatibility](docs/compatibility.md).
 
 </td>
 </tr>
