@@ -1,0 +1,49 @@
+name: Quick start
+
+# Runs the README's one-line install against the gateway image built from
+# this commit, then signs in, installs a library app and calls one of its
+# tools through POST /mcp (a cold start). See scripts/smoke-quickstart.sh
+# and lat.md/release.md.
+
+on:
+  pull_request:
+    branches: [ "main" ]
+  push:
+    branches: [ "main" ]
+
+concurrency:
+  group: quickstart-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # Loaded into the runner's Docker as the tag the one-liner runs with
+      # AMOEBA_VERSION=smoke, so compose never pulls the published image.
+      # Reads the release build's amd64 cache too.
+      - name: Build the gateway image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: ghcr.io/dickyj-grc/amoeba:smoke
+          cache-from: |
+            type=gha,scope=quickstart
+            type=gha,scope=amoeba-linux-amd64
+          cache-to: type=gha,mode=max,scope=quickstart
+
+      - name: Quick start smoke test
+        env:
+          SMOKE_SKIP_BUILD: "1"
+        run: scripts/smoke-quickstart.sh
