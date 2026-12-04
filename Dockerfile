@@ -19,6 +19,8 @@ COPY src ./src
 # The app library is compiled into the gateway.
 COPY library ./library
 COPY examples/app-packages ./examples/app-packages
+# The manifest schema, which the app checker embeds.
+COPY docs/amoeba.schema.json ./docs/amoeba.schema.json
 
 # Build release binaries (orchestrator + admin CLI) optimized for size and speed
 RUN cargo build --release --bin amoeba --bin amoeba-admin

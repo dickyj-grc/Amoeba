@@ -6,11 +6,15 @@
 # Amoeba
 **Let AI build and deploy your internal apps, safely. One binary, no Kubernetes, idle apps cost nothing.**
 
+[![MCP conformance](https://github.com/dickyj-grc/Amoeba/actions/workflows/conformance.yml/badge.svg)](https://github.com/dickyj-grc/Amoeba/actions/workflows/conformance.yml)
+
 Amoeba is a self-hosted gateway between AI and your systems. It lets agents use your internal systems without ever holding their secrets, and lets you deploy apps that Claude, ChatGPT, or Gemini built the moment they are ready.
 
 > **New:** [amoeba-mcp](docs/mcp-server.md) — an MCP server that lets AI agents (Claude, ChatGPT, Gemini) deploy and manage microservices on Amoeba.
 >
 > **Describing an app for Amoeba?** See the [`amoeba.yaml` manifest reference](docs/manifest.md) and its [JSON Schema](docs/amoeba.schema.json).
+>
+> **Which MCP versions and AI clients?** See [MCP compatibility](docs/compatibility.md).
 
 </td>
 </tr>
@@ -104,6 +108,8 @@ Every GitHub release also carries static binaries of `amoeba`, `amoeba-mcp` and 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dickyj-grc/Amoeba/main/scripts/install-binaries.sh | sh
 ```
+
+Give `amoeba-mcp` a **Deploy** token from the console (**CLI & MCP → Deploy**), not a full admin token. It can manage only the apps it deployed and lasts at most 90 days. The Claude Desktop config, with the binary or the `ghcr.io/dickyj-grc/amoeba-mcp` image, is in [docs/mcp-server.md](docs/mcp-server.md#4-configure-your-ai-client). To let Claude *use* your apps, connect it to `/mcp` with a **Use apps** token instead ([how](docs/mcp-server.md#use-the-installed-apps-from-claude)).
 
 ### Private mode: no open ports
 
@@ -357,7 +363,7 @@ Other databases (SQL Server, Oracle) would need their own work in phase 2.
 
 ## Run Locally
 
-Want to contribute? [CONTRIBUTING.md](CONTRIBUTING.md) covers the dev loop, the tests to run and the PR style.
+Want to contribute? [CONTRIBUTING.md](CONTRIBUTING.md) covers the dev loop, the tests to run and the PR style. Adding an app to the App library is a good first one: see [docs/library-apps.md](docs/library-apps.md). Questions go to [Discussions](https://github.com/dickyj-grc/Amoeba/discussions).
 
 To try Amoeba, use the [quick start](#quick-start). To work on Amoeba itself, run it from a checkout with live code changes:
 
@@ -1101,7 +1107,7 @@ Amoeba supports a self-contained app package format so any open-source project c
 
 Every manifest field is documented in the [**`amoeba.yaml` manifest reference**](docs/manifest.md), with a [JSON Schema](docs/amoeba.schema.json) for editors and AI tools.
 
-See `examples/app-packages/hello-world/` for a working example, `examples/app-packages/streaming-echo/` for an SSE streaming example, `examples/app-packages/obscura/` for a headless-browser package, and `library/` for the apps in the console's App library.
+See `examples/app-packages/hello-world/` for a working example, `examples/app-packages/streaming-echo/` for an SSE streaming example, `examples/app-packages/obscura/` for a headless-browser package, and `library/` for the apps in the console's App library ([adding one](docs/library-apps.md)).
 
 ### 7.1 Package structure
 

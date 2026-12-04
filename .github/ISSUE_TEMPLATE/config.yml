@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and ideas
+    url: https://github.com/dickyj-grc/Amoeba/discussions
+    about: Ask how to do something, or talk an idea through, in GitHub Discussions.
+  - name: Report a security vulnerability
+    url: https://github.com/dickyj-grc/Amoeba/security/advisories/new
+    about: Report it privately, not in a public issue. See SECURITY.md.

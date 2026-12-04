@@ -1,0 +1,38 @@
+name: Feature request
+description: Suggest a change or a new feature.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Not sure yet? Start in [Discussions](https://github.com/dickyj-grc/Amoeba/discussions). To add an app to the App library, use the "New library app" form.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: The feature in a few sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: use-cases
+    attributes:
+      label: Motivation and use cases
+      description: What you are trying to do, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: current
+    attributes:
+      label: Current state
+      description: What Amoeba does today in this area, if you know.
+  - type: textarea
+    id: scope
+    attributes:
+      label: Proposed scope
+      description: How it could work. Config, API or console changes you have in mind; phases if it is large.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Other options you considered

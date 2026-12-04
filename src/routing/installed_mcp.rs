@@ -192,6 +192,10 @@ pub async fn mcp_handler(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
+    let public_origin = state.oauth.get().map(|o| o.issuer());
+    if let Some(forbidden) = crate::routing::mcp_origin::reject_untrusted(&headers, public_origin) {
+        return forbidden;
+    }
     let claims =
         match crate::auth::middleware::verify_request_token(&state.jwt_engine, &headers).await {
             Ok(claims) => claims,
@@ -345,17 +349,18 @@ async fn call_tool(
         return Ok(tool_text(&text, false));
     }
 
+    // An unknown tool is a protocol error (-32602), as on the hub.
     let Some((service, rest)) = split_tool(name) else {
-        return Ok(tool_text(&format!("unknown tool '{name}'"), true));
+        return Err((-32602, format!("unknown tool '{name}'")));
     };
     let cfg = {
         let catalog = state.catalog.load();
         catalog.services.get(service).cloned()
     };
     let Some(cfg) = cfg else {
-        return Ok(tool_text(
-            &format!("service '{service}' is not installed"),
-            true,
+        return Err((
+            -32602,
+            format!("unknown tool '{name}': service '{service}' is not installed"),
         ));
     };
 

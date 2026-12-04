@@ -54,6 +54,8 @@ Profiles `cloudflare` (`cloudflared`, `TUNNEL_TOKEN`) and `openai` (`tunnel-clie
 
 The compose file can be piped to `docker compose -p amoeba -f - up -d`, so the README gives one command. State lives in the `amoeba-data` volume, apps join the `amoeba-net` network by name, and the Docker socket lets Amoeba start them.
 
+CI runs that exact command on every pull request, against the image built from it ([[release#Quick start smoke test]]).
+
 ### First run
 
 With `AMOEBA_BOOTSTRAP=1`, an empty `/etc/amoeba` gets a signing secret, an `admin` user and an empty catalog, so the quick start needs no setup step.

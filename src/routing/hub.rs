@@ -178,6 +178,10 @@ pub async fn handle(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
+    let public_origin = state.oauth.get().map(|o| o.issuer());
+    if let Some(forbidden) = crate::routing::mcp_origin::reject_untrusted(&headers, public_origin) {
+        return forbidden;
+    }
     let claims = match verify_request_token(&state.jwt_engine, &headers).await {
         Ok(claims) => claims,
         Err(_) => return unauthorized(&state, &headers, None),
