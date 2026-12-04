@@ -6,11 +6,15 @@
 # Amoeba
 **Let AI build and deploy your internal apps, safely. One binary, no Kubernetes, idle apps cost nothing.**
 
+[![MCP conformance](https://github.com/dickyj-grc/Amoeba/actions/workflows/conformance.yml/badge.svg)](https://github.com/dickyj-grc/Amoeba/actions/workflows/conformance.yml)
+
 Amoeba is a self-hosted gateway between AI and your systems. It lets agents use your internal systems without ever holding their secrets, and lets you deploy apps that Claude, ChatGPT, or Gemini built the moment they are ready.
 
 > **New:** [amoeba-mcp](docs/mcp-server.md) — an MCP server that lets AI agents (Claude, ChatGPT, Gemini) deploy and manage microservices on Amoeba.
 >
 > **Describing an app for Amoeba?** See the [`amoeba.yaml` manifest reference](docs/manifest.md) and its [JSON Schema](docs/amoeba.schema.json).
+>
+> **Which MCP versions and AI clients?** See [MCP compatibility](docs/compatibility.md).
 
 </td>
 </tr>
@@ -104,6 +108,8 @@ Every GitHub release also carries static binaries of `amoeba`, `amoeba-mcp` and 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dickyj-grc/Amoeba/main/scripts/install-binaries.sh | sh
 ```
+
+Give `amoeba-mcp` a **Deploy** token from the console (**CLI & MCP → Deploy**), not a full admin token. It can manage only the apps it deployed and lasts at most 90 days. The Claude Desktop config, with the binary or the `ghcr.io/dickyj-grc/amoeba-mcp` image, is in [docs/mcp-server.md](docs/mcp-server.md#4-configure-your-ai-client). To let Claude *use* your apps, connect it to `/mcp` with a **Use apps** token instead ([how](docs/mcp-server.md#use-the-installed-apps-from-claude)).
 
 ### Private mode: no open ports
 

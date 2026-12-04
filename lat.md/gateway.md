@@ -393,6 +393,18 @@ Upstream tool `browser_navigate` on `playwright-mcp` is exposed as `playwright-m
 
 An upstream MCP reply may be a JSON object or an SSE `data:` line. The hub reads the last JSON message in the stream.
 
+### Unknown tools
+
+Calling a tool that does not exist, or one for a service that is not installed, is a JSON-RPC error -32602, as on the hub and as the MCP spec asks.
+
+[[src/routing/installed_mcp.rs#call_tool]] returns it. A tool that exists but the caller may not call stays a tool result with `isError`, so the model reads why.
+
+## MCP Origin check
+
+`/mcp` and `/mcp/hub` answer 403 when a request's `Origin` is neither a loopback origin nor the gateway's public URL. This is the MCP spec's DNS-rebinding rule.
+
+[[src/routing/mcp_origin.rs#reject_untrusted]] runs before the token check. The public URL is the OAuth issuer (`oauth.public_url`, which a domain also sets). An origin taken from `Host` is not trusted, since under DNS rebinding the attacker picks it. Requests without `Origin`, from native and server-side clients, pass. The per-app proxy `/v1/<app>/` does not check it; the app decides.
+
 ## Personal tokens
 
 The console's CLI & MCP dialog makes a long-lived token for the CLI, `/mcp` or `amoeba-mcp`. Any signed-in user can make one; its kind decides which roles it carries.

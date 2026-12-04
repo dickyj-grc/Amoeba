@@ -111,6 +111,41 @@ async fn rejects_a_missing_token() {
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 }
 
+// @lat: [[gateway#Installed-service MCP#Unknown tools]]
+#[tokio::test]
+async fn an_unknown_tool_is_a_protocol_error() {
+    let token = admin_token();
+    for name in ["no-such-service", "no-such-service__tool", "__"] {
+        let res = app()
+            .oneshot(rpc(
+                Some(&token),
+                json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": name, "arguments": {}}}),
+            ))
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"]["code"], -32602, "{name}: {json}");
+    }
+}
+
+#[tokio::test]
+async fn a_foreign_origin_is_forbidden() {
+    let token = admin_token();
+    let mut req = rpc(
+        Some(&token),
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
+    );
+    req.headers_mut()
+        .insert("origin", "http://evil.example.com".parse().unwrap());
+    req.headers_mut()
+        .insert("host", "evil.example.com".parse().unwrap());
+    let res = app().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
+
 #[tokio::test]
 async fn get_does_not_open_a_server_stream() {
     let res = app()
