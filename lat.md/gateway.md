@@ -235,7 +235,7 @@ The proxy starts a workload on a fresh activation, and also whenever the gateway
 
 The console shows how long an idle running service has before the gateway scales it to zero, so a coming cold start is visible.
 
-The status's `runtime` block carries `sleeps_at` (Unix seconds), `held_by_task` and the gateway's `now`. [[src/lifecycle/container.rs#sleeps_at]] sets `sleeps_at` only for a service known to be running, with an idle shutdown, no requests in flight and no MCP task holding it, so the console never counts down to a stop the reaper would skip. The reaper sweeps every 10 seconds, so the stop lands up to 10 seconds late; the console says "Going to sleep…" meanwhile.
+The status's `runtime` block carries `sleeps_at` (Unix seconds), `held_by_task`, the gateway's `now`, and for a start in flight `starting_since` and `startup_timeout_seconds` ([[gateway#Cold start cap#Per-app startup timeout]]). [[src/lifecycle/container.rs#sleeps_at]] sets `sleeps_at` only for a service known to be running, with an idle shutdown, no requests in flight and no MCP task holding it, so the console never counts down to a stop the reaper would skip. The reaper sweeps every 10 seconds, so the stop lands up to 10 seconds late; the console says "Going to sleep…" meanwhile.
 
 [[web/src/lib/services.ts#toLocalSeconds]] moves `sleeps_at` onto the browser's clock when the gateway's differs by 2 seconds or more; smaller gaps are rounding and delay, ignored so unchanged refreshes still skip a re-render. [[web/src/lib/services.ts#sleepLabel]] words it: "Sleeps in 4:32", "Held awake by a running task", or "Always on" when idle shutdown is off. The table ticks every second only while something counts down.
 
@@ -255,7 +255,7 @@ Starts fail for reasons that pass: the host lost its route to Apple containers, 
 
 When nothing answers on the service's port, the error says which port and, if the image suggests another, which one to use instead.
 
-[[src/apps/manager.rs#ports_from_image_config]] reads `EXPOSE`d ports and `--port N`/`--port=N`/`-p N` from the image's entrypoint and command, since many images (Lightpanda's among them) skip `EXPOSE`. [[src/apps/manager.rs#not_ready_message]] words the error; [[src/apps/manager.rs#spawn_readiness_probe]] sets it on the app after inspecting the image with `docker image inspect` or, on Apple containers, `container image inspect`. The proxy returns these reasons as the 503 body, not just the `x-amoeba-rejection-reason` header, so the console's Test dialog and curl show them.
+The wait before this error is the app's startup timeout ([[gateway#Cold start cap#Per-app startup timeout]]); an app that is slow rather than on the wrong port needs a longer one. [[src/apps/manager.rs#ports_from_image_config]] reads `EXPOSE`d ports and `--port N`/`--port=N`/`-p N` from the image's entrypoint and command, since many images (Lightpanda's among them) skip `EXPOSE`. [[src/apps/manager.rs#not_ready_message]] words the error; [[src/apps/manager.rs#spawn_readiness_probe]] sets it on the app after inspecting the image with `docker image inspect` or, on Apple containers, `container image inspect`. The proxy returns these reasons as the 503 body, not just the `x-amoeba-rejection-reason` header, so the console's Test dialog and curl show them.
 
 ## Cold start cap
 
@@ -274,6 +274,14 @@ JSON-RPC leaves -32000..-32099 to servers; MCP SDKs already use -32001 for a req
 ### Wait bound is configurable
 
 `AMOEBA_COLD_START_MAX_WAIT_SECS` sets the cap in seconds; unset, zero or not a number means 100.
+
+### Per-app startup timeout
+
+An app's `placement.startup_timeout_seconds` sets how long a start waits for its port; unset falls back to `AMOEBA_READINESS_TIMEOUT_MS` (30 s).
+
+[[src/lifecycle/container.rs#readiness_budget]] picks the budget for [[src/lifecycle/container.rs#wait_until_ready]] in the proxy's cold start, the install probe and the tool-list fetch. A 30 s global budget ended slow starters such as Stirling PDF (a 2 GB JVM taking minutes on a small VPS) as `driver-not-ready` mid-boot; the library manifest now sets 600 s, so capped requests get `cold-start-pending` and a retry finds it ready.
+
+The console shows a start in flight as "Starting 1:23 of 10:00", not "Idle". The status's `runtime` block carries `starting_since` ([[src/lifecycle/container.rs#ServiceRuntimeState#starting_since]], set when [[src/lifecycle/container.rs#begin_or_join_start]] begins one) and the effective `startup_timeout_seconds`; [[web/src/lib/services.ts#startLabel]] words it.
 
 ### Retry succeeds
 

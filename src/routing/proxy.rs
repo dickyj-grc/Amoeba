@@ -11,7 +11,8 @@ use crate::capacity::limiter::{fits_within_budget, sum_resource_usage};
 use crate::config::schema::ServiceConfig;
 use crate::lifecycle::container::{
     COLD_START_RETRY_AFTER_SECS, ColdStart, ServiceRuntimeState, begin_or_join_start,
-    cold_start_max_wait, is_occupying_capacity, now_unix, wait_for_start, wait_until_ready,
+    cold_start_max_wait, is_occupying_capacity, now_unix, readiness_budget, wait_for_start,
+    wait_until_ready,
 };
 use crate::metering::telemetry::emit_usage_telemetry;
 use crate::routing::{ratelimit, resource_metadata, websocket};
@@ -659,6 +660,7 @@ pub async fn proxy_handler(
             let service = service_name.clone();
             let static_host = service_cfg.upstream_host().to_string();
             let port = service_cfg.placement.port;
+            let budget = readiness_budget(service_cfg.placement.startup_timeout_seconds);
             async move {
                 if let Some(driver) = driver {
                     match driver.ensure_started().await {
@@ -679,7 +681,7 @@ pub async fn proxy_handler(
                     }
                 }
                 let host = runtime.resolved_host().unwrap_or(static_host);
-                if wait_until_ready(&host, port).await {
+                if wait_until_ready(&host, port, budget).await {
                     ColdStart::Ready
                 } else {
                     error!(service = %service, "service did not become ready in time");
@@ -960,6 +962,7 @@ mod tests {
                 primary_service: None,
                 port: 8080,
                 cooldown_seconds: None,
+                startup_timeout_seconds: None,
                 machine: None,
             },
             container: Some(ContainerSpec {

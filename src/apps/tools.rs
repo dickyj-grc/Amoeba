@@ -177,7 +177,9 @@ async fn running_host(
     let host = runtime
         .and_then(|r| r.resolved_host())
         .unwrap_or_else(|| service.upstream_host().to_string());
-    if !crate::lifecycle::container::wait_until_ready(&host, service.placement.port).await {
+    let budget =
+        crate::lifecycle::container::readiness_budget(service.placement.startup_timeout_seconds);
+    if !crate::lifecycle::container::wait_until_ready(&host, service.placement.port, budget).await {
         return Err(format!(
             "'{name}' did not answer on port {}",
             service.placement.port

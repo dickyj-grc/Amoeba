@@ -182,6 +182,11 @@ pub struct Placement {
     pub primary_service: Option<String>,
     pub port: u16,
     pub cooldown_seconds: Option<u64>,
+    /// How long, in seconds, a start waits for the port to open before the
+    /// service counts as not ready. Unset uses `AMOEBA_READINESS_TIMEOUT_MS`
+    /// (default 30 s). Slow starters such as large JVM apps set this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_timeout_seconds: Option<u64>,
     /// The entry in the top-level `machines` map this service's usage counts
     /// against. Optional: when omitted, implied to be the sole entry in
     /// `machines` (fails validation once a second machine exists — see

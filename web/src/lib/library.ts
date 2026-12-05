@@ -56,3 +56,13 @@ export function interfaceLabel(type: string): string {
     ] ?? type
   );
 }
+
+/** A warning that a library app takes long to start, e.g. "Slow to start:
+ *  up to 10 min", or nothing for an app that uses the gateway default. */
+// @lat: [[deploy#Deploy#App library#Slow start hint]]
+export function slowStartLabel(entry: Pick<LibraryEntry, 'startup_timeout_seconds'>): string | undefined {
+  const secs = entry.startup_timeout_seconds;
+  if (!secs) return undefined;
+  const span = secs < 120 ? `${secs} s` : `${Math.round(secs / 60)} min`;
+  return `Slow to start: up to ${span}`;
+}

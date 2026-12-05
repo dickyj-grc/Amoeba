@@ -119,6 +119,7 @@ Environment values from `schema.env` are available to the compose file as `${KEY
 |---|---|---|
 | `port` | integer | **Required.** The port the app listens on inside its container, and the value of `${PORT}` and the `PORT` env var. If nothing answers there, the install fails with "nothing answered on port N", plus the port the image suggests when it differs. |
 | `cooldown_seconds` | integer | Idle time before Amoeba stops the app (scale to zero). Omit to keep it running. The next request starts it again. |
+| `startup_timeout_seconds` | integer | How long a start waits for `port` to open before the app counts as not ready. Omit for the gateway default (30 s, `AMOEBA_READINESS_TIMEOUT_MS`). Set it for apps that take minutes to boot, such as large JVM apps. |
 | `machine` | string | Machine to place it on, when the gateway manages several. |
 | `runtime` | string | OCI runtime for the Docker driver, e.g. `runsc` (gVisor). Must be installed on the host. |
 

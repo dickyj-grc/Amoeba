@@ -195,6 +195,13 @@ The deploy dialog opens on "App library": search by name, tag, image (any tag or
 
 [[web/src/lib/library.ts#searchLibrary]] ranks exact image or repo matches first; [[web/src/lib/library.ts#normalizeQuery]] strips schemes, `.git`, tags, digests and `docker.io/`. When an image or repo typed in the Docker Image or Git tab is a library app ([[web/src/lib/library.ts#libraryMatch]]), the tab offers its library setup. After deploy, the service's `interface` shows in the table, starts the Test dialog with its sample request, and sets the MCP path in the token dialog.
 
+
+### Slow start hint
+
+A library app that sets `placement.startup_timeout_seconds` is marked "Slow to start: up to N min" in the library search and on its deploy card, so a long first start is expected.
+
+The library index carries the value ([[src/apps/library.rs#LibraryEntry]]); [[web/src/lib/library.ts#slowStartLabel]] words it. Apps on the gateway default show nothing. While such an app boots, the services table shows its progress ([[gateway#Cold start cap#Per-app startup timeout]]).
+
 ## App files
 
 Folders Amoeba keeps for an app and mounts read-only into its container: scripts, SQL definitions, prompts. An admin changes them without a rebuild, and each change is recorded.

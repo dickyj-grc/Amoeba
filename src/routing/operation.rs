@@ -317,6 +317,7 @@ mod tests {
                 primary_service: None,
                 port: 80,
                 cooldown_seconds: None,
+                startup_timeout_seconds: None,
                 machine: None,
             },
             container: None,

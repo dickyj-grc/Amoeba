@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { libraryMatch, normalizeQuery, searchLibrary } from './library';
+import { libraryMatch, normalizeQuery, searchLibrary, slowStartLabel } from './library';
 import { LibraryEntry } from '../types/amoeba';
 
 const entry = (id: string, title: string, images: string[], repos: string[], tags: string[] = []): LibraryEntry => ({
@@ -45,5 +45,14 @@ describe('app library search', () => {
   it('matches only exact images or repos for the Docker Image hint', () => {
     expect(libraryMatch(all, 'lightpanda/browser:latest')?.id).toBe('lightpanda-mcp');
     expect(libraryMatch(all, 'lightpanda')).toBeUndefined();
+  });
+});
+
+// @lat: [[deploy#Deploy#App library#Slow start hint]]
+describe('slow start hint', () => {
+  it('warns only for apps with their own startup timeout', () => {
+    expect(slowStartLabel({ startup_timeout_seconds: 600 })).toBe('Slow to start: up to 10 min');
+    expect(slowStartLabel({ startup_timeout_seconds: 90 })).toBe('Slow to start: up to 90 s');
+    expect(slowStartLabel({})).toBeUndefined();
   });
 });

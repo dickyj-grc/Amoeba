@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sameServices, sleepLabel, toLocalSeconds, toServiceItem } from './services';
+import { sameServices, sleepLabel, startLabel, toLocalSeconds, toServiceItem } from './services';
 import { ServiceItem } from '../types/amoeba';
 
 const item = (name: string, active_requests = 0): ServiceItem => ({
@@ -73,5 +73,36 @@ describe('sleep countdown', () => {
       runtime: { running: true, active_requests: 0, last_request_at: 940, port: 80, public: false, sleeps_at: 1000, held_by_task: false, now: 950 },
     } as any;
     expect(toServiceItem(status, 950_000).state).toEqual({ phase: 'Warm', active_requests: 0, sleeps_at: 1000 });
+  });
+});
+
+// @lat: [[gateway#Gateway#Cold start cap#Per-app startup timeout]]
+describe('cold start progress', () => {
+  const starting = (since: number | null, timeout?: number) =>
+    ({
+      name: 'stirling-pdf',
+      state: { state: 'ready', message: null, updated_at: 0 },
+      runtime: {
+        running: false,
+        active_requests: 1,
+        last_request_at: null,
+        port: 8080,
+        public: false,
+        starting_since: since,
+        ...(timeout ? { startup_timeout_seconds: timeout } : {}),
+        now: 1000,
+      },
+    }) as any;
+
+  it('shows a start in flight as Starting with elapsed time of the timeout', () => {
+    const item = toServiceItem(starting(917, 600), 1_000_000);
+    expect(item.state.phase).toBe('Starting');
+    expect(startLabel(item, 1000)).toBe('1:23 of 10:00');
+  });
+
+  it('shows nothing once no start runs', () => {
+    const item = toServiceItem(starting(null, 600), 1_000_000);
+    expect(item.state.phase).toBe('Cold');
+    expect(startLabel(item, 1000)).toBeUndefined();
   });
 });

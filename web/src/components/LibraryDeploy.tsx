@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { BookOpen, Check, ChevronDown, ChevronRight, Rocket, Search } from 'lucide-react';
 import { api } from '../api/client';
 import { AppSettings, LibraryEntry, LibraryField, ServiceItem } from '../types/amoeba';
-import { interfaceLabel, searchLibrary } from '../lib/library';
+import { interfaceLabel, searchLibrary, slowStartLabel } from '../lib/library';
 import { validateServiceName } from '../lib/deployPackage';
 import {
   changedSettings,
@@ -202,6 +202,7 @@ export const LibraryDeploy: React.FC<LibraryDeployProps> = ({ entries, initialId
                     <p className="text-[10px] text-muted-foreground font-mono">
                       {entry.image ?? 'compose app'}
                       {' · no build'}
+                      {slowStartLabel(entry) && <span className="text-amber-400"> · {slowStartLabel(entry)}</span>}
                     </p>
                   </button>
                 </li>
@@ -247,6 +248,12 @@ export const LibraryDeploy: React.FC<LibraryDeployProps> = ({ entries, initialId
             </dl>
             {selected.interface?.summary && (
               <p className="text-[11px] text-muted-foreground">{selected.interface.summary}</p>
+            )}
+            {slowStartLabel(selected) && (
+              <p className="text-[11px] text-amber-400">
+                {slowStartLabel(selected)}. Its first request after it sleeps may get a "still starting, retry" answer
+                while it boots; the console shows its progress as Starting.
+              </p>
             )}
             {selected.interface?.docs && (
               <a
