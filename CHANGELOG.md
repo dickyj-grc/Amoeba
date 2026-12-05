@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Upgrade notes
+
+- **Risky calls now ask instead of refusing** for MCP 2026-07-28 clients that support elicitation: a call the flow guard would refuse, or a tool marked `confirm: true`, is put to the user. Set `AMOEBA_CONFIRM=refuse` to keep refusing them.
+- **Local AI clients may register for OAuth sign-in by default** when every callback is on `localhost`, `127.0.0.1` or `[::1]` (`[oauth] loopback_client_registration`). Loopback callbacks may use any port (RFC 8252).
+
+### MCP 2026-07-28 and confirm before write
+
+- **`/mcp` and `/mcp/hub` speak MCP 2026-07-28** (stateless requests, `server/discover`, `resultType`, caching hints) alongside 2025-11-25 and older. Its conformance run now blocks CI, with `conformance/baseline-2026-07-28.yml`.
+- **Confirm before write**: the user confirms a risky call before its app wakes; one confirmation covers one call, once, for 5 minutes. Other clients are refused as before. An `Approver` seam (`AMOEBA_APPROVER`) lets an external approver sign off instead.
+
+### Connect any AI
+
+- **The console's Connect card is a client picker** with configs for ChatGPT, Claude.ai, Claude Code, Gemini CLI, Codex, VS Code and Cursor. Gemini CLI can now sign in with default settings.
+
+### Slow-starting apps
+
+- **`placement.startup_timeout_seconds`** sets how long a start waits for an app's port (default 30 s). Stirling PDF sets 600 s; before, it answered 503 "nothing answered on port 8080" while still booting.
+- **The console shows "Starting 1:23 of 10:00"** for a start in flight, instead of Idle, and marks slow apps in the library.
+
 ## 0.1.9 — 2026-12-04
 
 One MCP endpoint for all installed apps, personal token kinds, prompt-injection flow guard, app files and data folders, an expanded sandboxed app library, and MCP conformance in CI.
