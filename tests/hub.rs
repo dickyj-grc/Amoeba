@@ -318,3 +318,107 @@ async fn the_hub_refuses_a_foreign_origin() {
         assert_eq!(res.status(), status, "{origin}");
     }
 }
+
+/// A 2026-07-28 request: no handshake, `_meta` and mirrored headers on each.
+async fn modern(port: u16, method: &str, mut params: Value) -> (u16, Value) {
+    let token = local_engine(SECRET)
+        .issue_token(
+            "alice",
+            None,
+            &["analyst".to_string()],
+            std::time::Duration::from_secs(600),
+        )
+        .unwrap();
+    params["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}
+    });
+    let mut req = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{port}{}", hub::HUB_PATH))
+        .bearer_auth(token)
+        .header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", method);
+    if let Some(name) = params.get("name").and_then(Value::as_str) {
+        req = req.header("mcp-name", name);
+    }
+    let res = req
+        .json(&json!({"jsonrpc":"2.0","id":9,"method":method,"params":params}))
+        .send()
+        .await
+        .unwrap();
+    (res.status().as_u16(), res.json().await.unwrap())
+}
+
+// @lat: [[gateway#MCP protocol revisions]]
+#[tokio::test]
+async fn a_2026_client_needs_no_handshake_and_search_still_starts_nothing() {
+    let hub = spawn().await;
+
+    let (status, discover) = modern(hub.port, "server/discover", json!({})).await;
+    assert_eq!(status, 200);
+    let result = &discover["result"];
+    assert_eq!(result["supportedVersions"][0], "2026-07-28");
+    assert_eq!(
+        result["capabilities"]["tools"],
+        json!({"listChanged": false})
+    );
+    assert_eq!(result["resultType"], "complete");
+    assert_eq!(result["cacheScope"], "public");
+    assert_eq!(
+        result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "amoeba-hub"
+    );
+
+    let (_, list) = modern(hub.port, "tools/list", json!({})).await;
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 2);
+    assert!(list["result"]["ttlMs"].as_u64().unwrap() > 0);
+
+    let (_, found) = modern(
+        hub.port,
+        "tools/call",
+        json!({"name":"search_tools","arguments":{"query":""}}),
+    )
+    .await;
+    assert_eq!(found["result"]["resultType"], "complete");
+    assert_eq!(
+        hub.hits.load(Ordering::SeqCst),
+        0,
+        "search never reaches an app"
+    );
+
+    let (_, ran) = modern(
+        hub.port,
+        "tools/call",
+        json!({"name":"call_tool","arguments":{
+        "service":"finance-db","tool":"search_invoices","arguments":{"customer":"acme"}}}),
+    )
+    .await;
+    assert_eq!(ran["result"]["content"][0]["text"], "ran search_invoices");
+    assert_eq!(ran["result"]["resultType"], "complete");
+
+    // The handshake is gone in 2026-07-28: 404 with -32601.
+    let (status, init) = modern(hub.port, "initialize", json!({})).await;
+    assert_eq!(status, 404);
+    assert_eq!(init["error"]["code"], -32601);
+
+    // State the hub never sealed is refused.
+    let (_, forged) = modern(
+        hub.port,
+        "tools/call",
+        json!({"name":"search_tools","arguments":{},"requestState":"forged"}),
+    )
+    .await;
+    assert_eq!(forged["error"]["code"], -32602);
+
+    // A handshake client on the same endpoint is answered as before.
+    let init = rpc(
+        hub.port,
+        &["analyst"],
+        "initialize",
+        json!({"protocolVersion":"2026-07-28"}),
+    )
+    .await;
+    assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
+    let list = rpc(hub.port, &["analyst"], "tools/list", json!({})).await;
+    assert!(list["result"].get("resultType").is_none());
+}

@@ -1,29 +1,32 @@
 // Turn conformance results into a Markdown summary (for $GITHUB_STEP_SUMMARY).
 //
-//   node scripts/conformance/summarize.mjs <out-dir> [baseline.yml]
+//   node scripts/conformance/summarize.mjs <out-dir> [baseline-<revision>.yml ...]
 //
 // Reads <out-dir>/<revision>/<endpoint>/server-<scenario>-<time>/checks.json
 // as written by suite.sh. A scenario fails when any of its checks fails.
-// Scenarios a revision does not score are counted apart.
+// Scenarios a revision does not score are counted apart. Each baseline
+// applies to the revision in its file name.
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
-const [out, baselineFile] = process.argv.slice(2);
+const [out, ...baselineFiles] = process.argv.slice(2);
 if (!out) {
-  console.error("usage: summarize.mjs <out-dir> [baseline.yml]");
+  console.error("usage: summarize.mjs <out-dir> [baseline-<revision>.yml ...]");
   process.exit(2);
 }
 
-// The baseline's `server:` entries, enough YAML for our own file.
-const expected = new Set(
-  baselineFile && existsSync(baselineFile)
-    ? readFileSync(baselineFile, "utf8")
-        .split("\n")
-        .map((l) => l.match(/^\s*-\s*([^\s#]+)/)?.[1])
-        .filter(Boolean)
-        .map((e) => e.split(":")[0])
-    : [],
-);
+// Each baseline's `server:` entries by revision, enough YAML for our own files.
+const baselines = new Map();
+for (const file of baselineFiles) {
+  const revision = file.match(/(\d{4}-\d{2}-\d{2})\.ya?ml$/)?.[1];
+  if (!revision || !existsSync(file)) continue;
+  const scenarios = readFileSync(file, "utf8")
+    .split("\n")
+    .map((l) => l.match(/^\s*-\s*([^\s#]+)/)?.[1])
+    .filter(Boolean)
+    .map((e) => e.split(":")[0]);
+  baselines.set(revision, new Set(scenarios));
+}
 
 // "Run and reported, but never scored" section of `list --requirements`.
 function unscored(dir) {
@@ -59,7 +62,8 @@ if (revisions.length === 0) lines.push("No results found.");
 for (const revision of revisions) {
   const revDir = join(out, revision);
   const notScored = unscored(revDir);
-  const useBaseline = revision === "2025-11-25" && expected.size > 0;
+  const expected = baselines.get(revision) ?? new Set();
+  const useBaseline = expected.size > 0;
   lines.push(`### Spec ${revision}`, "");
   lines.push(
     "| Endpoint | Result | Scenarios passed | Scenarios failed" +

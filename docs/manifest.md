@@ -319,6 +319,7 @@ Labels for the **flow guard**, which stops prompt-injection leaks. An agent that
 | `private_data` | Returns data that must not leak: a database, private files or repositories. |
 | `untrusted_input` | Returns content someone outside could have written: web pages, search results, issues, emails. |
 | `sends_out` | Can send data outside: fetch any URL, send a message, post publicly. |
+| `confirm` | Ask the user to confirm each call before it runs (see below). Not a flow label: the guard ignores it. |
 | `tools` | Labels for single MCP tools, replacing the app's for that tool. |
 
 ```yaml
@@ -327,11 +328,14 @@ flow:
   tools:
     create_issue: { sends_out: true }      # posting is a way out
     search_issues: { untrusted_input: true, private_data: true }
+    delete_repo: { private_data: true, confirm: true }   # ask first, every time
 ```
 
 Without `flow`, labels are derived: declared secrets mean `private_data`, and `sandbox.egress: true` means `untrusted_input` and `sends_out`. Set `flow: {}` for an egress app that does neither, such as one that only calls a fixed internal API.
 
-`AMOEBA_FLOW_GUARD=monitor` logs and records what would be refused without refusing; `off` turns it off. `GET /admin/flow` shows sessions and refused calls; `POST /admin/flow/clear` with `{"session": "<org>/<user>"}` lets a user's agent continue.
+`AMOEBA_FLOW_GUARD=monitor` logs and records what would be refused without refusing; `off` turns it off. `GET /admin/flow` shows sessions, refused calls and confirmations; `POST /admin/flow/clear` with `{"session": "<org>/<user>"}` lets a user's agent continue.
+
+**Confirm before write.** Through `/mcp` or `/mcp/hub`, a call the guard would refuse, or a tool marked `confirm: true`, is put to the user before it runs and before its app wakes, when the client speaks MCP 2026-07-28 and declared elicitation. The form names the app, the tool, the arguments and why; a yes runs that one call, anything else is a tool error. Other clients, and plain `/v1` callers, are refused as before (`/v1` answers 403 `flow-blocked` or `confirmation-required`). `AMOEBA_CONFIRM=refuse` never asks. MCP tool annotations such as `destructiveHint` are not used: mark the tools that delete, pay or publish. See [MCP server](mcp-server.md#confirm-before-write) for the details and the trust assumption.
 
 ## `data`
 

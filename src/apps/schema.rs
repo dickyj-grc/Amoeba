@@ -112,6 +112,7 @@ impl AppManifest {
                 private_data: !self.schema.secrets.is_empty(),
                 untrusted_input: egress,
                 sends_out: egress,
+                confirm: false,
             },
             tools: Default::default(),
         }

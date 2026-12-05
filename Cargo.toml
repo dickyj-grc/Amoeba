@@ -57,6 +57,8 @@ base64 = "0.22"
 ed25519-dalek = "2"
 # Fingerprints of MCP tool definitions, to pin them.
 sha2 = "0.10"
+# Sealing MCP requestState (multi round-trip requests).
+hmac = "0.12"
 schemars = "0.8"
 # Parsing hosts in the SSRF guard and comparing redirect URIs (already used by reqwest).
 url = "2"
