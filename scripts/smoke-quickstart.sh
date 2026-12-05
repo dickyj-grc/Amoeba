@@ -190,9 +190,11 @@ for _ in $(seq 30); do
 done
 [ "$(app_status | jq -r .runtime.running)" = false ] || die "$APP did not go to sleep"
 
-# A "Use apps" token carries the user's roles minus admin and deployer, so an
-# admin grants itself the app's role first, as in the console's Users page.
-# New roles end existing personal tokens, so sign in again before making one.
+# A "Use apps" token keeps all of its user's roles, admin included, so it
+# reaches apps that grant admin; the admin API refuses it by its kind. The
+# admin still grants itself the app's own role, as in the console's Users
+# page, so the token reaches the app without relying on admin. New roles end
+# existing personal tokens, so sign in again before making one.
 step "grant admin the role mcp:$APP and sign in again"
 curl -fsS -X PATCH "$BASE/admin/users/admin" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -205,8 +207,11 @@ USE="$(curl -fsS -X POST "$BASE/auth/mcp-token" \
   -d '{"kind": "use", "ttl_seconds": 3600, "label": "quickstart smoke test"}')"
 echo "$USE" | jq -c '{kind, roles, label}'
 USE_TOKEN="$(echo "$USE" | jq -r .token)"
-echo "$USE" | jq -e --arg r "mcp:$APP" '.kind == "use" and (.roles | index("admin") | not) and (.roles | index($r))' > /dev/null \
-  || die "the use token does not carry mcp:$APP without admin"
+echo "$USE" | jq -e --arg r "mcp:$APP" '.kind == "use" and (.roles | index($r))' > /dev/null \
+  || die "the use token does not carry mcp:$APP"
+step "the use token cannot reach the admin API"
+CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $USE_TOKEN" "$BASE/admin/apps/$APP")"
+[ "$CODE" = 403 ] || die "a use token got $CODE from the admin API, want 403"
 
 # --- MCP through /mcp, as Claude would ---------------------------------------
 RPC_ID=0

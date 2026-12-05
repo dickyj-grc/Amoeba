@@ -182,7 +182,7 @@ mod tests {
         let forged = encode(
             &Header::default(),
             &serde_json::json!({"sub": "mallory", "roles": ["admin"], "aud": "finance-db", "iss": "amoeba", "iat": 0, "exp": now() + 60}),
-            &EncodingKey::from_secret(b"guess"),
+            &EncodingKey::from_secret(b"guess").unwrap(),
         )
         .unwrap();
         assert!(verify(&forged, &public_key(), "finance-db").is_err());

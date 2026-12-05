@@ -108,12 +108,10 @@ impl JwtEngine {
             ..Default::default()
         };
 
-        let token = encode(
-            &Header::default(),
-            &claims,
-            &EncodingKey::from_secret(secret),
-        )
-        .map_err(|e| format!("failed to issue token: {}", e))?;
+        let key = EncodingKey::from_secret(secret)
+            .map_err(|e| format!("failed to issue token: {}", e))?;
+        let token = encode(&Header::default(), &claims, &key)
+            .map_err(|e| format!("failed to issue token: {}", e))?;
         Ok((token, claims))
     }
 }

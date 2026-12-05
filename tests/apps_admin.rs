@@ -59,7 +59,7 @@ fn token_of_kind(sub: &str, roles: &[&str], kind: Option<&str>) -> String {
     encode(
         &Header::default(),
         &claims,
-        &EncodingKey::from_secret(JWT_SECRET.as_bytes()),
+        &EncodingKey::from_secret(JWT_SECRET.as_bytes()).unwrap(),
     )
     .unwrap()
 }
@@ -345,7 +345,7 @@ async fn scoped_token_is_bound_to_the_service_tenant() {
 
     let decoded = jsonwebtoken::decode::<TestClaims>(
         json["token"].as_str().unwrap(),
-        &jsonwebtoken::DecodingKey::from_secret(JWT_SECRET.as_bytes()),
+        &jsonwebtoken::DecodingKey::from_secret(JWT_SECRET.as_bytes()).unwrap(),
         &jsonwebtoken::Validation::default(),
     )
     .unwrap();

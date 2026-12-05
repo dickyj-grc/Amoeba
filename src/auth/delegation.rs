@@ -55,20 +55,19 @@ pub fn issue(caller: &Claims, app: &str, services: &[String]) -> Result<String, 
         kid: Some(KID.to_string()),
         ..Header::new(Algorithm::HS256)
     };
-    encode(&header, &claims, &EncodingKey::from_secret(key()))
-        .map_err(|e| format!("failed to issue a delegated token: {e}"))
+    let key = EncodingKey::from_secret(key())
+        .map_err(|e| format!("failed to issue a delegated token: {e}"))?;
+    encode(&header, &claims, &key).map_err(|e| format!("failed to issue a delegated token: {e}"))
 }
 
 /// Verifies a token carrying [`KID`]; checks only signature and expiry, the
 /// caller applies revocation and the service limit.
 pub fn verify(token: &str) -> Result<Claims, String> {
-    let claims = decode::<Claims>(
-        token,
-        &DecodingKey::from_secret(key()),
-        &Validation::new(Algorithm::HS256),
-    )
-    .map(|d| d.claims)
-    .map_err(|e| format!("delegated token failed: {e}"))?;
+    let key =
+        DecodingKey::from_secret(key()).map_err(|e| format!("delegated token failed: {e}"))?;
+    let claims = decode::<Claims>(token, &key, &Validation::new(Algorithm::HS256))
+        .map(|d| d.claims)
+        .map_err(|e| format!("delegated token failed: {e}"))?;
     if claims.svc.is_none() || claims.via.is_none() {
         return Err("delegated token has no service limit".into());
     }
@@ -136,7 +135,7 @@ mod tests {
                 via: Some("scraper".into()),
                 ..caller(now() + 30)
             },
-            &EncodingKey::from_secret(b"guessed"),
+            &EncodingKey::from_secret(b"guessed").unwrap(),
         )
         .unwrap();
         assert!(verify(&forged).is_err());
