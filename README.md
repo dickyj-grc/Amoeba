@@ -810,7 +810,7 @@ Then add `https://gw.example.com/v1/finance-db/mcp` as a connector in ChatGPT (d
 - Clients identify themselves with a Client ID Metadata Document; by default only OpenAI's and Anthropic's domains are accepted (`allowed_client_hosts`, or `allow_any_client = true`). Fetches are SSRF-guarded.
 - PKCE `S256` is required; codes last 60 s and work once; refresh tokens rotate, and reusing one revokes the whole connection.
 - The console's **Connected apps** dialog lists every connection per user with a Revoke button; deleting a user ends theirs.
-- Dynamic Client Registration (`dynamic_client_registration = true`) is off by default.
+- Dynamic Client Registration (`dynamic_client_registration = true`) is off by default. Local apps whose callbacks are all on `localhost` or `127.0.0.1`, such as Gemini CLI, may still register (`loopback_client_registration = false` stops that), and a loopback callback may use any port (RFC 8252).
 
 Without a config file, `AMOEBA_OAUTH_PUBLIC_URL=https://gw.example.com` turns it on with the defaults.
 

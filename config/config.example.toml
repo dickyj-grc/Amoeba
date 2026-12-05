@@ -39,3 +39,4 @@ revocation_file = "/etc/amoeba/revoked_tokens.json"
 # allowed_client_hosts = ["chatgpt.com", "openai.com", "claude.ai", "claude.com", "anthropic.com"]
 # allow_any_client = false                # accept client metadata from any public HTTPS host
 # dynamic_client_registration = false     # deprecated by the MCP spec; for older clients
+# loopback_client_registration = true     # registration for local apps (Gemini CLI) with localhost redirects only

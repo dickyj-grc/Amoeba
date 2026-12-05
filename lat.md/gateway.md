@@ -349,9 +349,15 @@ rustls-acme writes its files with the default umask, which left the certificate'
 
 ### Connect card
 
-The console's home shows "Connect ChatGPT or Claude" with the tool hub's URL and a copy button, from `GET /admin/server`.
+The console's home shows "Connect any AI": a picker of clients, each with a ready-made config for the tool hub and a copy button, from `GET /admin/server`.
 
-[[src/routing/admin.rs#server_info]] reports the version, the hub URL (from the OAuth issuer, else forwarded headers), and whether it is HTTPS and OAuth is on. [[web/src/lib/connect.ts#connectAdvice]] words the advice: without HTTPS it points to `AMOEBA_DOMAIN` or a tunnel, since ChatGPT and Claude only connect over HTTPS.
+[[src/routing/admin.rs#server_info]] reports the version, the hub URL (from the OAuth issuer, else forwarded headers), and whether it is HTTPS and OAuth is on. [[web/src/lib/connect.ts#connectAdvice]] words the ChatGPT and Claude.ai advice: without HTTPS it points to `AMOEBA_DOMAIN` or a tunnel, since those connectors only connect over HTTPS.
+
+#### Client picker
+
+ChatGPT / Claude.ai, Claude Code, Gemini CLI, VS Code, Cursor and Codex each get the file to edit, the exact snippet for `/mcp/hub`, and the next step. Sign-in is the default where it works; otherwise a Use apps token placeholder.
+
+[[web/src/lib/connect.ts#clientConfig]] builds them. OAuth needs HTTPS and Amoeba's OAuth server on. Claude Code, Gemini CLI and Codex sign in through loopback redirects ([[oauth#Clients#Loopback apps register by default]], [[oauth#Clients#Loopback redirects may use any port]]); VS Code's and Cursor's callbacks are not on loopback, so they always get a token, read from a hidden prompt or the environment rather than written into the file. Formats follow each client's docs: `claude mcp add --transport http`, `~/.gemini/settings.json` `mcpServers.<name>.httpUrl`, `.vscode/mcp.json` `servers` with `inputs`, `~/.cursor/mcp.json` `mcpServers` with `${env:...}`, and `~/.codex/config.toml` `[mcp_servers.<name>]` with `oauth_resource` (Codex sends no `resource` otherwise) or `bearer_token_env_var`.
 
 ## Installed-service MCP
 
