@@ -188,7 +188,14 @@ async fn check(
     let client_host = reqwest::Url::parse(&client.client_id)
         .ok()
         .and_then(|u| u.host_str().map(String::from))
-        .unwrap_or_else(|| "registered app".to_string());
+        .unwrap_or_else(|| {
+            // A registered client named itself, so say it is unverified.
+            if client.is_loopback_only() {
+                "unverified app on your computer".to_string()
+            } else {
+                "registered app".to_string()
+            }
+        });
     // The tool hub: every app the user's roles allow, through one URL.
     if oauth.is_hub_resource(&p.resource) {
         return Ok(Checked {

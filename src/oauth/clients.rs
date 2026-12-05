@@ -3,6 +3,12 @@
 //! default), or, when enabled, clients registered with Dynamic Client
 //! Registration (RFC 7591).
 //!
+//! Registration comes in two strengths. A client whose every redirect URI is
+//! on loopback (an RFC 8252 native app such as Gemini CLI, which cannot use
+//! a metadata document) may register by default: its codes can only reach
+//! the signing-in person's own machine. Registering an HTTPS redirect needs
+//! `dynamic_client_registration = true`.
+//!
 //! The client chooses its metadata URL, so it is fetched only through
 //! [`crate::net::url_guard`]: HTTPS, a public address, 5 s, 64 KB.
 
@@ -43,9 +49,17 @@ impl Client {
             })
     }
 
-    /// Redirect URIs are compared exactly, as OAuth 2.1 requires.
+    /// Redirect URIs are compared exactly, as OAuth 2.1 requires, except
+    /// that a loopback redirect may use any port (RFC 8252 section 7.3).
     pub fn allows_redirect(&self, redirect_uri: &str) -> bool {
-        self.redirect_uris.iter().any(|r| r == redirect_uri)
+        self.redirect_uris
+            .iter()
+            .any(|r| r == redirect_uri || same_loopback_redirect(r, redirect_uri))
+    }
+
+    /// Whether every redirect URI goes back to the person's own machine.
+    pub fn is_loopback_only(&self) -> bool {
+        is_loopback_only(&self.redirect_uris)
     }
 }
 
@@ -69,7 +83,10 @@ impl std::fmt::Display for ClientError {
 pub struct ClientPolicy {
     pub allowed_hosts: Vec<String>,
     pub allow_any: bool,
+    /// Full Dynamic Client Registration, HTTPS redirects included.
     pub registration: bool,
+    /// Registration for clients whose redirects are all on loopback.
+    pub loopback_registration: bool,
 }
 
 pub struct ClientRegistry {
@@ -95,6 +112,49 @@ pub fn acceptable_redirect_uri(uri: &str) -> bool {
     }
 }
 
+/// A request redirect matching a registered loopback redirect (`http://` on
+/// `127.0.0.1`, `[::1]` or `localhost`) in everything but the port. Native apps
+/// listen on whatever port the OS gives them (RFC 8252 section 7.3), and their
+/// metadata documents list the callback without one: Claude Code registers
+/// `http://localhost/callback`, Codex `http://127.0.0.1/callback`.
+fn same_loopback_redirect(registered: &str, requested: &str) -> bool {
+    let (Ok(registered), Ok(mut requested)) = (
+        reqwest::Url::parse(registered),
+        reqwest::Url::parse(requested),
+    ) else {
+        return false;
+    };
+    let loopback = matches!(
+        registered.host_str(),
+        Some("localhost" | "127.0.0.1" | "[::1]")
+    );
+    if registered.scheme() != "http"
+        || requested.scheme() != "http"
+        || !loopback
+        || requested.host_str() != registered.host_str()
+        || !requested.username().is_empty()
+        || requested.password().is_some()
+        || requested.fragment().is_some()
+    {
+        return false;
+    }
+    if requested.set_port(registered.port()).is_err() {
+        return false;
+    }
+    requested == registered
+}
+
+/// A redirect URI on loopback: `http://localhost`, `127.0.0.1` or `[::1]`.
+fn is_loopback_redirect(uri: &str) -> bool {
+    reqwest::Url::parse(uri).is_ok_and(|u| {
+        u.scheme() == "http" && matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+    })
+}
+
+fn is_loopback_only(uris: &[String]) -> bool {
+    !uris.is_empty() && uris.iter().all(|u| is_loopback_redirect(u))
+}
+
 impl ClientRegistry {
     pub fn new(policy: ClientPolicy, registered_path: Option<PathBuf>) -> Self {
         let registered = registered_path
@@ -113,8 +173,15 @@ impl ClientRegistry {
         }
     }
 
+    /// Whether `POST /oauth/register` is open in any form.
     pub fn registration_enabled(&self) -> bool {
-        self.policy.registration
+        self.policy.registration || self.policy.loopback_registration
+    }
+
+    /// Whether a registered client may still sign in under the current
+    /// policy: always with full registration, else only a loopback one.
+    fn registration_allows(&self, client: &Client) -> bool {
+        self.policy.registration || (self.policy.loopback_registration && client.is_loopback_only())
     }
 
     /// Adds a client document as if it had been fetched. Used by tests, and
@@ -128,14 +195,12 @@ impl ClientRegistry {
 
     pub async fn resolve(&self, client_id: &str) -> Result<Client, ClientError> {
         if client_id.starts_with(DCR_PREFIX) {
-            if !self.policy.registration {
-                return Err(ClientError::Unknown);
-            }
             return self
                 .registered
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .get(client_id)
+                .filter(|c| self.registration_allows(c))
                 .cloned()
                 .ok_or(ClientError::Unknown);
         }
@@ -194,7 +259,7 @@ impl ClientRegistry {
         client_name: Option<String>,
         redirect_uris: Vec<String>,
     ) -> Result<Client, ClientError> {
-        if !self.policy.registration {
+        if !self.registration_enabled() {
             return Err(ClientError::NotAllowed(
                 "dynamic client registration is turned off".into(),
             ));
@@ -209,6 +274,12 @@ impl ClientRegistry {
                 "redirect URI '{bad}' must be https, or http on localhost"
             )));
         }
+        if !self.policy.registration && !is_loopback_only(&redirect_uris) {
+            return Err(ClientError::Invalid(
+                "only apps that sign in through http://localhost or 127.0.0.1 can register here"
+                    .into(),
+            ));
+        }
         let client = Client {
             client_id: format!("{DCR_PREFIX}{}", uuid::Uuid::new_v4().simple()),
             client_name: client_name.map(|n| n.chars().take(100).collect()),
@@ -218,9 +289,24 @@ impl ClientRegistry {
         let snapshot = {
             let mut registered = self.registered.lock().unwrap_or_else(|e| e.into_inner());
             if registered.len() >= MAX_REGISTERED {
-                return Err(ClientError::NotAllowed(
-                    "too many registered clients".into(),
-                ));
+                // Loopback apps such as Gemini CLI register again at every
+                // sign-in and refresh without their registration, so an old
+                // one can make room; open registration cannot lock them out.
+                let old = registered
+                    .values()
+                    .filter(|c| c.is_loopback_only())
+                    .map(|c| c.client_id.clone())
+                    .min();
+                match old {
+                    Some(id) => {
+                        registered.remove(&id);
+                    }
+                    None => {
+                        return Err(ClientError::NotAllowed(
+                            "too many registered clients".into(),
+                        ));
+                    }
+                }
             }
             registered.insert(client.client_id.clone(), client.clone());
             registered.values().cloned().collect::<Vec<_>>()
@@ -267,6 +353,7 @@ mod tests {
                 allowed_hosts: vec!["claude.ai".into()],
                 allow_any,
                 registration,
+                loopback_registration: false,
             },
             None,
         )
@@ -331,5 +418,108 @@ mod tests {
             .unwrap();
         assert_eq!(on.resolve(&client.client_id).await.unwrap(), client);
         assert!(off.resolve(&client.client_id).await.is_err());
+    }
+
+    fn loopback_only_registry() -> ClientRegistry {
+        ClientRegistry::new(
+            ClientPolicy {
+                allowed_hosts: Vec::new(),
+                allow_any: false,
+                registration: false,
+                loopback_registration: true,
+            },
+            None,
+        )
+    }
+
+    // @lat: [[oauth#Clients#Loopback redirects may use any port]]
+    #[test]
+    fn loopback_redirects_may_use_any_port() {
+        // The metadata documents of Codex and Claude Code list portless
+        // callbacks; each adds the port its listener got at sign-in.
+        let codex = Client {
+            client_id: "https://chatgpt.com/oauth/codex/client.json".into(),
+            client_name: Some("Codex".into()),
+            redirect_uris: vec![
+                "http://127.0.0.1/callback".into(),
+                "http://localhost/callback".into(),
+            ],
+            client_uri: None,
+        };
+        assert!(codex.allows_redirect("http://127.0.0.1:53124/callback"));
+        assert!(codex.allows_redirect("http://127.0.0.1/callback"));
+        assert!(codex.allows_redirect("http://localhost:53124/callback"));
+        // Only the port is free: path, query, host and scheme match exactly.
+        assert!(!codex.allows_redirect("http://127.0.0.1:53124/other"));
+        assert!(!codex.allows_redirect("http://127.0.0.1:53124/callback?x=1"));
+        assert!(!codex.allows_redirect("https://127.0.0.1:53124/callback"));
+        assert!(!codex.allows_redirect("http://10.0.0.1:53124/callback"));
+        assert!(!codex.allows_redirect("http://[::1]:53124/callback"));
+        assert!(!codex.allows_redirect("http://user@127.0.0.1:53124/callback"));
+        assert!(!codex.allows_redirect("http://127.0.0.1:53124/callback#x"));
+        // A web redirect never gets the port rule.
+        let web = Client {
+            client_id: "https://claude.ai/oauth/client.json".into(),
+            client_name: None,
+            redirect_uris: vec!["https://claude.ai/cb".into()],
+            client_uri: None,
+        };
+        assert!(!web.allows_redirect("https://claude.ai:8443/cb"));
+    }
+
+    #[tokio::test]
+    async fn loopback_apps_register_without_opening_registration() {
+        let local = loopback_only_registry();
+        assert!(local.registration_enabled());
+        // Gemini CLI's request: one localhost callback on an OS-given port.
+        let gemini = local
+            .register(
+                Some("Gemini CLI MCP Client".into()),
+                vec!["http://localhost:61234/oauth/callback".into()],
+            )
+            .unwrap();
+        assert_eq!(local.resolve(&gemini.client_id).await.unwrap(), gemini);
+        // Any HTTPS redirect still needs full registration.
+        for uris in [
+            vec!["https://app.example/cb".to_string()],
+            vec![
+                "https://vscode.dev/redirect".to_string(),
+                "http://127.0.0.1:33418/".to_string(),
+            ],
+        ] {
+            assert!(matches!(
+                local.register(None, uris),
+                Err(ClientError::Invalid(_))
+            ));
+        }
+        // A web client registered under full registration stops working
+        // when only loopback registration is left on.
+        let web = registry(false, true)
+            .register(None, vec!["https://app.example/cb".into()])
+            .unwrap();
+        local
+            .registered
+            .lock()
+            .unwrap()
+            .insert(web.client_id.clone(), web.clone());
+        assert!(local.resolve(&web.client_id).await.is_err());
+        // With both kinds off, the loopback app is unknown too.
+        let off = registry(false, false);
+        off.registered
+            .lock()
+            .unwrap()
+            .insert(gemini.client_id.clone(), gemini.clone());
+        assert!(off.resolve(&gemini.client_id).await.is_err());
+    }
+
+    #[test]
+    fn a_full_registry_makes_room_by_dropping_an_old_loopback_app() {
+        let local = loopback_only_registry();
+        for _ in 0..MAX_REGISTERED + 5 {
+            local
+                .register(None, vec!["http://localhost:5555/oauth/callback".into()])
+                .unwrap();
+        }
+        assert_eq!(local.registered.lock().unwrap().len(), MAX_REGISTERED);
     }
 }

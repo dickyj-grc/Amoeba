@@ -92,6 +92,12 @@ The multi round-trip plumbing (building an `InputRequiredResult`, checking the c
 | ChatGPT (developer mode connectors) | Same as Claude; also OpenAI's Secure MCP Tunnel to `/mcp/hub` | Documented | README "One-URL sign-in", [private-mode.md](private-mode.md) |
 | OpenAI API (MCP tool) | Tunnel id or server URL, bearer token header | Documented | [private-mode.md](private-mode.md) |
 | Claude Desktop | `amoeba-mcp` over stdio | Documented | [mcp-server.md](mcp-server.md) |
-| Gemini | Named as a client for `amoeba-mcp`; no setup steps yet | Mentioned only | README, [mcp-server.md](mcp-server.md) |
+| Claude Code | `/mcp/hub` with OAuth sign-in (`claude mcp add --transport http`, then `/mcp`), or a Use apps token header | Documented; its client metadata document's portless `localhost` callback is tested | [mcp-server.md](mcp-server.md#connect-an-ai-client-to-the-apps), console Connect card, `src/oauth/clients.rs` |
+| Gemini CLI | `/mcp/hub` as `httpUrl` in `~/.gemini/settings.json`, OAuth sign-in with `/mcp auth`, or a Use apps token header | Documented; its registration and sign-in requests, taken from its source (v0.72.0), are replayed in `tests/oauth.rs` | [mcp-server.md](mcp-server.md#connect-an-ai-client-to-the-apps), console Connect card |
+| Codex | `[mcp_servers]` in `~/.codex/config.toml`, OAuth with `codex mcp login` and `oauth_resource`, or `bearer_token_env_var` | Documented; its portless `127.0.0.1` callback is tested, the full OAuth flow is not | [mcp-server.md](mcp-server.md#connect-an-ai-client-to-the-apps), console Connect card |
+| VS Code | `servers` in `.vscode/mcp.json`, Use apps token from a hidden `promptString` input | Documented | [mcp-server.md](mcp-server.md#connect-an-ai-client-to-the-apps), console Connect card |
+| Cursor | `mcpServers` in `~/.cursor/mcp.json`, Use apps token from `${env:AMOEBA_TOKEN}` | Documented | [mcp-server.md](mcp-server.md#connect-an-ai-client-to-the-apps), console Connect card |
 
 Any client that speaks MCP 2025-03-26 to 2025-11-25, or 2026-07-28, over Streamable HTTP and can send a bearer token should work with `/mcp` and `/mcp/hub`. Clients not in the table have not been checked.
+
+OAuth sign-in for local clients relies on two rules: an app whose callbacks are all on `localhost`, `127.0.0.1` or `[::1]` may register itself (`loopback_client_registration`, on by default), and a loopback callback may use any port (RFC 8252). VS Code and Cursor register non-loopback callbacks (`https://vscode.dev/redirect`, a `cursor://` URL), so they use a token unless an admin sets `dynamic_client_registration = true` (or, for VS Code's metadata document, adds `vscode.dev` to `allowed_client_hosts`).

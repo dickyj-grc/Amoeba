@@ -105,4 +105,4 @@ The docs connect Claude with released artifacts and the narrowest token, never a
 
 `docs/mcp-server.md` and `examples/claude-desktop-mcp-config.json` run `amoeba-mcp` from the binary installer or the `ghcr.io/dickyj-grc/amoeba-mcp` image, with a Deploy token ([[gateway#Personal tokens#Deploy tokens]]). The image joins `amoeba-net`, where the gateway is its default `http://amoeba:8080`.
 
-To use the apps, Claude connects to `/mcp` with a Use apps token: Claude Code with `claude mcp add --transport http`, Claude Desktop through the `mcp-remote` stdio bridge. A public HTTPS gateway can be a Claude custom connector at `/mcp/hub` with OAuth instead.
+To use the apps, Claude connects to `/mcp` with a Use apps token: Claude Code with `claude mcp add --transport http`, Claude Desktop through the `mcp-remote` stdio bridge. A public HTTPS gateway can be a Claude custom connector at `/mcp/hub` with OAuth instead. The console's [[gateway#Built-in HTTPS#Connect card#Client picker]] and `docs/mcp-server.md` give the same choice for Gemini CLI, VS Code, Cursor and Codex, with a Use apps token placeholder wherever OAuth does not apply.

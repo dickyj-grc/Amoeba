@@ -58,6 +58,12 @@ pub struct OAuthSettings {
     /// favour of client ID metadata documents; only for older clients.
     #[serde(default)]
     pub dynamic_client_registration: bool,
+    /// `POST /oauth/register` for clients whose every redirect URI is on
+    /// loopback (RFC 8252 native apps), such as Gemini CLI, which cannot use
+    /// a client ID metadata document. On by default; the redirect can only
+    /// reach the signing-in person's own machine.
+    #[serde(default = "default_true")]
+    pub loopback_client_registration: bool,
 }
 
 impl Default for OAuthSettings {
@@ -70,8 +76,13 @@ impl Default for OAuthSettings {
             allowed_client_hosts: default_client_hosts(),
             allow_any_client: false,
             dynamic_client_registration: false,
+            loopback_client_registration: true,
         }
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_access_token_ttl() -> u64 {
