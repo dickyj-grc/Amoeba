@@ -192,6 +192,7 @@
         "private_data": { "type": "boolean", "default": false, "description": "Returns data that must not leak: a database, private files or repos." },
         "untrusted_input": { "type": "boolean", "default": false, "description": "Returns content outsiders could have written: web pages, search results, issues, emails." },
         "sends_out": { "type": "boolean", "default": false, "description": "Can send data outside: any URL, a message, a public post." },
+        "confirm": { "type": "boolean", "default": false, "description": "Ask the user to confirm each call before it runs and before the app wakes (MCP 2026-07-28 clients with elicitation); other callers are refused." },
         "tools": {
           "type": "object",
           "description": "Labels for single MCP tools, replacing the app's for that tool.",
@@ -201,7 +202,8 @@
             "properties": {
               "private_data": { "type": "boolean", "default": false },
               "untrusted_input": { "type": "boolean", "default": false },
-              "sends_out": { "type": "boolean", "default": false }
+              "sends_out": { "type": "boolean", "default": false },
+              "confirm": { "type": "boolean", "default": false, "description": "Ask the user to confirm each call to this tool." }
             }
           }
         }

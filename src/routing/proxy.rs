@@ -516,6 +516,13 @@ pub async fn proxy_handler(
     // Flow guard: refuse a call that sends data out when this user's
     // session already read untrusted input and private data. What the call
     // reads is remembered after the app answers with success (below).
+    // Confirm before write: a call the user confirmed through `/mcp` or the
+    // hub (routing::confirm) skips the rule, and a tool marked `confirm`
+    // runs only so. All of this happens before the app is woken below.
+    let confirmed = req
+        .extensions()
+        .get::<crate::routing::confirm::Confirmed>()
+        .is_some_and(|c| c.covers(&service_name, &called_tools));
     let mut flow_record: Option<(String, String, crate::config::schema::FlowFlags)> = None;
     if let Some(claims) = &claims
         && let Some((flags, tools)) =
@@ -527,14 +534,28 @@ pub async fn proxy_handler(
             format!("{service_name} {tools}")
         };
         let session = crate::routing::flow::session_key(claims.org_id.as_deref(), &claims.sub);
-        if let crate::routing::flow::Decision::Block(message) =
-            state.flow.check(&session, &target, flags)
-        {
-            return Ok(rejection_with(
-                StatusCode::FORBIDDEN,
-                "flow-blocked",
-                message,
-            ));
+        if !confirmed {
+            if let crate::routing::flow::Decision::Block(message) =
+                state.flow.check(&session, &target, flags)
+            {
+                return Ok(rejection_with(
+                    StatusCode::FORBIDDEN,
+                    "flow-blocked",
+                    message,
+                ));
+            }
+            if flags.confirm {
+                state.flow.log(crate::routing::flow::Event::new(
+                    &session, &target, "blocked", "confirm",
+                ));
+                return Ok(rejection_with(
+                    StatusCode::FORBIDDEN,
+                    "confirmation-required",
+                    format!(
+                        "'{target}' needs the user to confirm each call, which only an MCP client can do: call it through /mcp or /mcp/hub with MCP 2026-07-28 and the elicitation capability."
+                    ),
+                ));
+            }
         }
         flow_record = Some((session, target, flags));
     }

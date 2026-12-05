@@ -16,6 +16,7 @@ use crate::apps::hub::may_call as may_call_tool;
 use crate::apps::tools::fingerprint;
 use crate::auth::Claims;
 use crate::config::schema::{InterfaceType, ServiceConfig};
+use crate::routing::confirm;
 use crate::routing::mcp_protocol::{
     self, Cache, MODERN, RequestContext, RpcError, Server, StateBinding, negotiate,
 };
@@ -297,18 +298,24 @@ async fn dispatch(
             .map(|tools| ctx.complete(&SERVER, tools, Some(LIST_CACHE)))
             .map_err(rpc),
         "tools/call" => {
-            // No tool here asks for input yet, so any requestState is one
-            // the gateway did not seal, and is refused.
+            // Only a risky call asks for input (routing::confirm); state
+            // the gateway did not seal for this caller and call is refused.
             let binding = StateBinding::new(
                 &caller_of(claims),
                 method,
                 &json!([params.get("name"), params.get("arguments")]),
             );
-            mcp_protocol::verified_retry(&state.mcp_state, &binding, &params)?;
-            call_tool(state.clone(), claims, auth, &params)
+            let (retry, sealed) =
+                mcp_protocol::verified_retry(&state.mcp_state, &binding, &params)?;
+            let attempt = confirm::Attempt {
+                ctx,
+                binding: &binding,
+                retry: &retry,
+                sealed: sealed.as_ref(),
+            };
+            call_tool(state.clone(), claims, auth, &params, &attempt)
                 .await
-                .map(|result| ctx.complete(&SERVER, mcp_protocol::upstream_result(result), None))
-                .map_err(rpc)
+                .map(|result| ctx.complete(&SERVER, result, None))
         }
         _ => Err(RpcError::method_not_found(ctx, method)),
     }
@@ -397,12 +404,16 @@ fn allowed_tools(
     prefixed_tools(service, &shown)
 }
 
+/// Runs one `tools/call`. A risky call is first put to the user
+/// ([`confirm::gate`]) before anything reaches its app; its answer (an
+/// `InputRequiredResult` or a refusal) is returned as it is.
 async fn call_tool(
     state: Arc<AppState>,
     claims: &Claims,
     auth: &str,
     params: &Value,
-) -> Result<Value, (i32, String)> {
+    attempt: &confirm::Attempt<'_>,
+) -> Result<Value, RpcError> {
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
     if name == "installed_services" {
@@ -413,43 +424,70 @@ async fn call_tool(
 
     // An unknown tool is a protocol error (-32602), as on the hub.
     let Some((service, rest)) = split_tool(name) else {
-        return Err((-32602, format!("unknown tool '{name}'")));
+        return Err(RpcError::new(-32602, format!("unknown tool '{name}'")));
     };
     let cfg = {
         let catalog = state.catalog.load();
         catalog.services.get(service).cloned()
     };
     let Some(cfg) = cfg else {
-        return Err((
+        return Err(RpcError::new(
             -32602,
             format!("unknown tool '{name}': service '{service}' is not installed"),
         ));
     };
 
-    if let Some(upstream_tool) = rest {
-        // The proxy checks this again; asking first gives a clearer answer.
-        if !may_call_tool(service, &cfg, claims, upstream_tool) {
-            return Ok(tool_text(
-                &format!("not allowed to call '{name}', or it is not approved"),
-                true,
-            ));
+    // The proxy checks these again; asking first gives a clearer answer,
+    // and no one is asked to confirm a call they may not make.
+    let subpath = match rest {
+        Some(upstream_tool) => {
+            if !may_call_tool(service, &cfg, claims, upstream_tool) {
+                return Ok(tool_text(
+                    &format!("not allowed to call '{name}', or it is not approved"),
+                    true,
+                ));
+            }
+            mcp_subpath(&cfg)
         }
-        mcp_call(
-            state,
-            claims,
-            auth,
-            service,
-            &cfg,
-            upstream_tool,
-            &arguments,
-        )
-        .await
-    } else {
-        if !may_call(&cfg, claims, "add") {
-            return Ok(tool_text(&format!("not allowed to call '{service}'"), true));
+        None => {
+            if !may_call(&cfg, claims, "add") {
+                return Ok(tool_text(&format!("not allowed to call '{service}'"), true));
+            }
+            let path = arguments.get("path").and_then(Value::as_str).unwrap_or("/");
+            safe_subpath(path).unwrap_or_default()
         }
-        http_call(state, auth, service, &arguments).await
-    }
+    };
+    let call = confirm::Call {
+        service,
+        config: &cfg,
+        subpath: &subpath,
+        tool: rest,
+        arguments: &arguments,
+    };
+    let confirmed = match confirm::gate(&state, claims, attempt, &call).await? {
+        confirm::Gate::Answer(answer) => return Ok(answer),
+        confirm::Gate::Proceed(confirmed) => confirmed,
+    };
+    let result = confirm::run_confirmed(confirmed, async {
+        match rest {
+            Some(upstream_tool) => {
+                mcp_call(
+                    state.clone(),
+                    claims,
+                    auth,
+                    service,
+                    &cfg,
+                    upstream_tool,
+                    &arguments,
+                )
+                .await
+            }
+            None => http_call(state.clone(), auth, service, &arguments).await,
+        }
+    })
+    .await
+    .map_err(|(code, message)| RpcError::new(code.into(), message))?;
+    Ok(mcp_protocol::upstream_result(result))
 }
 
 async fn mcp_call(
@@ -813,9 +851,10 @@ async fn forward_raw_session(
     if let Some(session) = session {
         builder = builder.header("mcp-session-id", session);
     }
-    let request = builder
+    let mut request = builder
         .body(Body::from(body.unwrap_or_default().to_vec()))
         .map_err(|e| e.to_string())?;
+    confirm::attach(&mut request);
     let response = proxy_handler(
         State(state),
         Path((service.to_string(), subpath.to_string())),

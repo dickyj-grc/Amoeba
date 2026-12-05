@@ -139,6 +139,18 @@ Claude Desktop starts local servers only as commands, so it reaches a local or p
 
 A gateway on a public HTTPS domain can instead be added as a custom connector (Claude → **Customize → Connectors → Add custom connector**). Claude connects to it from Anthropic's cloud, so the URL must be public and on port 443. Use `https://<your domain>/mcp/hub`: it signs each person in with OAuth, so no token is pasted ([README](../README.md#on-a-public-domain-with-https)).
 
+### Confirm before write
+
+Some calls are put to you before they run, and before their app is woken: a call the [flow guard](manifest.md#flow) would refuse (it can send data out after your agent read both untrusted content and private data), and any tool the app's manifest marks `confirm: true`. Tool annotations such as `destructiveHint` are not used, because nearly every tool would count.
+
+- **A client that can ask you** (MCP 2026-07-28 with the `elicitation` capability) gets an input-required result with a form. It names the app, the tool, the arguments in short and why you are asked. Tick the box and accept, and that one call runs. Decline, cancel or leave it unticked, and the agent gets a tool error; nothing reaches the app.
+- **One call only.** The confirmation's `requestState` is sealed to you, to that tool and those exact arguments, lasts 5 minutes and works once. A replayed, changed or borrowed one is refused with -32602.
+- **Other clients** (older MCP revisions, no elicitation, plain HTTP on `/v1`) are refused as before, with a message saying confirmation is needed and why. On `/v1` the answer is 403 `flow-blocked` or `confirmation-required`.
+- **Settings.** `AMOEBA_CONFIRM=ask` (default) or `refuse` (never ask; refuse every such call). `AMOEBA_FLOW_GUARD=monitor` or `off` turns the flow part off as before; `confirm: true` still asks. `GET /admin/flow` lists each `asked`, `confirmed`, `declined` and `blocked` step.
+- **Who approves.** Built in, you confirm your own call (`AMOEBA_APPROVER=self`). The gateway has an `Approver` seam (`src/routing/confirm.rs`) for an external approver, such as a manager who must sign off: it can answer "pending" and decide later while your client checks back. None ships with open-source Amoeba; naming one the build lacks refuses every such call instead of falling back to you.
+
+**What this protects against.** No gateway endpoint or tool approves a call: the yes comes back only in your client's answer to the form. So a prompt-injected agent cannot approve its own call by calling a tool. The form is shown and answered by your MCP client, though, so this trusts the client to put it in front of you. A client that lets the model answer forms itself, or an agent that holds your token and speaks MCP directly, can still say yes. Use an external approver where that matters.
+
 ## Tools reference
 
 ### `deploy_service`

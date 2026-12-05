@@ -37,7 +37,7 @@ Every 2026-07-28 result carries `resultType: "complete"` and `_meta["io.modelcon
 | `tools/list` on `/mcp/hub` | 3600000 | `public` | Always the same two tools |
 | `tools/list` on `/mcp` | 60000 | `private` | Depends on the caller's roles and approvals; the gateway reuses upstream lists for a minute too |
 
-Neither endpoint's tools ask the client for input yet, so neither returns an `InputRequiredResult`. A `tools/call` that carries a `requestState` is refused with -32602, since the gateway sealed none. An app's tool result passes through with `resultType` added; an app that answers with any other `resultType` gets an error result instead, because the gateway cannot pass its input request on.
+A `tools/call` returns an `InputRequiredResult` only to ask the user to confirm a risky call, and only to a client that declared `elicitation` ([MCP server: confirm before write](mcp-server.md#confirm-before-write)). Any other `requestState`, or one already used, is refused with -32602. An app's tool result passes through with `resultType` added; an app that answers with any other `resultType` gets an error result instead, because the gateway cannot pass its input request on.
 
 When the gateway talks to an app for `/mcp` or the hub, it asks for 2025-03-26 (`/mcp`, tool discovery) or 2025-06-18 (hub `call_tool`). Every current server accepts these.
 
@@ -80,7 +80,7 @@ The expected failures are listed, with reasons, in [`conformance/baseline-2026-0
 - **Not offered (16 checks):** prompts, resources and completion, including the caching checks for those lists and an input-required scenario that uses `prompts/get`.
 - **Fixture tools (7 + 11 + 4 checks):** the `tools-call-*`, `input-required-result-*` and four `server-stateless` checks call tools such as `test_simple_text`, `test_input_required_result_elicitation` or `test_missing_capability` that only the suite's reference server has. Amoeba answers -32602 (unknown tool).
 
-The multi round-trip plumbing (building an `InputRequiredResult`, checking the client declared the capability, sealing and verifying `requestState`) is in `src/routing/mcp_protocol.rs`, ready for a tool that needs to ask the user something.
+The multi round-trip plumbing (building an `InputRequiredResult`, checking the client declared the capability, sealing and verifying `requestState`) is in `src/routing/mcp_protocol.rs`; `src/routing/confirm.rs` uses it to confirm risky calls.
 
 ## AI clients
 

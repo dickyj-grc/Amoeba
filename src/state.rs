@@ -57,6 +57,9 @@ pub struct AppState {
     /// What each user's agent session read recently, to stop a call that
     /// would leak it ([`crate::routing::flow`]).
     pub flow: crate::routing::flow::FlowGuard,
+    /// Risky calls waiting for the user's yes, and who decides
+    /// ([`crate::routing::confirm`]).
+    pub confirm: crate::routing::confirm::Confirmations,
     /// When each pinned MCP app's tool list was last read.
     tool_checks: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     pub users_file: String,
@@ -140,6 +143,7 @@ impl AppState {
             installed_mcp: Default::default(),
             mcp_state: Default::default(),
             flow: Default::default(),
+            confirm: Default::default(),
             tool_checks: Default::default(),
             users_file: users_file.to_string(),
             catalog_path: config_path.to_string(),

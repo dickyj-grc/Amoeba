@@ -3,6 +3,7 @@
 pub mod admin;
 pub mod apps_admin;
 pub mod auth;
+pub mod confirm;
 pub mod flow;
 pub mod health;
 pub mod hub;

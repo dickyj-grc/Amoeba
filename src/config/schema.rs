@@ -533,9 +533,16 @@ pub struct FlowFlags {
     /// Can send data outside: any URL, a message, a public post.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sends_out: bool,
+    /// Ask the user to confirm each call before it runs (and before the app
+    /// wakes), for example a tool that deletes or pays
+    /// ([`crate::routing::confirm`]). Not a flow label: the flow guard
+    /// ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm: bool,
 }
 
 impl FlowFlags {
+    /// No flow label set; `confirm` is not one.
     pub fn is_empty(&self) -> bool {
         !(self.private_data || self.untrusted_input || self.sends_out)
     }
@@ -565,6 +572,8 @@ struct FlowLabelsRaw {
     #[serde(default)]
     sends_out: bool,
     #[serde(default)]
+    confirm: bool,
+    #[serde(default)]
     tools: std::collections::BTreeMap<String, FlowFlags>,
 }
 
@@ -575,6 +584,7 @@ impl From<FlowLabelsRaw> for FlowLabels {
                 private_data: raw.private_data,
                 untrusted_input: raw.untrusted_input,
                 sends_out: raw.sends_out,
+                confirm: raw.confirm,
             },
             tools: raw.tools,
         }

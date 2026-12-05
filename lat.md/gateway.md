@@ -425,7 +425,7 @@ Discovery and the hub's two tools are `public` for an hour. `/mcp`'s list depend
 
 ### Input required
 
-[[src/routing/mcp_protocol.rs#input_required]] builds an `InputRequiredResult` for a tool that needs the user, for example to confirm a risky call. No tool uses it yet.
+[[src/routing/mcp_protocol.rs#input_required]] builds an `InputRequiredResult` for a tool that needs the user. Confirming a risky call is its one use ([[gateway#Confirm before write]]).
 
 It refuses with -32021 (and `requiredCapabilities`) when the client did not declare the capability a request needs, and refuses a legacy request, which cannot retry with input. [[src/routing/mcp_protocol.rs#retry_of]] reads `inputResponses` and `requestState` and refuses malformed ones with -32602.
 
@@ -433,7 +433,7 @@ It refuses with -32021 (and `requiredCapabilities`) when the client did not decl
 
 `requestState` is sealed with HMAC-SHA256 and bound to the caller, the method and a digest of the request, with an expiry; anything else is refused with -32602.
 
-[[src/routing/mcp_protocol.rs#StateSigner]] keeps its key in memory, made at startup, so state does not survive a restart. Both endpoints run [[src/routing/mcp_protocol.rs#verified_retry]] on every `tools/call`; since no tool seals state yet, any `requestState` is refused.
+[[src/routing/mcp_protocol.rs#StateSigner]] keeps its key in memory, made at startup, so state does not survive a restart. Both endpoints run [[src/routing/mcp_protocol.rs#verified_retry]] on every `tools/call`. Only a confirmation seals state, so any other `requestState` is refused.
 
 ## MCP Origin check
 
@@ -477,6 +477,8 @@ New roles, a new password, or deleting the user ends all of that user's personal
 
 An injected web page can make an agent read private data and send it out. Amoeba knows which apps read the open web, hold private data or can send out, so it refuses the call that would complete that chain.
 
+A client that can show the user a form is asked to confirm that call instead of being refused ([[gateway#Confirm before write]]).
+
 A leak needs all three in one agent's session: untrusted input (where the injected instruction hides), private data, and a way out. [[src/routing/flow.rs#FlowGuard]] remembers per user when calls last brought in the first two; once both are within the window, a call to anything that sends out is refused. `AMOEBA_FLOW_GUARD` is `enforce` (default), `monitor` (log and record only) or `off`; `AMOEBA_FLOW_WINDOW_MINUTES` sets the window (60).
 
 ### The rule
@@ -504,6 +506,60 @@ The session is the user (`<org>/<user>`), not the token, so a new token or an ap
 `GET /admin/flow` lists the mode, the window, sessions holding untrusted input or private data (with where each came from) and the last 200 refused calls. `POST /admin/flow/clear` with `{"session": "<org>/<user>"}` lets that user's agent continue.
 
 Clearing is admin-only, so an injected agent cannot clear its own session ([[src/routing/flow.rs#clear_flow_session]]).
+
+The same list holds confirmation steps ([[gateway#Confirm before write]]): `asked`, `pending`, `confirmed`, `declined`, and `blocked` when the client could not be asked. Each event's `reason` is `flow` or `confirm`; `confirm` in the response gives the mode, the approver and how many confirmations wait.
+
+## Confirm before write
+
+A risky tool call waits for the user's yes before it runs and before its app wakes. A call the flow guard would refuse is asked about instead, when the client can show the user a form.
+
+[[src/routing/confirm.rs#gate]] runs in `/mcp` and `/mcp/hub` on every `tools/call` that names an app, after the role and pin checks, so no one is asked to confirm a call they may not make. It asks through MCP 2026-07-28's input-required round trip ([[gateway#MCP protocol revisions#Input required]]).
+
+### What is risky
+
+Two things make a call need confirmation: the flow rule would refuse it, or the manifest marks the tool (or app) `confirm: true`. Tool annotations do not count.
+
+[[src/routing/confirm.rs#assess]] reads the flow guard without recording anything ([[src/routing/flow.rs#FlowGuard#would_block]]), so the rule counts only in `enforce` mode; `monitor` and `off` behave as before. `confirm: true` sits in the `flow` block next to the labels and, like them, a tool's entry replaces the app's; it counts in every flow guard mode because an admin set it on purpose.
+
+MCP `destructiveHint` and `readOnlyHint` are not used. They come from the app, and the spec makes a tool without annotations destructive, so honouring them would ask about almost every call and teach users to click yes. Marking the few tools that delete, pay or publish is the conservative default.
+
+### Asking a capable client
+
+A 2026-07-28 client that declared `elicitation` gets an `InputRequiredResult` with one form, `confirm`. On retry with the sealed state and an accepted form, the call runs; anything else is a tool error and nothing reaches the app.
+
+Accepted means `action: "accept"` with `content.confirm: true`. Decline, cancel or an unticked box is a decline. The approved call carries a [[src/routing/confirm.rs#Confirmed]] request extension through the proxy, which then skips the flow rule and the `confirm` refusal for exactly that service and tool set ([[src/routing/confirm.rs#Confirmed#covers]]). Extensions cannot come from the network, so a client cannot claim one.
+
+### The form
+
+The form's message names the tool and app, a one-line argument summary (cut at 300 characters), and why it is risky. For the flow rule it names the two earlier sources, as the refusal does.
+
+[[src/routing/confirm.rs#ApprovalRequest#prompt]] builds it; [[src/routing/confirm.rs#confirm_schema]] is one required boolean.
+
+### Single use and short lived
+
+A confirmation covers one call. Its `requestState` is sealed to the caller, `tools/call` and a digest of the tool name and arguments, expires after 5 minutes, and names an id that is used up on the first retry.
+
+[[src/routing/confirm.rs#Confirmations]] keeps the open ids in memory (at most 10,000). A replay, a tampered state, the state on other arguments, or a retry without an answer to `confirm` is refused with -32602. A restart forgets the ids, so old states stop working.
+
+### Clients that cannot be asked
+
+A legacy client, a 2026-07-28 client without `elicitation`, and plain `/v1` callers are refused as before. The tool error says confirmation is needed and why; enforcement is not weakened.
+
+On `/mcp` and the hub the refusal is a tool error with the flow guard message (or the `confirm` one) and the reason it could not ask. On `/v1` the flow rule answers 403 `flow-blocked` as before, and a marked tool answers 403 `confirmation-required`. `AMOEBA_CONFIRM` is `ask` (default) or `refuse`; `refuse` never asks and refuses every such call, as before this feature. An unknown value refuses.
+
+### Before the app wakes
+
+The decision is made before anything is sent to the app. The `/mcp` and hub paths would otherwise send `initialize` first, which wakes a sleeping app, so the gate runs before that.
+
+The proxy's own checks stay before the cold start in [[src/routing/proxy.rs#proxy_handler]] as a second line. If the session changes between the gate and the proxy, the proxy still refuses.
+
+### Approvers
+
+Who decides is an [[src/routing/confirm.rs#Approver]]. [[src/routing/confirm.rs#SelfConfirm]] takes the calling user's answer; an external approver, such as a manager's sign-off in another product, plugs in behind the same trait.
+
+An approver's `begin` asks the user, answers pending with a ticket, or denies. Its `decide` runs on each retry and returns approved, denied or pending; a pending one is sealed again with its ticket and the user is shown a "waiting" form to check again or withdraw. Withdrawing is always the user's. `AMOEBA_APPROVER` is `self` (default); any other name is an approver this build lacks ([[src/routing/confirm.rs#Unavailable]]), which refuses rather than falling back to self confirmation. Code embedding the gateway installs one with [[src/routing/confirm.rs#Confirmations#set_approver]]. No external approver ships here.
+
+The trust assumption: the answer comes back in the client's `inputResponses`, filled from the client's UI, and no gateway endpoint or tool approves a call, so an injected agent cannot approve its own through a tool. A client that lets the model answer forms, or an agent holding the token and speaking MCP itself, can still say yes; an external approver covers that case, because it decides from its own records and treats the client's accept only as "check again".
 
 ## App stopped outside Amoeba
 
