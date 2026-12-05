@@ -84,8 +84,8 @@ What the script checks, in order, as a user would do it.
 2. Read the admin password with `docker logs amoeba 2>&1 | grep password` and sign in (`POST /auth/login`).
 3. Install `lightpanda-mcp` from the library as `smoke-lightpanda` (its own name, so a local `lightpanda` is never touched). Wait until `GET /admin/apps/<name>` says `ready`.
 4. Set the app's cooldown to 10 s (`PATCH /admin/apps/<name>/settings`) and wait until it sleeps.
-5. Give `admin` the role `mcp:smoke-lightpanda` and sign in again. A Use apps token drops `admin`, so without it the token reaches nothing ([[gateway#Personal tokens]]).
-6. Make a `use` token (`POST /auth/mcp-token`) and check it carries the app role and not `admin`.
+5. Give `admin` the role `mcp:smoke-lightpanda` and sign in again, so the token reaches the app through its own role rather than through `admin`.
+6. Make a `use` token (`POST /auth/mcp-token`) and check it carries the app role. It keeps `admin` too ([[gateway#Personal tokens]]), so also check the admin API answers it 403.
 7. Over `POST /mcp`: `initialize`, then `tools/list` until `smoke-lightpanda__*` tools appear. This list wakes the sleeping app: the cold start.
 8. `tools/call smoke-lightpanda__markdown` on `https://example.com/` and check the page text came back (it links to `iana.org/`).
 
