@@ -42,7 +42,7 @@ fn token(sub: &str, roles: &[&str]) -> String {
             exp: 9_999_999_999,
             jti: format!("{sub}-jti"),
         },
-        &EncodingKey::from_secret(JWT_SECRET.as_bytes()),
+        &EncodingKey::from_secret(JWT_SECRET.as_bytes()).unwrap(),
     )
     .unwrap()
 }

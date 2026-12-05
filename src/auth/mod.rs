@@ -96,7 +96,8 @@ impl JwtEngine {
                 return Err("OAuth access tokens are only issued in local mode".to_string());
             }
             AuthMode::LocalJwt { secret } => {
-                let key = DecodingKey::from_secret(secret);
+                let key = DecodingKey::from_secret(secret)
+                    .map_err(|e| format!("Local HMAC failed: {}", e))?;
                 decode::<Claims>(token, &key, &self.validation)
                     .map(|d| d.claims)
                     .map_err(|e| format!("Local HMAC failed: {}", e))?
@@ -175,7 +176,7 @@ mod tests {
         let token = encode(
             &Header::default(),
             &sample_claims(),
-            &EncodingKey::from_secret(b"test-secret"),
+            &EncodingKey::from_secret(b"test-secret").unwrap(),
         )
         .unwrap();
 
@@ -190,7 +191,7 @@ mod tests {
         let token = encode(
             &Header::default(),
             &sample_claims(),
-            &EncodingKey::from_secret(b"other-secret"),
+            &EncodingKey::from_secret(b"other-secret").unwrap(),
         )
         .unwrap();
 

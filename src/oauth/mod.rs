@@ -63,12 +63,10 @@ pub fn verify_access_token(secret: &[u8], token: &str) -> Result<Claims, String>
     let mut validation = Validation::new(Algorithm::HS256);
     validation.validate_aud = false;
     validation.set_required_spec_claims(&["exp", "aud", "iss", "sub"]);
-    let data = decode::<AccessClaims>(
-        token,
-        &DecodingKey::from_secret(&access_token_key(secret)),
-        &validation,
-    )
-    .map_err(|e| format!("OAuth access token failed: {e}"))?;
+    let key = DecodingKey::from_secret(&access_token_key(secret))
+        .map_err(|e| format!("OAuth access token failed: {e}"))?;
+    let data = decode::<AccessClaims>(token, &key, &validation)
+        .map_err(|e| format!("OAuth access token failed: {e}"))?;
     let c = data.claims;
     Ok(Claims {
         sub: c.sub,
@@ -189,7 +187,9 @@ impl OAuthServer {
             kid: Some(KID.to_string()),
             ..Header::new(Algorithm::HS256)
         };
-        let token = encode(&header, &claims, &EncodingKey::from_secret(&self.key))
+        let key = EncodingKey::from_secret(&self.key)
+            .map_err(|e| format!("failed to sign access token: {e}"))?;
+        let token = encode(&header, &claims, &key)
             .map_err(|e| format!("failed to sign access token: {e}"))?;
         Ok((token, claims))
     }
@@ -268,6 +268,9 @@ mod tests {
         let plain = crate::auth::jwt::local_engine("secret");
         let mut v = plain.validation.clone();
         v.validate_aud = false;
-        assert!(decode::<AccessClaims>(&token, &DecodingKey::from_secret(b"secret"), &v).is_err());
+        assert!(
+            decode::<AccessClaims>(&token, &DecodingKey::from_secret(b"secret").unwrap(), &v)
+                .is_err()
+        );
     }
 }
