@@ -8,6 +8,7 @@ pub mod health;
 pub mod hub;
 pub mod installed_mcp;
 pub mod mcp_origin;
+pub mod mcp_protocol;
 pub mod oauth;
 pub mod operation;
 pub mod proxy;

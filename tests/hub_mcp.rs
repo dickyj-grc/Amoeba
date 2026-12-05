@@ -146,6 +146,93 @@ async fn a_foreign_origin_is_forbidden() {
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 }
 
+async fn send(
+    body: serde_json::Value,
+    headers: &[(&'static str, &'static str)],
+) -> (StatusCode, serde_json::Value) {
+    let mut req = rpc(Some(&admin_token()), body);
+    for (name, value) in headers {
+        req.headers_mut().insert(*name, value.parse().unwrap());
+    }
+    let res = app().oneshot(req).await.unwrap();
+    let status = res.status();
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+// @lat: [[gateway#MCP protocol revisions#Request checks]]
+#[tokio::test]
+async fn a_2026_request_is_checked_and_answered_statelessly() {
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}
+    });
+    let headers = [
+        ("mcp-protocol-version", "2026-07-28"),
+        ("mcp-method", "tools/list"),
+    ];
+
+    let (status, listed) = send(
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": meta}}),
+        &headers,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["result"]["tools"][0]["name"], "installed_services");
+    assert_eq!(listed["result"]["resultType"], "complete");
+    assert_eq!(listed["result"]["cacheScope"], "private");
+
+    let (status, missing) = send(
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+        &headers,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(missing["error"]["code"], -32602);
+    assert_eq!(missing["id"], 2);
+
+    let (status, mismatch) = send(
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {"_meta": meta}}),
+        &[
+            ("mcp-protocol-version", "2026-07-28"),
+            ("mcp-method", "tools/call"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(mismatch["error"]["code"], -32020);
+
+    let (status, ping) = send(
+        json!({"jsonrpc": "2.0", "id": 4, "method": "ping", "params": {"_meta": meta}}),
+        &[
+            ("mcp-protocol-version", "2026-07-28"),
+            ("mcp-method", "ping"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(ping["error"]["code"], -32601);
+
+    let old = json!({
+        "io.modelcontextprotocol/protocolVersion": "1999-01-01",
+        "io.modelcontextprotocol/clientCapabilities": {}
+    });
+    let (status, unsupported) = send(
+        json!({"jsonrpc": "2.0", "id": 5, "method": "server/discover", "params": {"_meta": old}}),
+        &[
+            ("mcp-protocol-version", "1999-01-01"),
+            ("mcp-method", "server/discover"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(unsupported["error"]["code"], -32022);
+    assert_eq!(unsupported["error"]["data"]["requested"], "1999-01-01");
+    assert_eq!(unsupported["error"]["data"]["supported"][0], "2026-07-28");
+}
+
 #[tokio::test]
 async fn get_does_not_open_a_server_stream() {
     let res = app()

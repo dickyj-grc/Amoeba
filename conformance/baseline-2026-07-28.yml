@@ -1,0 +1,78 @@
+# Expected failures for `--requirements 2026-07-28`, the same for /mcp and
+# /mcp/hub. Each entry is `<scenario>:<check-id>`, so the scenario's other
+# checks (wire-schema-valid, the stateless and caching checks) still have to
+# pass. The suite fails the run when an entry here starts passing: then
+# delete it. Warnings count as failures here, as in the 2025-11-25 baseline.
+#
+# Why these fail: as for 2025-11-25, the suite's scenarios are written for
+# its reference test server. Amoeba's endpoints are gateways that offer only
+# `tools`, and their tools are whatever apps are installed. Everything that
+# 2026-07-28 asks of a tools-only server passes: server/discover, per-request
+# _meta checks (-32602), header checks (-32020), unsupported versions
+# (-32022), 404 for removed and unknown methods, resultType, serverInfo and
+# caching hints.
+server:
+  # Not offered: Amoeba does not advertise prompts, resources or completion,
+  # and answers -32601 (method not found) with HTTP 404, as 2026-07-28 asks.
+  # The caching scenario also asks the lists we do not offer for hints; its
+  # tools/list, ttlMs and cacheScope checks pass. sep-2164 reads a missing
+  # resource, which is -32601 here because there are no resources at all.
+  - completion-complete:completion-complete
+  - caching:sep-2549-prompts-list-caching-hints
+  - caching:sep-2549-resources-list-caching-hints
+  - caching:sep-2549-resources-templates-list-caching-hints
+  - sep-2164-resource-not-found:sep-2164-error-code
+  - sep-2164-resource-not-found:sep-2164-data-uri
+  - resources-list:resources-list
+  - resources-read-text:resources-read-text
+  - resources-read-binary:resources-read-binary
+  - resources-templates-read:resources-templates-read
+  - prompts-list:prompts-list
+  - prompts-get-simple:prompts-get-simple
+  - prompts-get-with-args:prompts-get-with-args
+  - prompts-get-embedded-resource:prompts-get-embedded-resource
+  - prompts-get-with-image:prompts-get-with-image
+  # Same, for input-required on a request other than tools/call: the
+  # scenario uses prompts/get.
+  - input-required-result-non-tool-request:sep-2322-non-tool-incomplete
+
+  # Fixture tools: each scenario calls a test_* tool that only the suite's
+  # reference server has. Amoeba answers -32602 (unknown tool), as the spec
+  # asks. Tool results from installed apps pass through unchanged, with
+  # resultType added.
+  - tools-call-simple-text:tools-call-simple-text
+  - tools-call-image:tools-call-image
+  - tools-call-audio:tools-call-audio
+  - tools-call-embedded-resource:tools-call-embedded-resource
+  - tools-call-mixed-content:tools-call-mixed-content
+  - tools-call-error:tools-call-error
+  # Also needs an SSE response stream for progress, which the gateway's own
+  # endpoints never open.
+  - tools-call-with-progress:tools-call-with-progress
+
+  # Fixture tools for multi round-trip requests (SEP-2322). Neither
+  # endpoint's tools ask the client for input yet, so none returns an
+  # InputRequiredResult. The plumbing (InputRequiredResult, capability check,
+  # sealed requestState, -32602 for state the gateway did not seal) is in
+  # src/routing/mcp_protocol.rs and unit-tested there. The two warnings are
+  # the suite noting that the unknown fixture tool gave an error rather than
+  # an InputRequiredResult.
+  - input-required-result-basic-elicitation:sep-2322-elicitation-incomplete
+  - input-required-result-basic-sampling:sep-2322-sampling-incomplete
+  - input-required-result-basic-list-roots:sep-2322-list-roots-incomplete
+  - input-required-result-request-state:sep-2322-request-state-incomplete
+  - input-required-result-multiple-input-requests:sep-2322-multiple-inputs-incomplete
+  - input-required-result-multi-round:sep-2322-multi-round-r1
+  - input-required-result-result-type:sep-2322-result-type-included
+  - input-required-result-tampered-state:sep-2322-reject-tampered-state
+  - input-required-result-capability-check:sep-2322-respect-client-capabilities
+  - input-required-result-missing-input-response:sep-2322-missing-response-rerequests
+  - input-required-result-ignore-extra-params:sep-2322-ignore-unexpected-params
+
+  # Fixture tools in server-stateless: these checks call test_missing_capability,
+  # test_streaming_elicitation and test_logging_tool, and report "Not
+  # testable" without them. The scenario's other checks pass.
+  - server-stateless:sep-2575-server-rejects-undeclared-capability
+  - server-stateless:sep-2575-missing-capability-http-400
+  - server-stateless:sep-2575-http-server-no-independent-requests-on-stream
+  - server-stateless:sep-2575-server-no-log-without-loglevel

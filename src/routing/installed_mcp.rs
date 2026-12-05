@@ -16,6 +16,9 @@ use crate::apps::hub::may_call as may_call_tool;
 use crate::apps::tools::fingerprint;
 use crate::auth::Claims;
 use crate::config::schema::{InterfaceType, ServiceConfig};
+use crate::routing::mcp_protocol::{
+    self, Cache, MODERN, RequestContext, RpcError, Server, StateBinding, negotiate,
+};
 use crate::routing::operation::authorize;
 use crate::routing::proxy::proxy_handler;
 use crate::state::AppState;
@@ -43,11 +46,35 @@ const MAX_ENTRIES: usize = 1024;
 /// Most pages read from one upstream `tools/list`.
 const MAX_PAGES: usize = 50;
 
-/// MCP revisions this server answers `initialize` with, newest first. An
-/// unknown or missing version gets the newest. Nothing here depends on the
-/// revision: no batching, no server-sent messages, no session id of our own,
-/// and tool names already fit the 2025-11-25 naming rule.
-const SUPPORTED_PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+/// This server's identity and the MCP revisions it speaks, newest first.
+/// 2026-07-28 is served per request; the others through `initialize`.
+/// Nothing here depends on the revision beyond what
+/// [`crate::routing::mcp_protocol`] handles: no batching, no server-sent
+/// messages, no session id of our own, and tool names already fit the
+/// 2025-11-25 naming rule.
+pub const SERVER: Server = Server {
+    name: "amoeba",
+    title: None,
+    versions: &[
+        MODERN,
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26",
+        "2024-11-05",
+    ],
+};
+
+/// Caching hints on 2026-07-28 results. The tool list depends on the
+/// caller, so only the same caller may reuse it, for as long as the
+/// gateway reuses upstream lists. Discovery is the same for everyone.
+const LIST_CACHE: Cache = Cache {
+    ttl: LIST_TTL,
+    public: false,
+};
+const DISCOVER_CACHE: Cache = Cache {
+    ttl: Duration::from_secs(60 * 60),
+    public: true,
+};
 
 /// The revision the gateway asks upstream servers for. It stays at
 /// 2025-03-26 on purpose: every current server accepts it, and from
@@ -171,9 +198,14 @@ fn session_key(service: &str, cfg: &ServiceConfig, claims: &Claims) -> SessionKe
             cfg.placement.port,
             mcp_subpath(cfg)
         ),
-        // JSON keeps the parts apart whatever characters they hold.
-        caller: json!([claims.org_id, claims.sub, claims.via]).to_string(),
+        caller: caller_of(claims),
     }
+}
+
+/// Who the caller is: org, subject, and the app acting for them. JSON keeps
+/// the parts apart whatever characters they hold.
+fn caller_of(claims: &Claims) -> String {
+    json!([claims.org_id, claims.sub, claims.via]).to_string()
 }
 
 fn list_key(service: &str, cfg: &ServiceConfig, claims: &Claims) -> ListKey {
@@ -210,38 +242,80 @@ pub async fn mcp_handler(
     let request: Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
         Err(_) => {
-            return rpc_error(None, -32700, "Parse error");
+            return RpcError::new(-32700, "Parse error").into_response(&Value::Null);
         }
     };
-    let id = request.get("id").cloned();
     let method = request.get("method").and_then(|m| m.as_str()).unwrap_or("");
     // A notification has no id and expects no body.
-    if id.is_none() {
+    let Some(id) = request.get("id").cloned() else {
         return Response::builder()
             .status(StatusCode::ACCEPTED)
             .body(Body::empty())
             .unwrap();
-    }
-
-    let result = match method {
-        "initialize" => Ok(json!({
-            "protocolVersion": protocol_of(&request),
-            "capabilities": { "tools": { "listChanged": false } },
-            "serverInfo": { "name": "amoeba", "version": env!("CARGO_PKG_VERSION") }
-        })),
-        "ping" => Ok(json!({})),
-        "tools/list" => list_tools(state.clone(), &claims, &auth).await,
-        "tools/call" => {
-            let params = request.get("params").cloned().unwrap_or(json!({}));
-            call_tool(state.clone(), &claims, &auth, &params).await
-        }
-        _ => Err((-32601, format!("Method not found: {method}"))),
+    };
+    let ctx = match negotiate(&SERVER, &headers, &request) {
+        Ok(ctx) => ctx,
+        Err(error) => return error.into_response(&id),
     };
 
+    let result = dispatch(&state, &ctx, &claims, &auth, method, &request).await;
     match result {
-        Ok(value) => rpc_ok(id, value),
-        Err((code, message)) => rpc_error(id, code, &message),
+        Ok(value) => mcp_protocol::result_response(&id, value),
+        Err(error) => error.into_response(&id),
     }
+}
+
+/// Runs one request. Handshake methods exist only before 2026-07-28; a
+/// 2026-07-28 result gets its type, the server's identity and caching
+/// hints ([`RequestContext::complete`]).
+async fn dispatch(
+    state: &Arc<AppState>,
+    ctx: &RequestContext,
+    claims: &Claims,
+    auth: &str,
+    method: &str,
+    request: &Value,
+) -> Result<Value, RpcError> {
+    let params = request.get("params").cloned().unwrap_or(json!({}));
+    let rpc = |(code, message): (i32, String)| RpcError::new(code.into(), message);
+    match method {
+        "server/discover" => Ok(ctx.complete(
+            &SERVER,
+            SERVER.discover(capabilities(), None),
+            Some(DISCOVER_CACHE),
+        )),
+        "initialize" if !ctx.is_modern() => Ok(json!({
+            "protocolVersion": SERVER.initialize_version(
+                params.get("protocolVersion").and_then(Value::as_str)
+            ),
+            "capabilities": capabilities(),
+            "serverInfo": SERVER.info()
+        })),
+        "ping" if !ctx.is_modern() => Ok(json!({})),
+        "tools/list" => list_tools(state.clone(), claims, auth)
+            .await
+            .map(|tools| ctx.complete(&SERVER, tools, Some(LIST_CACHE)))
+            .map_err(rpc),
+        "tools/call" => {
+            // No tool here asks for input yet, so any requestState is one
+            // the gateway did not seal, and is refused.
+            let binding = StateBinding::new(
+                &caller_of(claims),
+                method,
+                &json!([params.get("name"), params.get("arguments")]),
+            );
+            mcp_protocol::verified_retry(&state.mcp_state, &binding, &params)?;
+            call_tool(state.clone(), claims, auth, &params)
+                .await
+                .map(|result| ctx.complete(&SERVER, mcp_protocol::upstream_result(result), None))
+                .map_err(rpc)
+        }
+        _ => Err(RpcError::method_not_found(ctx, method)),
+    }
+}
+
+fn capabilities() -> Value {
+    json!({ "tools": { "listChanged": false } })
 }
 
 /// The spec allows GET only when the server streams messages of its own.
@@ -254,18 +328,6 @@ pub async fn mcp_delete() -> Response {
         .status(StatusCode::NO_CONTENT)
         .body(Body::empty())
         .unwrap()
-}
-
-/// The client's version when this server speaks it, else the newest.
-fn protocol_of(request: &Value) -> &'static str {
-    let asked = request
-        .pointer("/params/protocolVersion")
-        .and_then(|v| v.as_str());
-    SUPPORTED_PROTOCOLS
-        .iter()
-        .copied()
-        .find(|v| Some(*v) == asked)
-        .unwrap_or(SUPPORTED_PROTOCOLS[0])
 }
 
 async fn list_tools(
@@ -934,32 +996,10 @@ fn tool_text(text: &str, is_error: bool) -> Value {
     })
 }
 
-fn rpc_ok(id: Option<Value>, result: Value) -> Response {
-    json_response(
-        StatusCode::OK,
-        json!({"jsonrpc": "2.0", "id": id, "result": result}),
-    )
-}
-
-fn rpc_error(id: Option<Value>, code: i32, message: &str) -> Response {
-    json_response(
-        StatusCode::OK,
-        json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}),
-    )
-}
-
 fn status_response(status: StatusCode) -> Response {
     Response::builder()
         .status(status)
         .body(Body::empty())
-        .unwrap()
-}
-
-fn json_response(status: StatusCode, value: Value) -> Response {
-    Response::builder()
-        .status(status)
-        .header("content-type", "application/json")
-        .body(Body::from(value.to_string()))
         .unwrap()
 }
 
@@ -1171,10 +1211,10 @@ mod tests {
 
     #[test]
     fn answers_with_the_clients_version_or_the_newest() {
-        let asked = |v: &str| json!({"params": {"protocolVersion": v}});
-        assert_eq!(protocol_of(&asked("2025-06-18")), "2025-06-18");
-        assert_eq!(protocol_of(&asked("2025-11-25")), "2025-11-25");
-        assert_eq!(protocol_of(&asked("1999-01-01")), "2025-11-25");
-        assert_eq!(protocol_of(&json!({})), "2025-11-25");
+        assert_eq!(SERVER.initialize_version(Some("2025-06-18")), "2025-06-18");
+        assert_eq!(SERVER.initialize_version(Some("2024-11-05")), "2024-11-05");
+        assert_eq!(SERVER.initialize_version(Some("1999-01-01")), "2025-11-25");
+        assert_eq!(SERVER.initialize_version(Some(MODERN)), "2025-11-25");
+        assert_eq!(SERVER.initialize_version(None), "2025-11-25");
     }
 }

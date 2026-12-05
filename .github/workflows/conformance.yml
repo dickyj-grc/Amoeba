@@ -52,19 +52,19 @@ jobs:
         scripts/conformance/suite.sh 2025-11-25 "http://127.0.0.1:$PROXY_PORT" \
           conformance-results conformance/baseline-2025-11-25.yml
 
-    # Not blocking: Amoeba does not speak 2026-07-28 yet; this shows the gap.
-    - name: Spec 2026-07-28 (not yet supported)
+    # Blocking too: the stateless revision, with its own checked baseline.
+    - name: Spec 2026-07-28 (required)
       if: ${{ !cancelled() }}
-      continue-on-error: true
       run: |
         scripts/conformance/suite.sh 2026-07-28 "http://127.0.0.1:$PROXY_PORT" \
-          conformance-results
+          conformance-results conformance/baseline-2026-07-28.yml
 
     - name: Summary
       if: ${{ !cancelled() }}
       run: |
         node scripts/conformance/summarize.mjs conformance-results \
-          conformance/baseline-2025-11-25.yml >> "$GITHUB_STEP_SUMMARY"
+          conformance/baseline-2025-11-25.yml conformance/baseline-2026-07-28.yml \
+          >> "$GITHUB_STEP_SUMMARY"
 
     - name: Gateway log
       if: ${{ failure() }}

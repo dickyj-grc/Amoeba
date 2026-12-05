@@ -82,6 +82,7 @@ dependencies = [
  "bollard",
  "ed25519-dalek",
  "futures-util",
+ "hmac",
  "httparse",
  "hyper",
  "hyper-util",

@@ -359,7 +359,7 @@ The console's home shows "Connect ChatGPT or Claude" with the tool hub's URL and
 
 [[src/routing/installed_mcp.rs#mcp_handler]] checks the bearer token, lists the MCP tools the caller may use (named `service__tool`), and offers one HTTP tool for each other service. `tools/call` goes through [[src/routing/proxy.rs#proxy_handler]], so the same role check and scale-to-zero wake apply. `GET /mcp` returns 405 because this server does not stream unsolicited messages.
 
-`initialize` answers with the client's MCP version when it is 2024-11-05, 2025-03-26, 2025-06-18 or 2025-11-25, else with 2025-11-25. Toward the apps the gateway still asks for 2025-03-26. Every server accepts it, and later versions need an extra header on each request.
+It speaks 2026-07-28 per request and 2024-11-05 to 2025-11-25 through `initialize` ([[gateway#MCP protocol revisions]]); `initialize` answers with the client's handshake version, else 2025-11-25. Toward the apps the gateway still asks for 2025-03-26. Every server accepts it, and later versions need an extra header on each request.
 
 ### Only approved tools are listed
 
@@ -398,6 +398,42 @@ An upstream MCP reply may be a JSON object or an SSE `data:` line. The hub reads
 Calling a tool that does not exist, or one for a service that is not installed, is a JSON-RPC error -32602, as on the hub and as the MCP spec asks.
 
 [[src/routing/installed_mcp.rs#call_tool]] returns it. A tool that exists but the caller may not call stays a tool result with `isError`, so the model reads why.
+
+## MCP protocol revisions
+
+`/mcp` and `/mcp/hub` are dual-era: a 2026-07-28 client sends no handshake and names its revision in each request's `_meta`; older clients still open with `initialize`.
+
+[[src/routing/mcp_protocol.rs#negotiate]] decides per request, after the Origin and token checks; each endpoint names its revisions in a [[src/routing/mcp_protocol.rs#Server]] (`/mcp` also 2024-11-05). The hub's search still starts nothing in either era. Results, `docs/compatibility.md` and `conformance/baseline-2026-07-28.yml` describe what the suite checks.
+
+### Legacy and modern requests
+
+A request is 2026-07-28 when `_meta` names a protocol version, the `MCP-Protocol-Version` header names a non-handshake version, or it is `server/discover`. Anything else is served as before.
+
+A client asking `initialize` for 2026-07-28 is a handshake client and gets 2025-11-25 ([[src/routing/mcp_protocol.rs#Server#initialize_version]]). On 2026-07-28, `initialize`, `ping` and any other missing method get HTTP 404 with -32601 ([[src/routing/mcp_protocol.rs#RpcError#method_not_found]]).
+
+### Request checks
+
+A 2026-07-28 request is checked in the spec's order, each failure HTTP 400: `_meta` fields (-32602), the version header (-32020), a version the endpoint speaks (-32022), then `Mcp-Method` and `Mcp-Name` (-32020).
+
+`_meta` must hold `io.modelcontextprotocol/protocolVersion` and `clientCapabilities`. `Mcp-Name` mirrors the tool name on `tools/call` and may be `=?base64?…?=`. -32022 carries `supported` and the `requested` version, so a client can retry with one we speak.
+
+### Results
+
+Every 2026-07-28 result gets `resultType: "complete"` and the server's identity in `_meta`; `server/discover` and `tools/list` also get `ttlMs` and `cacheScope` ([[src/routing/mcp_protocol.rs#RequestContext#complete]]).
+
+Discovery and the hub's two tools are `public` for an hour. `/mcp`'s list depends on the caller, so it is `private` for a minute, as long as upstream lists are reused. An app result that is not `complete` becomes a tool error ([[src/routing/mcp_protocol.rs#upstream_result]]): the gateway cannot relay an app's input request.
+
+### Input required
+
+[[src/routing/mcp_protocol.rs#input_required]] builds an `InputRequiredResult` for a tool that needs the user, for example to confirm a risky call. No tool uses it yet.
+
+It refuses with -32021 (and `requiredCapabilities`) when the client did not declare the capability a request needs, and refuses a legacy request, which cannot retry with input. [[src/routing/mcp_protocol.rs#retry_of]] reads `inputResponses` and `requestState` and refuses malformed ones with -32602.
+
+### Sealed request state
+
+`requestState` is sealed with HMAC-SHA256 and bound to the caller, the method and a digest of the request, with an expiry; anything else is refused with -32602.
+
+[[src/routing/mcp_protocol.rs#StateSigner]] keeps its key in memory, made at startup, so state does not survive a restart. Both endpoints run [[src/routing/mcp_protocol.rs#verified_retry]] on every `tools/call`; since no tool seals state yet, any `requestState` is refused.
 
 ## MCP Origin check
 
