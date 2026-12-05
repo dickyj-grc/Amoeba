@@ -15,6 +15,24 @@ export function toLocalSeconds(gatewayAt: number, gatewayNow: number | undefined
   return Math.abs(skew) < 2 ? gatewayAt : Math.round(gatewayAt - skew);
 }
 
+function clock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const m = Math.floor(s / 60);
+  return `${m}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** How far a cold start is into its startup timeout, e.g. "1:23 of 10:00",
+ *  or nothing when the service is not starting. Slow apps (a large JVM on a
+ *  small host) take minutes; this shows the wait is expected. */
+// @lat: [[gateway#Gateway#Cold start cap#Per-app startup timeout]]
+export function startLabel(item: ServiceItem, nowSeconds: number): string | undefined {
+  const since = item.state.starting_since;
+  if (item.state.phase !== 'Starting' || since === undefined) return undefined;
+  const elapsed = clock(nowSeconds - since);
+  const limit = item.state.startup_timeout_seconds;
+  return limit ? `${elapsed} of ${clock(limit)}` : elapsed;
+}
+
 /** What the table says about when a running service goes to sleep, at
  *  `nowSeconds`, or nothing when it is not counting down. */
 // @lat: [[gateway#Gateway#Service status#Sleep countdown]]
@@ -41,9 +59,11 @@ export function toServiceItem(status: AppStatusResponse, localNowMs: number = Da
       ? 'Error'
       : lifecycle !== 'ready'
         ? 'Warming'
-        : runtime?.running
-          ? 'Warm'
-          : 'Cold';
+        : runtime?.starting_since != null
+          ? 'Starting'
+          : runtime?.running
+            ? 'Warm'
+            : 'Cold';
   return {
     name: status.name,
     state: {
@@ -53,6 +73,10 @@ export function toServiceItem(status: AppStatusResponse, localNowMs: number = Da
         ? { sleeps_at: toLocalSeconds(runtime.sleeps_at, runtime.now, localNowMs) }
         : {}),
       ...(runtime?.held_by_task ? { held_by_task: true } : {}),
+      ...(runtime?.starting_since != null
+        ? { starting_since: toLocalSeconds(runtime.starting_since, runtime.now, localNowMs) }
+        : {}),
+      ...(runtime?.startup_timeout_seconds ? { startup_timeout_seconds: runtime.startup_timeout_seconds } : {}),
       ...(lifecycle === 'error' && status.state.message ? { error: status.state.message } : {}),
     },
     ...(runtime ? { port: runtime.port, public: runtime.public } : {}),

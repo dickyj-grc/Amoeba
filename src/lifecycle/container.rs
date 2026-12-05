@@ -32,6 +32,8 @@ pub struct ServiceRuntimeState {
     /// runs wait on the same start instead of starting the workload again,
     /// and it keeps going after they give up (see [`begin_or_join_start`]).
     starting: Mutex<Option<ColdStartFuture>>,
+    /// Unix seconds when the cold start in `starting` began.
+    start_began_unix: AtomicU64,
 }
 
 /// How a cold start (driver start, then the readiness wait) ended.
@@ -60,12 +62,20 @@ impl ServiceRuntimeState {
             resolved_host: RwLock::new(None),
             run_state: AtomicU8::new(RUN_UNKNOWN),
             starting: Mutex::new(None),
+            start_began_unix: AtomicU64::new(0),
         }
     }
 
     /// Whether a cold start is running right now.
     pub fn start_in_flight(&self) -> bool {
         self.starting.lock().unwrap().is_some()
+    }
+
+    /// Unix seconds when the running cold start began; `None` when none runs.
+    pub fn starting_since(&self) -> Option<u64> {
+        let slot = self.starting.lock().unwrap();
+        slot.as_ref()
+            .map(|_| self.start_began_unix.load(Ordering::Relaxed))
     }
 
     pub fn mark_running(&self) {
@@ -113,18 +123,28 @@ pub fn now_unix() -> u64 {
         .as_secs()
 }
 
-/// Bounded poll-connect against the upstream host:port, used as the
-/// dependency-free readiness check after a driver reports a service started
-/// (works uniformly across the container/compose-file/inline-stack_spec
-/// scenarios, since all of them expose a plain TCP port). The overall budget
-/// is configurable via `AMOEBA_READINESS_TIMEOUT_MS` (default 30s) so tests
-/// exercising an intentionally-unreachable backend aren't stuck waiting.
-pub async fn wait_until_ready(host: &str, port: u16) -> bool {
+/// How long a start waits for a service's port: its own
+/// `placement.startup_timeout_seconds` when set above zero, else
+/// `AMOEBA_READINESS_TIMEOUT_MS` (default 30 s), which tests lower so an
+/// intentionally-unreachable backend fails fast.
+pub fn readiness_budget(startup_timeout_seconds: Option<u64>) -> Duration {
+    if let Some(secs) = startup_timeout_seconds.filter(|s| *s > 0) {
+        return Duration::from_secs(secs);
+    }
     let budget_ms: u64 = std::env::var("AMOEBA_READINESS_TIMEOUT_MS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(30_000);
-    let deadline = Instant::now() + Duration::from_millis(budget_ms);
+    Duration::from_millis(budget_ms)
+}
+
+/// Bounded poll-connect against the upstream host:port, used as the
+/// dependency-free readiness check after a driver reports a service started
+/// (works uniformly across the container/compose-file/inline-stack_spec
+/// scenarios, since all of them expose a plain TCP port). `budget` comes
+/// from [`readiness_budget`].
+pub async fn wait_until_ready(host: &str, port: u16, budget: Duration) -> bool {
+    let deadline = Instant::now() + budget;
     let per_attempt = Duration::from_millis(250);
 
     loop {
@@ -170,6 +190,9 @@ pub fn begin_or_join_start(
         return start.clone();
     }
     let start = begin().shared();
+    runtime
+        .start_began_unix
+        .store(now_unix(), Ordering::Relaxed);
     *slot = Some(start.clone());
     drop(slot);
 

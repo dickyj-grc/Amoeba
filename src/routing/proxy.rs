@@ -11,7 +11,8 @@ use crate::capacity::limiter::{fits_within_budget, sum_resource_usage};
 use crate::config::schema::ServiceConfig;
 use crate::lifecycle::container::{
     COLD_START_RETRY_AFTER_SECS, ColdStart, ServiceRuntimeState, begin_or_join_start,
-    cold_start_max_wait, is_occupying_capacity, now_unix, wait_for_start, wait_until_ready,
+    cold_start_max_wait, is_occupying_capacity, now_unix, readiness_budget, wait_for_start,
+    wait_until_ready,
 };
 use crate::metering::telemetry::emit_usage_telemetry;
 use crate::routing::{ratelimit, resource_metadata, websocket};
@@ -516,6 +517,13 @@ pub async fn proxy_handler(
     // Flow guard: refuse a call that sends data out when this user's
     // session already read untrusted input and private data. What the call
     // reads is remembered after the app answers with success (below).
+    // Confirm before write: a call the user confirmed through `/mcp` or the
+    // hub (routing::confirm) skips the rule, and a tool marked `confirm`
+    // runs only so. All of this happens before the app is woken below.
+    let confirmed = req
+        .extensions()
+        .get::<crate::routing::confirm::Confirmed>()
+        .is_some_and(|c| c.covers(&service_name, &called_tools));
     let mut flow_record: Option<(String, String, crate::config::schema::FlowFlags)> = None;
     if let Some(claims) = &claims
         && let Some((flags, tools)) =
@@ -527,14 +535,28 @@ pub async fn proxy_handler(
             format!("{service_name} {tools}")
         };
         let session = crate::routing::flow::session_key(claims.org_id.as_deref(), &claims.sub);
-        if let crate::routing::flow::Decision::Block(message) =
-            state.flow.check(&session, &target, flags)
-        {
-            return Ok(rejection_with(
-                StatusCode::FORBIDDEN,
-                "flow-blocked",
-                message,
-            ));
+        if !confirmed {
+            if let crate::routing::flow::Decision::Block(message) =
+                state.flow.check(&session, &target, flags)
+            {
+                return Ok(rejection_with(
+                    StatusCode::FORBIDDEN,
+                    "flow-blocked",
+                    message,
+                ));
+            }
+            if flags.confirm {
+                state.flow.log(crate::routing::flow::Event::new(
+                    &session, &target, "blocked", "confirm",
+                ));
+                return Ok(rejection_with(
+                    StatusCode::FORBIDDEN,
+                    "confirmation-required",
+                    format!(
+                        "'{target}' needs the user to confirm each call, which only an MCP client can do: call it through /mcp or /mcp/hub with MCP 2026-07-28 and the elicitation capability."
+                    ),
+                ));
+            }
         }
         flow_record = Some((session, target, flags));
     }
@@ -659,6 +681,7 @@ pub async fn proxy_handler(
             let service = service_name.clone();
             let static_host = service_cfg.upstream_host().to_string();
             let port = service_cfg.placement.port;
+            let budget = readiness_budget(service_cfg.placement.startup_timeout_seconds);
             async move {
                 if let Some(driver) = driver {
                     match driver.ensure_started().await {
@@ -679,7 +702,7 @@ pub async fn proxy_handler(
                     }
                 }
                 let host = runtime.resolved_host().unwrap_or(static_host);
-                if wait_until_ready(&host, port).await {
+                if wait_until_ready(&host, port, budget).await {
                     ColdStart::Ready
                 } else {
                     error!(service = %service, "service did not become ready in time");
@@ -960,6 +983,7 @@ mod tests {
                 primary_service: None,
                 port: 8080,
                 cooldown_seconds: None,
+                startup_timeout_seconds: None,
                 machine: None,
             },
             container: Some(ContainerSpec {

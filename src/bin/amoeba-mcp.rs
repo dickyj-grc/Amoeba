@@ -959,6 +959,7 @@ async fn install_app_on_amoeba(
         placement: amoeba::apps::schema::PlacementSpec {
             port,
             cooldown_seconds,
+            startup_timeout_seconds: None,
             machine: None,
             runtime: state.config.container_runtime.clone(),
         },

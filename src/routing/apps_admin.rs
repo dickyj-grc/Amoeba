@@ -248,6 +248,12 @@ pub struct AppRuntimeStatus {
     pub sleeps_at: Option<u64>,
     /// An MCP task is running or its result is uncollected, so the app stays up.
     pub held_by_task: bool,
+    /// Unix seconds when the cold start now running began; absent when the
+    /// app is not starting.
+    pub starting_since: Option<u64>,
+    /// How long a start waits for the port before it counts as not ready:
+    /// the app's `placement.startup_timeout_seconds`, else the gateway default.
+    pub startup_timeout_seconds: u64,
     /// The gateway's clock, so the console can correct for its own.
     pub now: u64,
 }
@@ -303,6 +309,13 @@ fn app_status(state: &AppState, app_name: String) -> AppStatusResponse {
         public: service.as_ref().is_some_and(|s| s.public),
         sleeps_at,
         held_by_task,
+        starting_since: runtime.as_ref().and_then(|r| r.starting_since()),
+        startup_timeout_seconds: crate::lifecycle::container::readiness_budget(
+            service
+                .as_ref()
+                .and_then(|s| s.placement.startup_timeout_seconds),
+        )
+        .as_secs(),
         now,
     };
 

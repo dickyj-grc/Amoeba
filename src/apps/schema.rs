@@ -112,6 +112,7 @@ impl AppManifest {
                 private_data: !self.schema.secrets.is_empty(),
                 untrusted_input: egress,
                 sends_out: egress,
+                confirm: false,
             },
             tools: Default::default(),
         }
@@ -186,6 +187,10 @@ pub struct PlacementSpec {
     pub port: u16,
     #[serde(default)]
     pub cooldown_seconds: Option<u64>,
+    /// Seconds a start waits for `port` to open; unset uses the gateway
+    /// default (30 s). Set it for apps that take minutes to boot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_timeout_seconds: Option<u64>,
     #[serde(default)]
     pub machine: Option<String>,
     /// OCI runtime for the single-container driver (`runsc`, `kata-runtime`, …).

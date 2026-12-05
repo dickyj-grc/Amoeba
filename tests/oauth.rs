@@ -49,6 +49,10 @@ fn service(roles: &[&str]) -> Value {
 }
 
 fn gateway(registration: bool) -> Gateway {
+    gateway_with(registration, true)
+}
+
+fn gateway_with(registration: bool, loopback_registration: bool) -> Gateway {
     unsafe { std::env::set_var("AMOEBA_READINESS_TIMEOUT_MS", "200") };
     let dir = tempfile::tempdir().unwrap();
     let services = dir.path().join("services.json");
@@ -91,6 +95,7 @@ fn gateway(registration: bool) -> Gateway {
             enabled: true,
             public_url: Some(ORIGIN.into()),
             dynamic_client_registration: registration,
+            loopback_client_registration: loopback_registration,
             ..Default::default()
         },
         SECRET.as_bytes(),
@@ -136,6 +141,10 @@ fn gateway(registration: bool) -> Gateway {
         .route(
             amoeba::routing::hub::HUB_PATH,
             post(amoeba::routing::hub::handle),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp/hub",
+            get(amoeba::routing::hub::metadata),
         )
         .route("/v1/:service_name/*subpath", any(proxy_handler))
         .nest("/admin", admin)
@@ -293,7 +302,11 @@ async fn discovery_points_clients_at_amoeba() {
         meta["authorization_response_iss_parameter_supported"],
         json!(true)
     );
-    assert!(meta.get("registration_endpoint").is_none());
+    // Registration is open to loopback apps such as Gemini CLI by default.
+    assert_eq!(
+        meta["registration_endpoint"],
+        format!("{ORIGIN}/oauth/register")
+    );
 
     // The protected resource names Amoeba itself, at the fixed public URL
     // whatever X-Forwarded-Host says.
@@ -525,13 +538,15 @@ async fn dynamic_registration_is_off_by_default() {
         Request::post("/oauth/register")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(
-                json!({ "client_name": "Old client", "redirect_uris": ["http://localhost:5555/cb"] }).to_string(),
+                json!({ "client_name": "Old client", "redirect_uris": ["https://app.example/cb"] })
+                    .to_string(),
             ))
             .unwrap()
     };
+    // By default only loopback apps may register, so a web redirect is refused.
     assert_eq!(
         send(&gateway(false).app, req()).await.status(),
-        StatusCode::NOT_FOUND
+        StatusCode::BAD_REQUEST
     );
 
     let gw = gateway(true);
@@ -553,6 +568,202 @@ async fn dynamic_registration_is_off_by_default() {
         meta["registration_endpoint"],
         format!("{ORIGIN}/oauth/register")
     );
+
+    // With loopback registration turned off too, there is no endpoint.
+    let off = gateway_with(false, false);
+    assert_eq!(send(&off.app, req()).await.status(), StatusCode::NOT_FOUND);
+    let meta = body_json(
+        send(
+            &off.app,
+            Request::get(oauth::METADATA_PATH)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await,
+    )
+    .await;
+    assert!(meta.get("registration_endpoint").is_none());
+}
+
+fn json_post(uri: &str, body: Value) -> Request<Body> {
+    Request::post(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+/// Gemini CLI's MCP sign-in, request for request as its source sends it
+/// (packages/core/src/mcp/oauth-provider.ts and utils/oauth-flow.ts): it has
+/// no client ID metadata document, so it needs a registration endpoint, and
+/// it registers `http://localhost:<OS port>/oauth/callback` on every sign-in.
+// @lat: [[oauth#Clients#Loopback apps register by default]]
+#[tokio::test]
+async fn gemini_cli_signs_in_to_the_hub_with_default_settings() {
+    let gw = gateway(false);
+    let hub = format!("{ORIGIN}/mcp/hub");
+
+    // 1. The first request has no token: 401 pointing at the hub's metadata.
+    let res = send(
+        &gw.app,
+        json_post(
+            "/mcp/hub",
+            json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let challenge = res.headers()[header::WWW_AUTHENTICATE].to_str().unwrap();
+    assert!(
+        challenge.contains(&format!(
+            "resource_metadata=\"{ORIGIN}/.well-known/oauth-protected-resource/mcp/hub\""
+        )),
+        "{challenge}"
+    );
+
+    // 2. Protected resource metadata: Gemini CLI insists `resource` equals
+    // the URL it was configured with.
+    let prm = body_json(
+        send(
+            &gw.app,
+            Request::get("/.well-known/oauth-protected-resource/mcp/hub")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(prm["resource"], hub);
+    assert_eq!(prm["authorization_servers"], json!([ORIGIN]));
+
+    // 3. Authorization server metadata must offer registration, or Gemini
+    // CLI stops with "No client ID provided and dynamic registration not
+    // supported". It takes its scopes from scopes_supported.
+    let meta = body_json(
+        send(
+            &gw.app,
+            Request::get(oauth::METADATA_PATH)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await,
+    )
+    .await;
+    let register_url = meta["registration_endpoint"].as_str().unwrap();
+    assert_eq!(register_url, format!("{ORIGIN}/oauth/register"));
+    assert_eq!(meta["scopes_supported"], json!(["mcp"]));
+
+    // 4. Registration, exactly Gemini CLI's body.
+    let redirect = "http://localhost:61234/oauth/callback";
+    let res = send(
+        &gw.app,
+        json_post(
+            "/oauth/register",
+            json!({
+                "client_name": "Gemini CLI MCP Client",
+                "redirect_uris": [redirect],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "none",
+                "scope": "mcp"
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let client_id = body_json(res).await["client_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 5. Sign-in and consent, with the hub as the resource.
+    let challenge = pkce::s256(VERIFIER);
+    let authorize = [
+        ("client_id", client_id.as_str()),
+        ("response_type", "code"),
+        ("redirect_uri", redirect),
+        ("state", "gemini-state"),
+        ("code_challenge", challenge.as_str()),
+        ("code_challenge_method", "S256"),
+        ("scope", "mcp"),
+        ("resource", hub.as_str()),
+    ];
+    let res = send(
+        &gw.app,
+        Request::get(format!("/oauth/authorize?{}", form(&authorize)))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let page = body_text(res).await;
+    assert!(page.contains("Gemini CLI MCP Client"));
+    assert!(page.contains("unverified app on your computer"));
+
+    let mut pairs = authorize.to_vec();
+    pairs.extend([
+        ("username", "dicky"),
+        ("password", "hunter2"),
+        ("decision", "approve"),
+    ]);
+    let res = send(&gw.app, post_form("/oauth/authorize", &pairs)).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let location = res.headers()[header::LOCATION].to_str().unwrap();
+    assert!(location.starts_with(redirect), "{location}");
+    let q = query_of(location);
+    assert_eq!(q["state"], "gemini-state");
+    // Gemini CLI checks `iss` (RFC 9207) because the metadata says it is sent.
+    assert_eq!(q["iss"], ORIGIN);
+
+    // 6. Token exchange, with the resource parameter Gemini CLI adds.
+    let res = send(
+        &gw.app,
+        post_form(
+            "/oauth/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("client_id", client_id.as_str()),
+                ("code", q["code"].as_str()),
+                ("code_verifier", VERIFIER),
+                ("redirect_uri", redirect),
+                ("resource", hub.as_str()),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let tokens = body_json(res).await;
+    let access = tokens["access_token"].as_str().unwrap();
+
+    // 7. The hub answers with the token.
+    let res = send(
+        &gw.app,
+        Request::post("/mcp/hub")
+            .header(header::AUTHORIZATION, format!("Bearer {access}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // 8. Refresh, as Gemini CLI does when the hour is up.
+    let res = send(
+        &gw.app,
+        post_form(
+            "/oauth/token",
+            &[
+                ("grant_type", "refresh_token"),
+                ("client_id", client_id.as_str()),
+                ("refresh_token", tokens["refresh_token"].as_str().unwrap()),
+                ("scope", "mcp"),
+                ("resource", hub.as_str()),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
 }
 
 // @lat: [[gateway#Zero-idle tool hub#One sign-in for every app]]

@@ -18,6 +18,6 @@ It passes `Host` and `Origin` through unchanged, so the suite's DNS-rebinding sc
 
 ## Revisions and baseline
 
-2025-11-25 is blocking, with a checked baseline of expected failures. 2026-07-28 runs with `continue-on-error`, so the gap stays visible without failing pull requests.
+Both 2025-11-25 and 2026-07-28 are blocking, each with a checked baseline of expected failures ([[gateway#MCP protocol revisions]] covers what 2026-07-28 changed).
 
-`scripts/conformance/suite.sh` runs `--requirements <revision>` against both endpoints with a pinned suite version. `conformance/baseline-2025-11-25.yml` lists failures per check, each with its reason: capabilities the endpoints do not offer, the suite's fixture tools, and mid-call messages that need an SSE stream. The suite fails the run on a new failure and on a baseline entry that starts passing. `scripts/conformance/summarize.mjs` reads each scenario's `checks.json` and writes the pass/fail table to the job summary; the results directory is uploaded as an artifact.
+`scripts/conformance/suite.sh` runs `--requirements <revision>` against both endpoints with a pinned suite version. `conformance/baseline-2025-11-25.yml` and `conformance/baseline-2026-07-28.yml` list failures per check, each with its reason: capabilities the endpoints do not offer, the suite's fixture tools, and (2025-11-25) mid-call messages that need an SSE stream. The suite fails the run on a new failure and on a baseline entry that starts passing; warnings count as failures. `scripts/conformance/summarize.mjs` reads each scenario's `checks.json` and writes the pass/fail table to the job summary, using each baseline for the revision in its file name; the results directory is uploaded as an artifact.

@@ -115,6 +115,7 @@ impl OAuthServer {
                     allowed_hosts: settings.allowed_client_hosts.clone(),
                     allow_any: settings.allow_any_client,
                     registration: settings.dynamic_client_registration,
+                    loopback_registration: settings.loopback_client_registration,
                 },
                 state_dir.map(|d| d.join("oauth_clients.json")),
             ),

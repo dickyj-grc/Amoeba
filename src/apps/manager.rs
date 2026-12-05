@@ -14,7 +14,7 @@ use crate::config::schema::{
     AppOverrides, AppSource, ContainerResources, ContainerSpec, FileMount, MachineConfig,
     Placement, ResourceQuantities, ServiceCatalog, ServiceConfig, StackSpec, UpstreamAuth,
 };
-use crate::lifecycle::container::wait_until_ready;
+use crate::lifecycle::container::{readiness_budget, wait_until_ready};
 use crate::state::AppState;
 use serde_json;
 use std::collections::HashMap;
@@ -1174,6 +1174,7 @@ fn build_service_config(
         },
         port: manifest.placement.port,
         cooldown_seconds: manifest.placement.cooldown_seconds,
+        startup_timeout_seconds: manifest.placement.startup_timeout_seconds,
         machine: manifest.placement.machine.clone(),
     };
 
@@ -1458,7 +1459,13 @@ pub fn spawn_readiness_probe(state: Arc<AppState>, app_name: String) {
         let host = resolved_host
             .as_deref()
             .unwrap_or_else(|| service_cfg.upstream_host());
-        if !wait_until_ready(host, service_cfg.placement.port).await {
+        if !wait_until_ready(
+            host,
+            service_cfg.placement.port,
+            readiness_budget(service_cfg.placement.startup_timeout_seconds),
+        )
+        .await
+        {
             let hint = match &service_cfg.container {
                 Some(c) => image_ports(&c.image, apple).await,
                 None => Vec::new(),

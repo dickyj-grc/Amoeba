@@ -88,6 +88,10 @@ pub struct LibraryEntry {
     /// Idle seconds before it stops; absent keeps it running.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cooldown_seconds: Option<u64>,
+    /// How long a start may take before it counts as not ready, when the app
+    /// is slower than the gateway default; the console warns about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup_timeout_seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interface: Option<AppInterface>,
     pub env: BTreeMap<String, LibraryField>,
@@ -143,6 +147,7 @@ fn describe(entry: IndexEntry) -> Option<LibraryEntry> {
         memory: manifest.resources.as_ref().and_then(|r| r.memory.clone()),
         cpu_cores: manifest.resources.as_ref().and_then(|r| r.cpu_cores),
         cooldown_seconds: manifest.placement.cooldown_seconds,
+        startup_timeout_seconds: manifest.placement.startup_timeout_seconds,
         interface: manifest.interface.clone(),
         env: manifest
             .schema

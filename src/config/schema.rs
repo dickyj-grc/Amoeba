@@ -182,6 +182,11 @@ pub struct Placement {
     pub primary_service: Option<String>,
     pub port: u16,
     pub cooldown_seconds: Option<u64>,
+    /// How long, in seconds, a start waits for the port to open before the
+    /// service counts as not ready. Unset uses `AMOEBA_READINESS_TIMEOUT_MS`
+    /// (default 30 s). Slow starters such as large JVM apps set this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_timeout_seconds: Option<u64>,
     /// The entry in the top-level `machines` map this service's usage counts
     /// against. Optional: when omitted, implied to be the sole entry in
     /// `machines` (fails validation once a second machine exists — see
@@ -533,9 +538,16 @@ pub struct FlowFlags {
     /// Can send data outside: any URL, a message, a public post.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sends_out: bool,
+    /// Ask the user to confirm each call before it runs (and before the app
+    /// wakes), for example a tool that deletes or pays
+    /// ([`crate::routing::confirm`]). Not a flow label: the flow guard
+    /// ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm: bool,
 }
 
 impl FlowFlags {
+    /// No flow label set; `confirm` is not one.
     pub fn is_empty(&self) -> bool {
         !(self.private_data || self.untrusted_input || self.sends_out)
     }
@@ -565,6 +577,8 @@ struct FlowLabelsRaw {
     #[serde(default)]
     sends_out: bool,
     #[serde(default)]
+    confirm: bool,
+    #[serde(default)]
     tools: std::collections::BTreeMap<String, FlowFlags>,
 }
 
@@ -575,6 +589,7 @@ impl From<FlowLabelsRaw> for FlowLabels {
                 private_data: raw.private_data,
                 untrusted_input: raw.untrusted_input,
                 sends_out: raw.sends_out,
+                confirm: raw.confirm,
             },
             tools: raw.tools,
         }

@@ -8,6 +8,9 @@ app:
 placement:
   port: 8080
   cooldown_seconds: 300
+  # A 2 GB JVM app: on a small VPS it takes minutes to open its port, far
+  # past the 30 s default, so a start would end "not ready" mid-boot.
+  startup_timeout_seconds: 600
 permissions:
   read: [admin, mcp:stirling-pdf]
   add: [admin, mcp:stirling-pdf]

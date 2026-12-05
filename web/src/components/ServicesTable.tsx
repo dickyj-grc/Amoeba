@@ -13,7 +13,7 @@ import {
 import { ServiceItem } from '../types/amoeba';
 import { api } from '../api/client';
 import { interfaceLabel } from '../lib/library';
-import { sleepLabel } from '../lib/services';
+import { sleepLabel, startLabel } from '../lib/services';
 
 interface ServicesTableProps {
   services: ServiceItem[];
@@ -40,7 +40,7 @@ export const ServicesTable: React.FC<ServicesTableProps> = ({
   // Ticks every second while a service is counting down to sleep, so the
   // countdown moves between the 3-second refreshes.
   const [nowSeconds, setNowSeconds] = useState(() => Date.now() / 1000);
-  const counting = services.some((s) => s.state.sleeps_at !== undefined);
+  const counting = services.some((s) => s.state.sleeps_at !== undefined || s.state.starting_since !== undefined);
   useEffect(() => {
     if (!counting) return;
     setNowSeconds(Date.now() / 1000);
@@ -90,6 +90,13 @@ export const ServicesTable: React.FC<ServicesTableProps> = ({
           <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-400 border border-amber-500/20">
             <RefreshCw className="h-3 w-3 animate-spin" />
             Preparing
+          </span>
+        );
+      case 'Starting':
+        return (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/10 px-2.5 py-1 text-xs font-medium text-sky-400 border border-sky-500/20">
+            <RefreshCw className="h-3 w-3 animate-spin" />
+            Starting
           </span>
         );
       case 'Error':
@@ -189,6 +196,17 @@ export const ServicesTable: React.FC<ServicesTableProps> = ({
                   </td>
                   <td className="py-3.5 px-4">
                     {renderStatusBadge(service.state.phase)}
+                    {(() => {
+                      const label = startLabel(service, nowSeconds);
+                      return label ? (
+                        <p
+                          className="mt-1 text-[11px] font-mono text-muted-foreground"
+                          title="Time since this cold start began, and how long the gateway waits for the app's port. Requests past the wait cap get a retry answer while the start goes on."
+                        >
+                          {label}
+                        </p>
+                      ) : null;
+                    })()}
                     {(() => {
                       const label = sleepLabel(service, nowSeconds);
                       return label ? (

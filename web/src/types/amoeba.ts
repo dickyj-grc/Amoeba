@@ -1,8 +1,9 @@
 /** How the console shows a service, derived from the gateway's status. */
 export interface AppLifecycleSnapshot {
-  /** Warm: running. Warming: being prepared. Cold: scaled to zero or not
-   *  started yet. Error: preparation failed; `error` says why. */
-  phase: 'Cold' | 'Warming' | 'Warm' | 'Error';
+  /** Warm: running. Warming: being prepared. Starting: a cold start is
+   *  waiting for the port. Cold: scaled to zero or not started yet.
+   *  Error: preparation failed; `error` says why. */
+  phase: 'Cold' | 'Warming' | 'Starting' | 'Warm' | 'Error';
   active_requests: number;
   error?: string;
   /** When the gateway will scale the service to zero if no request comes,
@@ -10,6 +11,10 @@ export interface AppLifecycleSnapshot {
   sleeps_at?: number;
   /** An MCP task is running, or its result is uncollected, so it stays up. */
   held_by_task?: boolean;
+  /** When the running cold start began, Unix seconds on the browser's clock. */
+  starting_since?: number;
+  /** How long a start may take before it counts as not ready. */
+  startup_timeout_seconds?: number;
 }
 
 /** Where an installed app came from. */
@@ -72,6 +77,8 @@ export interface AppStatusResponse {
     public: boolean;
     sleeps_at?: number | null;
     held_by_task?: boolean;
+    starting_since?: number | null;
+    startup_timeout_seconds?: number;
     /** The gateway's clock, Unix seconds. */
     now?: number;
   };
@@ -223,6 +230,8 @@ export interface LibraryEntry {
   cpu_cores?: number;
   /** Absent: keeps running. */
   cooldown_seconds?: number;
+  /** Set when the app boots slower than the gateway's default wait. */
+  startup_timeout_seconds?: number;
   interface?: AppInterface;
   env: Record<string, LibraryField>;
   secrets: Record<string, LibraryField>;

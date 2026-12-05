@@ -2,7 +2,7 @@
 
 The `amoeba-mcp` server lets AI agents (Claude, ChatGPT, Gemini) deploy and manage microservices on an Amoeba gateway through the [Model Context Protocol](https://modelcontextprotocol.io/) (MCP).
 
-To *use* the apps that are already installed, connect Claude to the gateway's own `/mcp` instead ([below](#use-the-installed-apps-from-claude)). `amoeba-mcp` does not list those apps' tools; it only deploys and manages apps.
+To *use* the apps that are already installed, connect your AI client to the gateway's own `/mcp/hub` or `/mcp` instead ([Claude](#use-the-installed-apps-from-claude), [other clients](#connect-an-ai-client-to-the-apps)). `amoeba-mcp` does not list those apps' tools; it only deploys and manages apps.
 
 ## How it works
 
@@ -138,6 +138,88 @@ Claude Desktop starts local servers only as commands, so it reaches a local or p
 `mcp-remote` allows plain HTTP only for `localhost`; for another host use HTTPS or add `--allow-http` on a trusted network.
 
 A gateway on a public HTTPS domain can instead be added as a custom connector (Claude → **Customize → Connectors → Add custom connector**). Claude connects to it from Anthropic's cloud, so the URL must be public and on port 443. Use `https://<your domain>/mcp/hub`: it signs each person in with OAuth, so no token is pasted ([README](../README.md#on-a-public-domain-with-https)).
+
+### Confirm before write
+
+Some calls are put to you before they run, and before their app is woken: a call the [flow guard](manifest.md#flow) would refuse (it can send data out after your agent read both untrusted content and private data), and any tool the app's manifest marks `confirm: true`. Tool annotations such as `destructiveHint` are not used, because nearly every tool would count.
+
+- **A client that can ask you** (MCP 2026-07-28 with the `elicitation` capability) gets an input-required result with a form. It names the app, the tool, the arguments in short and why you are asked. Tick the box and accept, and that one call runs. Decline, cancel or leave it unticked, and the agent gets a tool error; nothing reaches the app.
+- **One call only.** The confirmation's `requestState` is sealed to you, to that tool and those exact arguments, lasts 5 minutes and works once. A replayed, changed or borrowed one is refused with -32602.
+- **Other clients** (older MCP revisions, no elicitation, plain HTTP on `/v1`) are refused as before, with a message saying confirmation is needed and why. On `/v1` the answer is 403 `flow-blocked` or `confirmation-required`.
+- **Settings.** `AMOEBA_CONFIRM=ask` (default) or `refuse` (never ask; refuse every such call). `AMOEBA_FLOW_GUARD=monitor` or `off` turns the flow part off as before; `confirm: true` still asks. `GET /admin/flow` lists each `asked`, `confirmed`, `declined` and `blocked` step.
+- **Who approves.** Built in, you confirm your own call (`AMOEBA_APPROVER=self`). The gateway has an `Approver` seam (`src/routing/confirm.rs`) for an external approver, such as a manager who must sign off: it can answer "pending" and decide later while your client checks back. None ships with open-source Amoeba; naming one the build lacks refuses every such call instead of falling back to you.
+
+**What this protects against.** No gateway endpoint or tool approves a call: the yes comes back only in your client's answer to the form. So a prompt-injected agent cannot approve its own call by calling a tool. The form is shown and answered by your MCP client, though, so this trusts the client to put it in front of you. A client that lets the model answer forms itself, or an agent that holds your token and speaks MCP directly, can still say yes. Use an external approver where that matters.
+
+## Connect an AI client to the apps
+
+The console's home has a **Connect any AI** card that writes these configs for your gateway's address; the ones below use `https://gw.example.com`. Each connects to the tool hub, `/mcp/hub`: two tools, `search_tools` and `call_tool`, in front of every app you may use, so idle apps are not started. Use `/mcp` instead to see every app's tools listed directly.
+
+Sign-in (OAuth) needs a gateway on a public HTTPS address with Amoeba's sign-in on, which `AMOEBA_DOMAIN` sets up. Elsewhere, and for VS Code and Cursor, use a **Use apps** token (console → **CLI & MCP** → **Use apps**). Never paste a Full admin token into an AI client.
+
+**Claude Code.** Then run `/mcp` in Claude Code, pick `amoeba` and sign in:
+
+```bash
+claude mcp add --transport http --scope user amoeba https://gw.example.com/mcp/hub
+```
+
+With a token, add `--header "Authorization: Bearer <Use apps token>"`.
+
+**Gemini CLI.** In `~/.gemini/settings.json` (or `.gemini/settings.json` in a project), then run `/mcp auth amoeba` in Gemini CLI:
+
+```json
+{
+  "mcpServers": {
+    "amoeba": {
+      "httpUrl": "https://gw.example.com/mcp/hub"
+    }
+  }
+}
+```
+
+With a token, add `"headers": { "Authorization": "Bearer <Use apps token>" }`. Gemini CLI registers itself with a `http://localhost:<port>/oauth/callback` redirect, which Amoeba accepts by default (`[oauth] loopback_client_registration`).
+
+**Codex.** In `~/.codex/config.toml`, then run `codex mcp login amoeba`. Codex sends the OAuth `resource` only when `oauth_resource` is set, and Amoeba requires it:
+
+```toml
+[mcp_servers.amoeba]
+url = "https://gw.example.com/mcp/hub"
+oauth_resource = "https://gw.example.com/mcp/hub"
+```
+
+With a token, replace `oauth_resource` with `bearer_token_env_var = "AMOEBA_TOKEN"` and set `AMOEBA_TOKEN` to the token where Codex starts.
+
+**VS Code.** In `.vscode/mcp.json`. VS Code asks for the token once and keeps it in its secret storage:
+
+```json
+{
+  "inputs": [
+    { "type": "promptString", "id": "amoeba-token", "description": "Amoeba Use apps token", "password": true }
+  ],
+  "servers": {
+    "amoeba": {
+      "type": "http",
+      "url": "https://gw.example.com/mcp/hub",
+      "headers": { "Authorization": "Bearer ${input:amoeba-token}" }
+    }
+  }
+}
+```
+
+**Cursor.** In `~/.cursor/mcp.json` (or `.cursor/mcp.json` in a project), with `AMOEBA_TOKEN` set in Cursor's environment:
+
+```json
+{
+  "mcpServers": {
+    "amoeba": {
+      "url": "https://gw.example.com/mcp/hub",
+      "headers": { "Authorization": "Bearer ${env:AMOEBA_TOKEN}" }
+    }
+  }
+}
+```
+
+VS Code and Cursor sign in through callbacks that are not on loopback, so Amoeba does not let them register by default; that is why they use a token. [compatibility.md](compatibility.md#ai-clients) says what is tested for each client.
 
 ## Tools reference
 

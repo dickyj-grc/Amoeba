@@ -20,7 +20,7 @@ A client finds the server from a 401: the protected resource metadata lists `pub
 
 `GET /oauth/authorize` checks the request and shows one small server-rendered page: which app, which service, which tools, and a username and password form.
 
-[[src/routing/oauth.rs#authorize]] resolves the client, requires an exact `redirect_uri` match, `response_type=code`, an `S256` challenge, and a `resource` naming a non-public service on this gateway. The page has a strict CSP, `X-Frame-Options: DENY` and no scripts. [[src/routing/oauth.rs#authorize_submit]] re-runs every check, applies the same failed sign-in limits as `/auth/login`, and on approval redirects with a one-time code, `state` and `iss`. Deny redirects with `access_denied`.
+[[src/routing/oauth.rs#authorize]] resolves the client, requires an exact `redirect_uri` match (only a loopback redirect's port may differ), `response_type=code`, an `S256` challenge, and a `resource` naming a non-public service on this gateway. The page has a strict CSP, `X-Frame-Options: DENY` and no scripts. [[src/routing/oauth.rs#authorize_submit]] re-runs every check, applies the same failed sign-in limits as `/auth/login`, and on approval redirects with a one-time code, `state` and `iss`. Deny redirects with `access_denied`.
 
 It is rendered by the gateway, not the React console, so it works when the console is not shipped and the page that takes a password stays tiny.
 
@@ -56,7 +56,7 @@ A refresh token presented a second time means it was copied: the grant is delete
 
 ## Clients
 
-A client is identified by a Client ID Metadata Document, an HTTPS URL serving JSON with its name and redirect URIs; Dynamic Client Registration exists only for older clients.
+A client is identified by a Client ID Metadata Document, an HTTPS URL serving JSON with its name and redirect URIs; Dynamic Client Registration is for local apps without one, and for older clients when turned on.
 
 [[src/oauth/clients.rs#ClientRegistry]] caches documents for three hours. The document's `client_id` must equal its URL, and the URL must have a path.
 
@@ -66,7 +66,21 @@ The client chooses the URL, so it is fetched only through the URL guard and, unl
 
 ### Dynamic registration is opt-in
 
-`POST /oauth/register` exists only with `dynamic_client_registration = true`; it accepts public clients with HTTPS or loopback redirect URIs and is rate limited per address.
+Registering a client with an HTTPS redirect needs `dynamic_client_registration = true`; without it only loopback apps may register, and with `loopback_client_registration = false` too `POST /oauth/register` is gone.
+
+Registration takes public clients only and is rate limited per address. A client registered under full registration stops resolving once the flag is off.
+
+### Loopback apps register by default
+
+A client whose every redirect URI is `http://localhost`, `127.0.0.1` or `[::1]` may register without the flag, so Gemini CLI, which has no client metadata document, can sign in.
+
+Gemini CLI reads `registration_endpoint` from the metadata and stops with "No client ID provided and dynamic registration not supported" without one; it registers `http://localhost:<OS port>/oauth/callback` at every sign-in. Such a client's codes can only reach the signing-in person's machine, and the consent page calls it an unverified app on your computer, since it named itself. `loopback_client_registration = false` turns it off. When the 500-client cap is reached, an old loopback registration makes room; refresh tokens do not need the registration.
+
+### Loopback redirects may use any port
+
+A redirect to `http://127.0.0.1`, `[::1]` or `localhost` matches a registered one with any port, as RFC 8252 section 7.3 requires; path, query and host still match exactly.
+
+Claude Code's and Codex's client metadata documents list `http://localhost/callback` and `http://127.0.0.1/callback` without a port and add the one their listener got. [[src/oauth/clients.rs#Client#allows_redirect]] applies the rule.
 
 ## Connected apps
 

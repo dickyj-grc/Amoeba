@@ -69,16 +69,54 @@ pub struct Session {
     last_seen: Option<Instant>,
 }
 
-/// A refused (or, in monitor mode, logged) call.
+/// A refused (or, in monitor mode, logged) call, or a step of asking the
+/// user to confirm one ([`crate::routing::confirm`]).
 #[derive(Debug, Clone, Serialize)]
 pub struct Event {
     pub at: u64,
     pub session: String,
     pub target: String,
+    /// Empty when the call was marked `confirm` rather than caught by the
+    /// flow rule.
     pub untrusted_from: String,
     pub private_from: String,
-    /// `blocked`, or `would_block` in monitor mode.
+    /// `blocked`, or `would_block` in monitor mode. For a call that needs
+    /// confirmation: `asked`, `pending`, `confirmed` or `declined`, and
+    /// `blocked` when the client could not be asked.
     pub outcome: &'static str,
+    /// `flow` (the rule) or `confirm` (the tool or app is marked `confirm`).
+    pub reason: &'static str,
+    /// Who decided a confirmation, such as `self`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approver: Option<String>,
+}
+
+impl Event {
+    pub fn new(session: &str, target: &str, outcome: &'static str, reason: &'static str) -> Self {
+        Event {
+            at: unix_now(),
+            session: session.to_string(),
+            target: target.to_string(),
+            untrusted_from: String::new(),
+            private_from: String::new(),
+            outcome,
+            reason,
+            approver: None,
+        }
+    }
+}
+
+/// The refusal text for a send after untrusted input and private data.
+pub fn block_message(
+    target: &str,
+    window: Duration,
+    untrusted_from: &str,
+    private_from: &str,
+) -> String {
+    let minutes = window.as_secs() / 60;
+    format!(
+        "flow guard: '{target}' can send data out, and in the last {minutes} minutes this session read untrusted content (from '{untrusted_from}') and private data (from '{private_from}'). A prompt hidden in that content could make the agent leak the data, so the call is refused. Start a new task later, or ask an admin to clear the session."
+    )
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -98,6 +136,14 @@ pub struct FlowGuard {
 struct Inner {
     sessions: HashMap<String, Session>,
     events: Vec<Event>,
+}
+
+impl Inner {
+    fn push(&mut self, event: Event) {
+        self.events.push(event);
+        let excess = self.events.len().saturating_sub(MAX_EVENTS);
+        self.events.drain(..excess);
+    }
 }
 
 impl Default for FlowGuard {
@@ -141,6 +187,7 @@ pub fn call_flags(
         flags.private_data |= one.private_data;
         flags.untrusted_input |= one.untrusted_input;
         flags.sends_out |= one.sends_out;
+        flags.confirm |= one.confirm;
     }
     Some((flags, tools.join(",")))
 }
@@ -222,22 +269,20 @@ impl FlowGuard {
         if flags.sends_out
             && let (Some(untrusted), Some(private)) = (&entry.untrusted, &entry.private)
         {
-            let minutes = window.as_secs() / 60;
-            let message = format!(
-                "flow guard: '{target}' can send data out, and in the last {minutes} minutes this session read untrusted content (from '{}') and private data (from '{}'). A prompt hidden in that content could make the agent leak the data, so the call is refused. Start a new task later, or ask an admin to clear the session.",
-                untrusted.source, private.source
-            );
+            let message = block_message(target, window, &untrusted.source, &private.source);
             let event = Event {
-                at: unix_now(),
-                session: session.to_string(),
-                target: target.to_string(),
                 untrusted_from: untrusted.source.clone(),
                 private_from: private.source.clone(),
-                outcome: if self.mode == Mode::Enforce {
-                    "blocked"
-                } else {
-                    "would_block"
-                },
+                ..Event::new(
+                    session,
+                    target,
+                    if self.mode == Mode::Enforce {
+                        "blocked"
+                    } else {
+                        "would_block"
+                    },
+                    "flow",
+                )
             };
             tracing::warn!(
                 session = %event.session,
@@ -247,14 +292,53 @@ impl FlowGuard {
                 outcome = event.outcome,
                 "flow guard: send after untrusted input and private data"
             );
-            inner.events.push(event);
-            let excess = inner.events.len().saturating_sub(MAX_EVENTS);
-            inner.events.drain(..excess);
+            inner.push(event);
             if self.mode == Mode::Enforce {
                 return Decision::Block(message);
             }
         }
         Decision::Allow
+    }
+
+    /// What the flow rule would refuse this call for, without recording
+    /// anything: the earlier untrusted and private sources. `None` unless
+    /// the guard enforces and the call sends out after both. Used to ask
+    /// for confirmation before a call wakes its app.
+    pub fn would_block(&self, session: &str, flags: FlowFlags) -> Option<(String, String)> {
+        self.would_block_at(session, flags, Instant::now())
+    }
+
+    fn would_block_at(
+        &self,
+        session: &str,
+        flags: FlowFlags,
+        now: Instant,
+    ) -> Option<(String, String)> {
+        if self.mode != Mode::Enforce || !flags.sends_out {
+            return None;
+        }
+        let inner = self.lock();
+        let entry = inner.sessions.get(session)?;
+        let fresh = |mark: &Option<Mark>| {
+            mark.as_ref()
+                .filter(|m| now.duration_since(m.instant) < self.window)
+                .map(|m| m.source.clone())
+        };
+        Some((fresh(&entry.untrusted)?, fresh(&entry.private)?))
+    }
+
+    /// Adds an event to the admin view, such as a confirmation asked for,
+    /// given or declined.
+    pub fn log(&self, event: Event) {
+        tracing::info!(
+            session = %event.session,
+            target = %event.target,
+            outcome = event.outcome,
+            reason = event.reason,
+            approver = ?event.approver,
+            "confirm before write"
+        );
+        self.lock().push(event);
     }
 
     fn record_at(&self, session: &str, target: &str, flags: FlowFlags, now: Instant) {
@@ -322,6 +406,9 @@ impl FlowGuard {
 pub struct FlowStatus {
     pub mode: Mode,
     pub window_minutes: u64,
+    /// Confirm before write: `ask` or `refuse`, the approver, and how many
+    /// confirmations wait for an answer.
+    pub confirm: crate::routing::confirm::Status,
     pub sessions: Vec<SessionStatus>,
     pub events: Vec<Event>,
 }
@@ -341,6 +428,7 @@ pub async fn flow_status(
     axum::Json(FlowStatus {
         mode: state.flow.mode(),
         window_minutes: state.flow.window().as_secs() / 60,
+        confirm: state.confirm.status(),
         sessions: sessions
             .into_iter()
             .map(|(session, s)| SessionStatus {
@@ -380,22 +468,26 @@ mod tests {
         private_data: false,
         untrusted_input: true,
         sends_out: false,
+        confirm: false,
     };
     const PRIVATE: FlowFlags = FlowFlags {
         private_data: true,
         untrusted_input: false,
         sends_out: false,
+        confirm: false,
     };
     const SEND: FlowFlags = FlowFlags {
         private_data: false,
         untrusted_input: false,
         sends_out: true,
+        confirm: false,
     };
     // A fetch tool: reads the web, and its URL can carry data out.
     const FETCH: FlowFlags = FlowFlags {
         private_data: false,
         untrusted_input: true,
         sends_out: true,
+        confirm: false,
     };
 
     /// A call as the proxy makes it: check, then record when it went ahead
@@ -435,6 +527,29 @@ mod tests {
         assert_eq!(call(&g, "o/ana", "finance-db", PRIVATE, t), Decision::Allow);
         assert_eq!(call(&g, "o/bob", "mcp-fetch", FETCH, t), Decision::Allow);
         assert_eq!(g.snapshot().1.len(), 1);
+    }
+
+    #[test]
+    fn would_block_peeks_without_recording() {
+        let g = guard();
+        let t = Instant::now();
+        call(&g, "s", "web", UNTRUSTED, t);
+        assert_eq!(g.would_block_at("s", SEND, t), None);
+        call(&g, "s", "db", PRIVATE, t);
+        assert_eq!(
+            g.would_block_at("s", SEND, t),
+            Some(("web".into(), "db".into()))
+        );
+        assert_eq!(
+            g.would_block_at("s", PRIVATE, t),
+            None,
+            "reads are never refused"
+        );
+        assert!(g.snapshot().1.is_empty(), "peeking logs nothing");
+        let monitor = FlowGuard::new(Mode::Monitor, Duration::from_secs(3600));
+        call(&monitor, "s", "web", UNTRUSTED, t);
+        call(&monitor, "s", "db", PRIVATE, t);
+        assert_eq!(monitor.would_block_at("s", SEND, t), None);
     }
 
     #[test]
