@@ -7,6 +7,11 @@
 - **`lat.md/security-classes.md`** covers 7 attack classes on MCP gateways, each with where it was seen, what stops it in Amoeba, what is left open, and one test in `tests/security_classes.rs` that replays it.
 - **SSRF by re-resolving a checked host** (IBM ContextForge CVE-2026-136657, 2 December 2026) is blocked: the URL guard's `pinned_client` connects to the address it checked and never resolves the name again, and a test checks it.
 - **OverReach** (arXiv 2612.04826): a permitted call whose backend returns objects beyond the grant. Amoeba cannot see it either, but signs the caller into every request, even behind a shared credential, so the backend can scope by caller. Agent-scope over-reach stays open.
+### Benchmarks
+
+- **`benches/run.sh`** benchmarks Amoeba in front of the reference MCP server on any Linux host: ready time, idle and peak memory, latency and throughput on `/v1/<app>/mcp`, `/mcp` and `/mcp/hub`, cold starts, and the memory of many sleeping apps. It writes `results.md` to publish, `results.json` and the raw output.
+- **On DigitalOcean**: `benches/do-bench.py`, or the on-demand *Benchmark on DigitalOcean* workflow with the nightly e2e's token, runs it on a fresh 2 vCPU / 4 GB droplet and destroys it afterwards.
+- **`docker-compose.quickstart.yml` passes `AMOEBA_RATE_LIMIT_PER_MINUTE` through** (unset keeps the default of 600).
 
 ## 0.1.10 — 2026-12-06
 

@@ -1,0 +1,106 @@
+name: Benchmark on DigitalOcean
+
+# On demand only: Actions → "Benchmark on DigitalOcean" → Run workflow.
+# Runs benches/run.sh on a fresh droplet with the nightly e2e's DigitalOcean
+# token and SSH key, then uploads the results (results.md, results.json and
+# the raw output) and puts results.md in the run summary. A run takes about
+# an hour and costs a few cents of droplet time.
+on:
+  workflow_dispatch:
+    inputs:
+      amoeba_version:
+        description: Amoeba image tag to install (AMOEBA_VERSION), e.g. 0.1, 0.1.10 or latest
+        default: "0.1"
+      size:
+        description: Droplet size (s-2vcpu-4gb matches the published gateway comparison)
+        default: s-2vcpu-4gb
+      region:
+        description: Region; empty tries nyc3, nyc1, sfo3, tor1 in order
+        default: ""
+      density:
+        description: Extra apps for the density test (0 skips it)
+        default: "20"
+      cold_runs:
+        description: Cold starts to time
+        default: "10"
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        run: pip install requests paramiko
+
+      - name: Write SSH private key
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s' "${{ secrets.DO_SSH_PRIVATE_KEY }}" > ~/.ssh/amoeba-bench
+          chmod 600 ~/.ssh/amoeba-bench
+
+      - name: Run the benchmark on DigitalOcean
+        env:
+          DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
+          DO_SSH_PRIVATE_KEY: /home/runner/.ssh/amoeba-bench
+          DO_SSH_PUBLIC_KEY: ${{ secrets.DO_SSH_PUBLIC_KEY }}
+          IN_VERSION: ${{ inputs.amoeba_version }}
+          IN_SIZE: ${{ inputs.size }}
+          IN_REGION: ${{ inputs.region }}
+          IN_DENSITY: ${{ inputs.density }}
+          IN_COLD_RUNS: ${{ inputs.cold_runs }}
+        run: |
+          args=(--ref "$GITHUB_SHA" --version "$IN_VERSION" --size "$IN_SIZE"
+                --density "$IN_DENSITY" --cold-runs "$IN_COLD_RUNS" --out bench-results)
+          [ -n "$IN_REGION" ] && args+=(--region "$IN_REGION")
+          python benches/do-bench.py "${args[@]}"
+
+      # do-bench.py destroys its droplet, also on failure; this catches a run
+      # that was killed first. It deletes only droplets tagged amoeba-bench
+      # (the nightly e2e's are tagged amoeba-e2e).
+      - name: Sweep leftover benchmark droplets
+        if: always()
+        env:
+          DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os
+          import requests
+
+          API = "https://api.digitalocean.com/v2"
+          headers = {"Authorization": f"Bearer {os.environ['DIGITALOCEAN_TOKEN']}"}
+          try:
+              resp = requests.get(f"{API}/droplets", params={"tag_name": "amoeba-bench", "per_page": 200},
+                                  headers=headers, timeout=30)
+              resp.raise_for_status()
+          except requests.RequestException as e:
+              raise SystemExit(f"Could not list droplets, skipping sweep: {e}")
+          droplets = resp.json().get("droplets", [])
+          if not droplets:
+              print("No leftover benchmark droplets")
+          for d in droplets:
+              r = requests.delete(f"{API}/droplets/{d['id']}", headers=headers, timeout=30)
+              print(f"Droplet {d['id']} ({d['name']}): {'deleted' if r.status_code == 204 else r.status_code}")
+          PY
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bench-results
+          path: bench-results
+          if-no-files-found: ignore
+          retention-days: 90
