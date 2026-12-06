@@ -50,6 +50,7 @@ Out of scope:
 ## How Amoeba is hardened
 
 This is a summary. `lat.md/` has the design notes and the tests that cover each point.
+`lat.md/security-classes.md` lists the attack classes seen against MCP gateways (SSRF, tool poisoning, prompt-injection exfiltration, token passthrough, identity replay, DNS rebinding, OverReach), what stops each in Amoeba and what is left open, with one test per class in `tests/security_classes.rs`.
 
 - **Fails closed.** A missing signing secret, a missing upstream credential, or a service without permissions means refusal, never a default.
 - **Short-lived, scoped tokens.** Console tokens last an hour by default and can be revoked by `jti`; the list survives restarts. OAuth access tokens work on one service only, use PKCE `S256`, and come with rotating refresh tokens. Reusing a refresh token revokes the whole connection.

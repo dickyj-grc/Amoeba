@@ -217,21 +217,31 @@ pub async fn git_pinning_args(raw: &str) -> Result<Vec<String>, GuardError> {
     ])
 }
 
-/// Fetches `raw` with every check above and returns the body.
-pub async fn fetch(raw: &str, limits: &Limits) -> Result<Vec<u8>, GuardError> {
-    let url = check_url(raw, limits)?;
-    let addr = resolve_public(&url).await?;
-    let host = url.host_str().unwrap_or_default().to_string();
-    let client = reqwest::Client::builder()
+/// A client that connects to `host` only at `addr`, the address that was
+/// checked, and never resolves it again: a DNS answer that changes between
+/// the check and the connection cannot move it.
+pub fn pinned_client(
+    host: &str,
+    addr: SocketAddr,
+    limits: &Limits,
+) -> Result<reqwest::Client, GuardError> {
+    reqwest::Client::builder()
         .https_only(true)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(limits.timeout)
         .connect_timeout(limits.timeout)
-        // Connect to the address that was checked, whatever DNS says now.
-        .resolve(&host, addr)
+        .resolve(host, addr)
         .build()
-        .map_err(|e| GuardError::Fetch(e.to_string()))?;
+        .map_err(|e| GuardError::Fetch(e.to_string()))
+}
+
+/// Fetches `raw` with every check above and returns the body.
+pub async fn fetch(raw: &str, limits: &Limits) -> Result<Vec<u8>, GuardError> {
+    let url = check_url(raw, limits)?;
+    let addr = resolve_public(&url).await?;
+    let host = url.host_str().unwrap_or_default().to_string();
+    let client = pinned_client(&host, addr, limits)?;
     let mut response = client
         .get(url)
         .header(reqwest::header::ACCEPT, "application/json")
