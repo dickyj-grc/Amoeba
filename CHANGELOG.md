@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.1.10 — 2026-12-06
+
+Per-app startup timeouts for slow apps such as Stirling PDF, MCP 2026-07-28 with confirm before write, and a Connect card for any AI client.
 
 ### Upgrade notes
+
+- **Reinstall slow library apps** (such as `stirling-pdf`) from the library to pick up their `startup_timeout_seconds`; an app installed before this release keeps the 30 s default.
 
 - **Risky calls now ask instead of refusing** for MCP 2026-07-28 clients that support elicitation: a call the flow guard would refuse, or a tool marked `confirm: true`, is put to the user. Set `AMOEBA_CONFIRM=refuse` to keep refusing them.
 - **Local AI clients may register for OAuth sign-in by default** when every callback is on `localhost`, `127.0.0.1` or `[::1]` (`[oauth] loopback_client_registration`). Loopback callbacks may use any port (RFC 8252).
@@ -20,6 +24,11 @@
 
 - **`placement.startup_timeout_seconds`** sets how long a start waits for an app's port (default 30 s). Stirling PDF sets 600 s; before, it answered 503 "nothing answered on port 8080" while still booting.
 - **The console shows "Starting 1:23 of 10:00"** for a start in flight, instead of Idle, and marks slow apps in the library.
+
+### Fixes
+
+- **jsonwebtoken 12**, which uses rsa 0.10, fixing GHSA-c38w-74pg-36hr (Marvin timing attack in rsa 0.9).
+- **Quick start smoke test** expects a Use apps token to keep `admin` and the admin API to answer it 403, matching 0.1.9.
 
 ## 0.1.9 — 2026-12-04
 
