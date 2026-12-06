@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Benchmarks
+
+- **`benches/run.sh`** benchmarks Amoeba in front of the reference MCP server on any Linux host: ready time, idle and peak memory, latency and throughput on `/v1/<app>/mcp`, `/mcp` and `/mcp/hub`, cold starts, and the memory of many sleeping apps. It writes `results.md` to publish, `results.json` and the raw output.
+- **On DigitalOcean**: `benches/do-bench.py`, or the on-demand *Benchmark on DigitalOcean* workflow with the nightly e2e's token, runs it on a fresh 2 vCPU / 4 GB droplet and destroys it afterwards.
+- **`docker-compose.quickstart.yml` passes `AMOEBA_RATE_LIMIT_PER_MINUTE` through** (unset keeps the default of 600).
+
 ## 0.1.10 — 2026-12-06
 
 Per-app startup timeouts for slow apps such as Stirling PDF, MCP 2026-07-28 with confirm before write, and a Connect card for any AI client.

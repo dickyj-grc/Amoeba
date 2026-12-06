@@ -5,6 +5,7 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[deploy]] — Console deploy flow and building images from a Git repo or Dockerfile on the Amoeba host.
 - [[release]] — Release pipeline: multi-arch signed images, static binaries on the GitHub release, and the install scripts.
 - [[e2e]] — How the nightly DigitalOcean e2e picks the commit and orchestrator image it tests.
+- [[bench]] — Benchmarks: latency, throughput, memory, cold starts and density against the reference MCP server, locally or on a DigitalOcean droplet, with a report to publish.
 - [[dev]] — Running Amoeba locally with `scripts/dev.sh`: native mode on macOS with Apple containers, or Docker Compose.
 - [[oauth]] — Amoeba as its own OAuth server: one-URL sign-in for ChatGPT and Claude, per-service tokens, connected apps.
 - [[users]] — Managing users and roles from the console: listing, what each can reach, and the rules that prevent lockout.
