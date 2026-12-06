@@ -34,6 +34,8 @@ services:
       # Each app gets a network shared only with this container, which joins it.
       - AMOEBA_SELF_CONTAINER=amoeba
       - RUST_LOG=info
+      # Requests per caller per app per minute (default 600; 0 turns it off).
+      - AMOEBA_RATE_LIMIT_PER_MINUTE=${AMOEBA_RATE_LIMIT_PER_MINUTE:-}
     ports:
       - "8080:8080"
     volumes:

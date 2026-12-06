@@ -1,0 +1,20 @@
+api_version: v1
+name: everything
+description: "Reference MCP everything server (echo and other test tools), for benchmarks."
+author: Amoeba benchmarks
+app:
+  type: image
+  # Built by benches/run.sh from benches/everything/Dockerfile. Amoeba does
+  # not pull an image it already has.
+  image: amoeba-bench/everything:local
+placement:
+  port: 3001
+  cooldown_seconds: 3600
+permissions:
+  read: [admin, mcp:everything]
+  add: [admin, mcp:everything]
+  delete: [admin, mcp:everything]
+interface:
+  type: mcp
+  path: /mcp
+  summary: "Echo and other reference test tools."

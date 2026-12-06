@@ -89,8 +89,12 @@ class DigitalOceanClient:
         region: str | None = None,
         size: str | None = None,
         image: str | None = None,
+        tags: list[str] | None = None,
     ) -> int:
         """Create the droplet and return its ID.
+
+        `tags` defaults to amoeba-e2e, which the nightly's sweep deletes;
+        other users (the benchmark) pass their own so the sweep spares them.
 
         DigitalOcean answers 422 when a region can't take the size right now,
         which made nightlies fail intermittently. On a 422 the next region in
@@ -112,7 +116,7 @@ class DigitalOceanClient:
                 "backups": False,
                 "ipv6": False,
                 "monitoring": False,
-                "tags": ["amoeba-e2e"],
+                "tags": tags or ["amoeba-e2e"],
             }
             resp = self.session.post(f"{DO_API}/droplets", json=payload)
             if resp.status_code == 422:
