@@ -266,8 +266,9 @@ if [ "$DENSITY" -gt 0 ]; then
   done
   step "density: wait until all $DENSITY are asleep"
   ADMIN="$(login)"
+  # Amoeba stops idle apps one at a time, so allow a few seconds each.
   for name in "${NAMES[@]}"; do
-    wait_state "$name" '.runtime.running == false' 120
+    wait_state "$name" '.runtime.running == false' $((120 + 10 * DENSITY))
   done
   wait_state everything '.runtime.running == false' 90
   quiet density-asleep 20

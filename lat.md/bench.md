@@ -28,6 +28,8 @@ The server is `@modelcontextprotocol/server-everything`, built into a local imag
 
 It is installed from `benches/everything/amoeba.yaml` as a package in the default sandbox. Amoeba does not pull an image it already has.
 
+The image runs the server under `tini`. Node as process 1 ignores SIGTERM, so each stop waited out Docker's 10 s timeout, and [[src/lifecycle/reaper.rs#spawn_reaper_thread]] stops idle apps one at a time: 21 apps took over 200 s to fall asleep and the density wait timed out. The wait now also grows with the number of apps.
+
 ### Rate limits off
 
 The run starts the gateway with `AMOEBA_RATE_LIMIT_PER_MINUTE=0`; the default 600 calls a minute per caller would cap every throughput run.
