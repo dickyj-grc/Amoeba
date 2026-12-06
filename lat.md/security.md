@@ -4,13 +4,13 @@ lat:
 ---
 # Security
 
-Cross-cutting safeguards that more than one feature relies on.
+Cross-cutting safeguards that more than one feature relies on. [[security-classes]] maps the attack classes they answer.
 
 ## URL guard
 
 Any URL someone else chose is fetched through one guard, so a client, manifest or request cannot point the gateway at its own network or cloud metadata.
 
-[[src/net/url_guard.rs#fetch]] allows HTTPS only, no credentials or fragment, an optional host allow list, and refuses the URL if any resolved address is not public ([[src/net/url_guard.rs#is_public_ip]]). It connects to the address it checked, so a DNS answer that changes in between cannot slip through, and it follows no redirects, uses no proxy, times out after 5 seconds and stops at 64 KB by default.
+[[src/net/url_guard.rs#fetch]] allows HTTPS only, no credentials or fragment, an optional host allow list, and refuses the URL if any resolved address is not public ([[src/net/url_guard.rs#is_public_ip]]). It connects to the address it checked ([[src/net/url_guard.rs#pinned_client]]), so a DNS answer that changes in between cannot slip through, and it follows no redirects, uses no proxy, times out after 5 seconds and stops at 64 KB by default.
 
 ### Private addresses are refused
 

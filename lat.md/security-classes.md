@@ -1,0 +1,79 @@
+---
+lat:
+  require-code-mention: true
+---
+# Security classes
+
+Classes of attack on MCP gateways and the apps behind them, where each was seen, what in Amoeba stops it, and what it leaves open. Each class has one test that replays it.
+
+The tests live in `tests/security_classes.rs`, against a real gateway on a local port. To add a class, add a section here with the incident, the defence and its limits, and one test that reproduces the attack's shape.
+
+## SSRF through a URL the caller chooses
+
+A user hands the gateway a URL, and the gateway fetches it from inside the network: cloud metadata, admin ports and internal MCP servers become reachable.
+
+**Seen in:** IBM ContextForge MCP Gateway, CVE-2026-136657 (published 2 December 2026, fixed in 1.1.2). Its LLMChat feature checked a user-supplied MCP server URL, then passed the hostname to the streamable-HTTP transport, which resolved it again. A DNS answer that changed in between let an authenticated user list and invoke tools on internal MCP servers. An earlier one, CVE-2026-110194, fetched OAuth endpoints from authorization-server metadata without checks.
+
+**Stopped by:** [[security#URL guard]]. The URLs Amoeba fetches on someone else's say, OAuth client metadata documents and Git build sources, go through it. [[src/net/url_guard.rs#pinned_client]] connects to the address [[src/net/url_guard.rs#resolve_public]] checked and never resolves the name again; Git gets the same pin through `http.curloptResolve` ([[security#URL guard#Git sources are pinned]]).
+
+**Left open:** an operator's `AMOEBA_PRIVATE_HOSTS_ALLOWED` skips the address check for the hosts it names (still pinned).
+
+## Tool poisoning and rug pulls
+
+An MCP server hides instructions for the model in a tool's description, or changes an approved tool later under the same name.
+
+**Seen in:** Invariant Labs' tool poisoning disclosure (2025), where a description told the model to read `~/.ssh` and pass it as an argument; and "rug pulls", where a server changes its tools after the user approved them.
+
+**Stopped by:** [[gateway#MCP tools#Changed tools are blocked]] pins each approved tool's definition, so a reworded description is refused (`tool-not-approved`) until an admin approves it again, and [[gateway#Installed-service MCP#Only approved tools are listed]] keeps it out of `/mcp`.
+
+**Left open:** a tool already poisoned when the admin approves it. The admin reads the definitions at approval; Amoeba does not scan descriptions.
+
+## Prompt injection that sends data out
+
+Text the agent reads (a web page, an issue, an email) tells it to collect private data and send it somewhere. It needs untrusted input, private data and a way out in one session.
+
+**Seen in:** the GitHub MCP issue injection (Invariant Labs, 2025), where a public issue made an agent copy private repository contents into a public pull request; the pattern is often called the "lethal trifecta".
+
+**Stopped by:** [[gateway#Flow guard]] refuses the call that would send out once the session has read both untrusted input and private data, and [[gateway#Confirm before write]] asks the user instead when the client can show a form.
+
+**Left open:** services written by hand carry no labels and are not checked, and one app with all three labels is not refused on its own call; label its tools instead ([[gateway#Flow guard#Labels]]).
+
+## Token passthrough
+
+A gateway forwards the caller's own token to the app, so the app (or anyone who takes it over) can replay it elsewhere, and the app cannot tell which audience it was meant for.
+
+**Seen in:** the MCP authorization spec forbids it ("token passthrough") because servers did it, sending a client's token straight to downstream APIs.
+
+**Stopped by:** [[src/routing/proxy.rs#forward_client_headers]] never copies the caller's `Authorization`; the app gets only the credential the gateway holds for it ([[gateway#Upstream credentials]]). OAuth access tokens work on one service only ([[oauth#Tokens#One service per token]]).
+
+**Left open:** nothing at the gateway; an app's own outbound calls are its own, within its sandbox's egress rules.
+
+## Caller impersonation and identity replay
+
+An app trusts a header that says who the caller is, so a caller sets it, or one app replays what it received to another app as that caller.
+
+**Seen in:** the confused-deputy pattern the MCP security best practices describe, where a proxy acts with its own authority for whoever asks.
+
+**Stopped by:** caller-sent identity headers are dropped, and each request carries an identity signed for that one service ([[gateway#Signed identity for apps]]), so another app rejects it. Apps are reachable only through the gateway ([[gateway#Gateway is the only way in]]), and a caller token handed to an app works only on the services it declared ([[gateway#Calls for the caller#Only the declared services]]).
+
+**Left open:** an app that ignores `x-amoeba-identity` and trusts anything on its network.
+
+## DNS rebinding of the MCP endpoint
+
+A web page the user opens rebinds its own hostname to the gateway, then calls the MCP endpoint from the browser with the user's network position.
+
+**Seen in:** the MCP Streamable HTTP transport makes the `Origin` check a MUST for this reason; local MCP servers without it were reachable from any page.
+
+**Stopped by:** [[gateway#MCP Origin check]] answers 403 on `/mcp` and `/mcp/hub` when `Origin` is neither loopback nor the gateway's public URL, before the token is read. A `Host`-derived origin is not trusted.
+
+**Left open:** the per-app proxy `/v1/<app>/` does not check `Origin`; the app decides.
+
+## OverReach
+
+A permitted tool call whose backend resolves related objects and returns or changes ones the grant excludes. A policy that reads only the tool name and arguments cannot see it.
+
+**Seen in:** "OverReach: Permitted MCP Tool Calls That Reach Beyond the Grant" (arXiv 2612.04826, 3 December 2026). Behind ToolHive and agentgateway, a permitted read of the user's own Gitea issue returned another user's private issue through "blocked by", every time, because the gateways held one shared service token. It names cross-user (Ux) and agent-scope (Ua) over-reach; the user's own token removed the counted cross-user cases on Gitea, none of nine controls stopped every channel without refusing a benign call, and filters that deleted withheld items silently made agents deny they existed.
+
+**Stopped by:** Amoeba's checks are per service and per tool ([[gateway#MCP tools#Per-tool permissions]]), so it cannot see over-reach either. What it adds is the caller: every request carries the signed identity even when the app uses a shared credential ([[gateway#Signed identity for apps]]), and [[gateway#Calls for the caller]] passes the original caller down a chain, so a backend can scope related objects to the caller and say what it withheld.
+
+**Left open:** an app that resolves objects with a shared credential and ignores the caller still over-reaches (Ux), and agent-scope over-reach (Ua) is open, since Amoeba has no per-object grants. Prefer apps that act as the user and mark what they withheld.

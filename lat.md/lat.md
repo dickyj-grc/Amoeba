@@ -10,6 +10,7 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[oauth]] — Amoeba as its own OAuth server: one-URL sign-in for ChatGPT and Claude, per-service tokens, connected apps.
 - [[users]] — Managing users and roles from the console: listing, what each can reach, and the rules that prevent lockout.
 - [[security]] — Shared safeguards, such as the URL guard for fetching URLs others chose.
+- [[security-classes]] — Attack classes on MCP gateways (SSRF, tool poisoning, OverReach and more): the incident, Amoeba's defence, what is left open, one test each.
 - [[database]] — The database service: approved tables and queries over PostgreSQL with per-role column masking, guardrails and MCP tools.
 - [[ops]] — Running a gateway for real: encrypted backup and restore of its state, and `amoeba-admin doctor`.
 - [[conformance]] — The official MCP conformance suite in CI against `/mcp` and `/mcp/hub`: baseline, auth proxy, published results.
