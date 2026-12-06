@@ -1,0 +1,19 @@
+{
+  "date": "2026-12-06T09:05:47Z",
+  "commit": "cac4299",
+  "amoeba_version": "0.1",
+  "gateway_image": "ghcr.io/dickyj-grc/amoeba:0.1",
+  "gateway_image_cached": false,
+  "everything_version": "2.4.1",
+  "mcp_client": "2.3.0",
+  "host": {
+    "cpu": "DO-Regular",
+    "cpus": 2,
+    "memory_mb": 3915,
+    "os": "Ubuntu 24.04.5 LTS",
+    "kernel": "6.8.0-149-generic",
+    "docker": "29.10.1"
+  },
+  "cold_runs": 10,
+  "density_apps": 20
+}

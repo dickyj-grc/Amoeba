@@ -1,0 +1,9 @@
+id,gateway,measured_by,ready_s,idle_mb,peak_mb,median_ms,calls_per_s,direct_median_ms,direct_calls_per_s
+amoeba-proxy,Amoeba 0.1 /v1/<app>/mcp,Amoeba benchmark (6 Dec 2026),9.3,1.8,3.5,13.29,123.3,11.9,151.3
+amoeba-mcp,Amoeba 0.1 /mcp,Amoeba benchmark (6 Dec 2026),9.3,1.8,3.1,8.74,193.4,11.9,151.3
+amoeba-hub,Amoeba 0.1 /mcp/hub,Amoeba benchmark (6 Dec 2026),9.3,1.8,3.3,16.66,79.7,11.9,151.3
+agentgateway,agentgateway 1.7.0,Geekflare (30 Oct 2026),5,9,16,6.1,305,5.7,373
+docker,Docker MCP Gateway 0.44.3,Geekflare (30 Oct 2026),5,11,245,4.6,276,5.7,373
+toolhive,ToolHive 0.59.0,Geekflare (30 Oct 2026),10,654,654,13.4,154,5.7,373
+mcphub,MCPHub 1.1.14,Geekflare (30 Oct 2026),31,121,274,14.6,98,5.7,373
+contextforge,ContextForge 1.1.0,Geekflare (30 Oct 2026),29,847,1345,47.5,25,5.7,373

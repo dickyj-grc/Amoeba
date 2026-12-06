@@ -1,0 +1,297 @@
+<meta name='dash-one-writer'>
+<meta name='dash-form' content='freeform'>
+<style>
+.ab { display: grid; gap: var(--cds-gap-xl); max-width: 1100px; }
+.ab-title { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); margin: 0; }
+.ab-lede { color: var(--color-fg-muted); margin: var(--cds-gap-xs) 0 0; max-width: 72ch; }
+.ab-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: var(--cds-gap-md); }
+.ab-card { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-lg); }
+.ab-card h3 { font-size: var(--cds-font-size-caption); font-weight: var(--cds-font-weight-medium); color: var(--color-fg-muted); margin: 0 0 var(--cds-gap-xs); }
+.ab-big { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); font-variant-numeric: tabular-nums; }
+.ab-sub { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); margin: var(--cds-gap-xs) 0 0; }
+.ab-good { color: var(--color-ok); }
+.ab-bad { color: var(--color-bad); }
+.ab h2 { font-size: var(--cds-font-size-heading); font-weight: var(--cds-font-weight-medium); margin: 0 0 var(--cds-gap-xs); }
+.ab-note { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); margin: 0 0 var(--cds-gap-sm); max-width: 80ch; }
+.ab-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--cds-gap-lg); }
+.ab-chart { position: relative; min-height: 240px; }
+.ab-chart svg { display: block; width: 100%; overflow: visible; }
+.ab-chart text { font-size: var(--cds-font-size-caption); fill: var(--cds-text-secondary); }
+.ab-chart .ab-lab { fill: var(--color-fg); }
+.ab-tip { position: absolute; pointer-events: none; background: var(--cds-surface-popover); border: 1px solid var(--cds-border); box-shadow: var(--cds-shadow-popover); border-radius: var(--cds-radius); padding: var(--cds-pad-xs) var(--cds-pad-sm); font-size: var(--cds-font-size-caption); white-space: nowrap; z-index: 2; }
+.ab-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--cds-gap-lg); }
+.ab-cols ul { margin: 0; padding-left: 1.2em; display: grid; gap: var(--cds-gap-sm); }
+.ab-wrap { overflow-x: auto; }
+.ab-table { border-collapse: collapse; width: 100%; font-size: var(--cds-font-size-caption); font-variant-numeric: tabular-nums; }
+.ab-table th, .ab-table td { padding: var(--cds-pad-xs) var(--cds-pad-sm); border-bottom: 1px solid var(--color-border-line); text-align: right; white-space: nowrap; }
+.ab-table th:first-child, .ab-table td:first-child, .ab-table th:nth-child(2), .ab-table td:nth-child(2) { text-align: left; }
+.ab-table th { font-weight: var(--cds-font-weight-medium); color: var(--color-fg-muted); }
+.ab-table tr.ab-us td { font-weight: var(--cds-font-weight-medium); }
+.ab details { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.ab details summary { cursor: pointer; color: var(--color-fg); }
+.ab details ul { padding-left: 1.2em; display: grid; gap: var(--cds-gap-xs); max-width: 85ch; }
+</style>
+
+<div class='ab'>
+  <header id='summary'>
+    <h1 class='ab-title'>Amoeba against other MCP gateways</h1>
+    <p class='ab-lede'>Amoeba's per-app proxy adds about as little latency as the fastest gateway measured (<span data-draw='v' class='dash-skeleton' data-source='ratios' data-field='latency_vs_direct' data-where='id=amoeba-proxy' data-fmt='x'>—</span> the direct time, against agentgateway's <span data-draw='v' class='dash-skeleton' data-source='ratios' data-field='latency_vs_direct' data-where='id=agentgateway' data-fmt='x'>—</span>) and needs the least memory, <span data-draw='v' class='dash-skeleton' data-source='gateways' data-field='peak_mb' data-where='id=amoeba-proxy' data-fmt='mb'>—</span> at peak. Its weak spots are the hub path and the wait for a sleeping app to start.</p>
+  </header>
+
+  <section class='ab-tiles' id='headline'>
+    <div class='ab-card' id='tile-memory'>
+      <h3>Gateway memory, idle</h3>
+      <div class='ab-big'><span data-draw='v' class='dash-skeleton' data-source='gateways' data-field='idle_mb' data-where='id=amoeba-proxy' data-fmt='mb'>—</span></div>
+      <p class='ab-sub'>Next lightest: agentgateway at <span data-draw='v' class='dash-skeleton' data-source='gateways' data-field='idle_mb' data-where='id=agentgateway' data-fmt='mb'>—</span></p>
+    </div>
+    <div class='ab-card' id='tile-latency'>
+      <h3>Proxy latency vs calling the server directly</h3>
+      <div class='ab-big'><span data-draw='v' class='dash-skeleton' data-source='ratios' data-field='latency_vs_direct' data-where='id=amoeba-proxy' data-fmt='x'>—</span></div>
+      <p class='ab-sub'>agentgateway <span data-draw='v' class='dash-skeleton' data-source='ratios' data-field='latency_vs_direct' data-where='id=agentgateway' data-fmt='x'>—</span>, ToolHive <span data-draw='v' class='dash-skeleton' data-source='ratios' data-field='latency_vs_direct' data-where='id=toolhive' data-fmt='x'>—</span> (lower is better)</p>
+    </div>
+    <div class='ab-card' id='tile-density'>
+      <h3>21 apps installed, all asleep</h3>
+      <div class='ab-big ab-good'><span data-draw='v' class='dash-skeleton' data-source='amoeba_memory' data-field='memory_mb' data-where='id=density-asleep' data-fmt='mb'>—</span></div>
+      <p class='ab-sub'>All awake: <span data-draw='v' class='dash-skeleton' data-source='amoeba_memory' data-field='memory_mb' data-where='id=density-awake' data-fmt='mb'>—</span>, about <span data-draw='v' class='dash-skeleton' data-source='density' data-field='per_app_mb' data-row='0' data-fmt='mb'>—</span> per app</p>
+    </div>
+    <div class='ab-card' id='tile-cold'>
+      <h3>Cold start, first call after sleeping</h3>
+      <div class='ab-big ab-bad'><span data-draw='v' class='dash-skeleton' data-source='cold_stats' data-field='p50_s' data-row='0' data-fmt='s'>—</span></div>
+      <p class='ab-sub'>Typical (p50) over <span data-draw='v' class='dash-skeleton' data-source='cold_stats' data-field='runs' data-row='0' data-fmt='n'>—</span> runs; slowest 5% <span data-draw='v' class='dash-skeleton' data-source='cold_stats' data-field='p95_s' data-row='0' data-fmt='s'>—</span>. Always-on gateways don't pay this.</p>
+    </div>
+  </section>
+
+  <section id='memory'>
+    <h2>Peak memory while handling calls</h2>
+    <p class='ab-note'>The gateway's own container, on a log scale. Amoeba is the gateway alone; the app it runs is counted separately below.</p>
+    <div class='ab-chart' data-draw='memchart' data-source='gateways'></div>
+  </section>
+
+  <section id='speed'>
+    <h2>Speed compared with calling the server directly</h2>
+    <p class='ab-note'>Each gateway divided by the no-gateway baseline on its own machine, since Amoeba's droplet was about half as fast as Geekflare's. At 1× the gateway costs nothing.</p>
+    <div class='ab-charts'>
+      <div>
+        <h3 class='ab-note'>Median call time, × direct (lower is better)</h3>
+        <div class='ab-chart' data-draw='latchart' data-source='ratios'></div>
+      </div>
+      <div>
+        <h3 class='ab-note'>Calls per second, × direct (higher is better)</h3>
+        <div class='ab-chart' data-draw='thrchart' data-source='ratios'></div>
+      </div>
+    </div>
+  </section>
+
+  <section class='ab-cols' id='verdict'>
+    <div class='ab-card' id='strengths'>
+      <h2>Strengths</h2>
+      <ul>
+        <li><b>Memory.</b> <span data-draw='v' class='dash-skeleton' data-source='gateways' data-field='idle_mb' data-where='id=amoeba-proxy' data-fmt='mb'>—</span> idle and <span data-draw='v' class='dash-skeleton' data-source='gateways' data-field='peak_mb' data-where='id=amoeba-proxy' data-fmt='mb'>—</span> at peak, against <span data-draw='v' class='dash-skeleton' data-source='gateways' data-field='peak_mb' data-where='id=agentgateway' data-fmt='mb'>—</span> for agentgateway, the next lightest.</li>
+        <li><b>Sleeping apps cost almost nothing.</b> 21 apps asleep take <span data-draw='v' class='dash-skeleton' data-source='amoeba_memory' data-field='memory_mb' data-where='id=density-asleep' data-fmt='mb'>—</span> with the gateway; awake they take <span data-draw='v' class='dash-skeleton' data-source='amoeba_memory' data-field='memory_mb' data-where='id=density-awake' data-fmt='mb'>—</span>. No other gateway here puts apps to sleep.</li>
+        <li><b>The per-app proxy is as quick as the best.</b> <span data-draw='v' class='dash-skeleton' data-source='ratios' data-field='latency_vs_direct' data-where='id=amoeba-proxy' data-fmt='x'>—</span> latency and <span data-draw='v' class='dash-skeleton' data-source='ratios' data-field='throughput_vs_direct' data-where='id=amoeba-proxy' data-fmt='x'>—</span> throughput, close to agentgateway's <span data-draw='v' class='dash-skeleton' data-source='ratios' data-field='latency_vs_direct' data-where='id=agentgateway' data-fmt='x'>—</span> and <span data-draw='v' class='dash-skeleton' data-source='ratios' data-field='throughput_vs_direct' data-where='id=agentgateway' data-fmt='x'>—</span>.</li>
+        <li><b>/mcp holds up under load,</b> at <span data-draw='v' class='dash-skeleton' data-source='gateways' data-field='calls_per_s' data-where='id=amoeba-mcp' data-fmt='n'>—</span> calls/s while checking permissions, approved tools and the flow guard on every call.</li>
+        <li><b>Ready in <span data-draw='v' class='dash-skeleton' data-source='gateways' data-field='ready_s' data-where='id=amoeba-proxy' data-fmt='s'>—</span></b>, image download and app install included: level with ToolHive, about 3× faster than MCPHub and ContextForge.</li>
+      </ul>
+    </div>
+    <div class='ab-card' id='weaknesses'>
+      <h2>Weaknesses</h2>
+      <ul>
+        <li><b>The hub path is the slowest of the three:</b> <span data-draw='v' class='dash-skeleton' data-source='ratios' data-field='latency_vs_direct' data-where='id=amoeba-hub' data-fmt='x'>—</span> latency, <span data-draw='v' class='dash-skeleton' data-source='ratios' data-field='throughput_vs_direct' data-where='id=amoeba-hub' data-fmt='x'>—</span> throughput. It opens a new session on the app for every call, so the app's memory also grew during that run.</li>
+        <li><b>A sleeping app makes its first caller wait</b> <span data-draw='v' class='dash-skeleton' data-source='cold_stats' data-field='p50_s' data-row='0' data-fmt='s'>—</span> while it starts.</li>
+        <li><b>Slower to be ready than agentgateway and Docker MCP Gateway</b> (<span data-draw='v' class='dash-skeleton' data-source='gateways' data-field='ready_s' data-where='id=amoeba-proxy' data-fmt='s'>—</span> against <span data-draw='v' class='dash-skeleton' data-source='gateways' data-field='ready_s' data-where='id=agentgateway' data-fmt='s'>—</span>), partly because it signs in and installs the app through its API.</li>
+        <li><b>The default rate limit caps a busy agent</b> at 600 calls a minute per user per app, and the hub has a limit of its own. The benchmark turned limits off.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section id='table'>
+    <h2>All results</h2>
+    <p class='ab-note'>Amoeba's rows come from its own benchmark on a 2 vCPU / 4 GB DigitalOcean droplet; the others are Geekflare's published numbers, as quoted.</p>
+    <div class='ab-wrap'>
+      <table class='ab-table' data-source='gateways' data-row-key='id'>
+        <thead><tr>
+          <th data-field='gateway'>Gateway</th>
+          <th data-field='measured_by'>Measured by</th>
+          <th data-field='ready_s'>Ready in (s)</th>
+          <th data-field='idle_mb'>Idle (MB)</th>
+          <th data-field='peak_mb'>Peak (MB)</th>
+          <th data-field='median_ms'>Median call (ms)</th>
+          <th data-field='calls_per_s'>Calls/s</th>
+          <th data-source='ratios' data-field='latency_vs_direct'>Latency × direct</th>
+          <th data-source='ratios' data-field='throughput_vs_direct'>Throughput × direct</th>
+        </tr></thead>
+        <tbody data-draw='table'></tbody>
+      </table>
+    </div>
+  </section>
+
+  <details id='caveats'>
+    <summary>How these were measured, and what limits the comparison</summary>
+    <ul>
+      <li>Amoeba: one run of benches/run.sh at commit cac4299, image 0.1, on a fresh 2 vCPU / 4 GB Ubuntu 24.04 droplet. Others: Geekflare's article (tested 30 Oct 2026), also a 2 vCPU / 4 GB droplet.</li>
+      <li>The machines differ: with no gateway, Amoeba's droplet measured <span data-draw='v' class='dash-skeleton' data-source='gateways' data-field='direct_median_ms' data-where='id=amoeba-proxy' data-fmt='ms'>—</span> and <span data-draw='v' class='dash-skeleton' data-source='gateways' data-field='direct_calls_per_s' data-where='id=amoeba-proxy' data-fmt='n'>—</span> calls/s, Geekflare's <span data-draw='v' class='dash-skeleton' data-source='gateways' data-field='direct_median_ms' data-where='id=agentgateway' data-fmt='ms'>—</span> and <span data-draw='v' class='dash-skeleton' data-source='gateways' data-field='direct_calls_per_s' data-where='id=agentgateway' data-fmt='n'>—</span>. Compare the ratios, not the raw times.</li>
+      <li>Every figure is from one run. Running agentgateway and Docker MCP Gateway on the same droplet, several times, would make the comparison firm.</li>
+      <li>/mcp beating the direct baseline comes from the test client: the server answers each call as an SSE stream, which the Python client reads more slowly than /mcp's plain JSON. Docker MCP Gateway's ratio may have the same cause.</li>
+      <li>Geekflare counted each gateway with its database; Amoeba keeps its state in files, so its figure is the gateway container alone. Amoeba ran with rate limits off.</li>
+      <li>Latency is the median of 300 echo calls in one session; throughput is 8 sessions for 15 seconds, against the reference MCP everything server.</li>
+    </ul>
+  </details>
+</div>
+
+<script>
+window.abFmt = (x, kind) => {
+  if (kind === 'x') return x.toFixed(2) + '×';
+  if (kind === 'mb') return x + ' MB';
+  if (kind === 's') return x + ' s';
+  if (kind === 'ms') return x + ' ms';
+  return String(x);
+};
+window.abRow = (rows, where, row) => {
+  if (where) {
+    const [k, v] = where.split('=');
+    return rows.find((r) => String(r[k]) === decodeURIComponent(v));
+  }
+  return rows[+(row || 0)];
+};
+const num = (v) => (v === null || v === '' ? NaN : +v);
+
+dash.calc('ratios', {
+  title: 'Gateway vs direct',
+  description: 'The median call time and calls per second of each gateway, divided by the no-gateway baseline measured on the same machine.',
+  inputs: ['gateways'],
+  fn: (gateways) => gateways.map((g) => ({
+    id: g.id,
+    gateway: g.gateway,
+    latency_vs_direct: +(num(g.median_ms) / num(g.direct_median_ms)).toFixed(2),
+    throughput_vs_direct: +(num(g.calls_per_s) / num(g.direct_calls_per_s)).toFixed(2),
+  })),
+});
+
+dash.calc('cold_stats', {
+  title: 'Cold start, p50 and p95',
+  description: 'Median and 95th percentile of the first-call times after the app had gone to sleep, in seconds.',
+  inputs: ['cold_starts'],
+  fn: (cold_starts) => {
+    const t = cold_starts.map((r) => +r.first_call_ms).filter((x) => isFinite(x)).sort((a, b) => a - b);
+    if (!t.length) return [];
+    const p95 = t[Math.max(0, Math.ceil(t.length * 0.95) - 1)];
+    return [{ runs: t.length, p50_s: +(d3.median(t) / 1000).toFixed(2), p95_s: +(p95 / 1000).toFixed(2) }];
+  },
+});
+
+dash.calc('density', {
+  title: 'Memory per awake app',
+  description: 'The memory 21 awake apps add over 21 sleeping ones, divided by 21.',
+  inputs: ['amoeba_memory'],
+  fn: (amoeba_memory) => {
+    const m = (id) => +(amoeba_memory.find((r) => r.id === id) || {}).memory_mb;
+    const per = (m('density-awake') - m('density-asleep')) / 21;
+    return isFinite(per) ? [{ per_app_mb: +per.toFixed(1) }] : [];
+  },
+});
+
+dash.draw('v', (el) => {
+  const d = dash.data(el.dataset.source);
+  if (d.status === 'loading') return;
+  el.classList.remove('dash-skeleton');
+  const row = d.status === 'ok' && Array.isArray(d.data) ? abRow(d.data, el.dataset.where, el.dataset.row) : null;
+  const x = row ? num(row[el.dataset.field]) : NaN;
+  el.textContent = isFinite(x) ? abFmt(x, el.dataset.fmt) : '—';
+});
+</script>
+
+<script>
+// Horizontal bars with a label column, value labels and a tooltip.
+window.abBars = (el, rows, opt) => {
+  el.replaceChildren();
+  const width = el.clientWidth || 320;
+  const bandH = 30;
+  const svg = d3.select(el).append('svg').attr('role', 'img').attr('aria-label', opt.aria);
+  const probe = svg.append('text').attr('class', 'ab-lab');
+  let labelW = 0;
+  rows.forEach((r) => { probe.text(r.label); labelW = Math.max(labelW, probe.node().getComputedTextLength()); });
+  probe.remove();
+  const valueW = 64;
+  const left = Math.min(labelW + 12, width * 0.45);
+  const plotW = Math.max(60, width - left - valueW);
+  const height = rows.length * bandH + 24;
+  svg.attr('height', height).attr('viewBox', `0 0 ${width} ${height}`);
+  const max = d3.max(rows, (r) => r.value) * 1.05;
+  const x = opt.log
+    ? d3.scaleLog().domain([opt.min || 1, max]).range([0, plotW])
+    : d3.scaleLinear().domain([0, Math.max(max, (opt.ref || 0) * 1.1)]).range([0, plotW]);
+  const y = d3.scaleBand().domain(rows.map((r) => r.id)).range([0, rows.length * bandH]).padding(0.25);
+  const g = svg.append('g').attr('transform', `translate(${left},0)`);
+  g.append('g').attr('transform', `translate(0,${rows.length * bandH})`)
+    .call(d3.axisBottom(x).ticks(Math.max(2, Math.floor(plotW / 80)), opt.log ? '~s' : '~g'))
+    .call((a) => a.selectAll('line,path').style('stroke', 'var(--cds-chart-axis)'));
+  if (opt.ref) {
+    g.append('line').attr('x1', x(opt.ref)).attr('x2', x(opt.ref)).attr('y1', 0).attr('y2', rows.length * bandH)
+      .style('stroke', 'var(--cds-chart-reference)').style('stroke-dasharray', '3 3');
+  }
+  svg.append('g').selectAll('text').data(rows).join('text')
+    .attr('class', 'ab-lab').attr('x', left - 8).attr('y', (r) => y(r.id) + y.bandwidth() / 2).attr('dy', '0.35em')
+    .attr('text-anchor', 'end').text((r) => r.label);
+  const tip = d3.select(el).append('div').attr('class', 'ab-tip').style('display', 'none');
+  g.selectAll('rect').data(rows).join('rect')
+    .attr('x', 0).attr('y', (r) => y(r.id)).attr('height', y.bandwidth())
+    .attr('width', (r) => Math.max(1, x(Math.max(r.value, opt.log ? opt.min || 1 : 0))))
+    .style('fill', (r) => (r.us ? dash.colors[0] : 'var(--cds-chart-muted)'))
+    .on('pointerenter pointermove', (ev, r) => {
+      const [px, py] = d3.pointer(ev, el);
+      tip.style('display', null).text(`${r.label}: ${opt.fmt(r.value)}`)
+        .style('left', `${Math.min(px + 12, width - 180)}px`).style('top', `${py - 30}px`);
+    })
+    .on('pointerleave', () => tip.style('display', 'none'));
+  g.selectAll('text.ab-val').data(rows).join('text').attr('class', 'ab-val')
+    .attr('x', (r) => x(Math.max(r.value, opt.log ? opt.min || 1 : 0)) + 6)
+    .attr('y', (r) => y(r.id) + y.bandwidth() / 2).attr('dy', '0.35em').text((r) => opt.fmt(r.value));
+};
+window.abFail = (el, d) => {
+  if (d.status === 'loading') return true;
+  if (d.status !== 'ok') {
+    el.textContent = d.status === 'error' ? 'This chart could not load its data.' : '—';
+    return true;
+  }
+  return false;
+};
+const isUs = (id) => id.startsWith('amoeba');
+
+dash.draw('memchart', (el) => {
+  const d = dash.data('gateways');
+  if (abFail(el, d)) return;
+  const rows = d.data.filter((g) => g.id === 'amoeba-proxy' || !isUs(g.id))
+    .map((g) => ({ id: g.id, label: isUs(g.id) ? 'Amoeba 0.1' : g.gateway, value: +g.peak_mb, us: isUs(g.id) }))
+    .sort((a, b) => a.value - b.value);
+  abBars(el, rows, { log: true, min: 1, fmt: (v) => `${v} MB`, aria: 'Peak memory by gateway, Amoeba lowest' });
+});
+
+const ratioChart = (field, name, sortDir) => (el) => {
+  const d = dash.data('ratios');
+  if (abFail(el, d)) return;
+  const rows = d.data.map((r) => ({ id: r.id, label: r.gateway.replace(' 0.1 ', ' '), value: r[field], us: isUs(r.id) }))
+    .sort((a, b) => sortDir * (a.value - b.value));
+  abBars(el, rows, { ref: 1, fmt: (v) => `${v.toFixed(2)}×`, aria: name });
+};
+dash.draw('latchart', ratioChart('latency_vs_direct', 'Median call time as a multiple of direct, by gateway', 1));
+dash.draw('thrchart', ratioChart('throughput_vs_direct', 'Calls per second as a multiple of direct, by gateway', -1));
+
+dash.draw('table', (tbody) => {
+  const d = dash.data('gateways');
+  const r = dash.data('ratios');
+  if (d.status !== 'ok') return;
+  const ratio = new Map((r.status === 'ok' ? r.data : []).map((x) => [x.id, x]));
+  const cols = ['gateway', 'measured_by', 'ready_s', 'idle_mb', 'peak_mb', 'median_ms', 'calls_per_s'];
+  d3.select(tbody).selectAll('tr').data(d.data, (g) => g.id).join('tr')
+    .attr('data-key', (g) => g.id)
+    .attr('class', (g) => (isUs(g.id) ? 'ab-us' : null))
+    .each(function (g) {
+      const q = ratio.get(g.id) || {};
+      const cells = cols.map((c) => g[c]).concat([
+        q.latency_vs_direct != null ? `${q.latency_vs_direct.toFixed(2)}` : '—',
+        q.throughput_vs_direct != null ? `${q.throughput_vs_direct.toFixed(2)}` : '—',
+      ]);
+      d3.select(this).selectAll('td').data(cells).join('td').text((v) => v);
+    });
+});
+</script>

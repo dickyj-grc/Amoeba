@@ -1,0 +1,184 @@
+
+==> [   0s] preflight
+
+==> [   0s] load client (/root/.cache/amoeba-bench-venv)
+
+==> [  27s] build the everything server image (2.4.1)
+{
+  "date": "2026-12-06T09:05:47Z",
+  "commit": "cac4299",
+  "amoeba_version": "0.1",
+  "gateway_image": "ghcr.io/dickyj-grc/amoeba:0.1",
+  "gateway_image_cached": false,
+  "everything_version": "2.4.1",
+  "mcp_client": "2.3.0",
+  "host": {
+    "cpu": "DO-Regular",
+    "cpus": 2,
+    "memory_mb": 3915,
+    "os": "Ubuntu 24.04.5 LTS",
+    "kernel": "6.8.0-149-generic",
+    "docker": "29.10.1"
+  },
+  "cold_runs": 10,
+  "density_apps": 20
+}
+
+==> [  48s] direct baseline
+{"median_ms": 11.9, "p95_ms": 21.06, "calls_per_s": 151.3, "load_started": 1796547955.3622425, "load_ended": 1796547970.418246}
+
+==> [  71s] ready in: the README one-liner, install the app, first echo
+ Image ghcr.io/dickyj-grc/amoeba:0.1 Pulling 
+ 7bccd5b4451d Pulling fs layer 0B
+ 23033ad1f1d4 Pulling fs layer 0B
+ 55945edaed34 Pulling fs layer 0B
+ 86e393ce18fb Pulling fs layer 0B
+ 881fc932939e Pulling fs layer 0B
+ bdf44d0c582d Pulling fs layer 0B
+ 7bccd5b4451d Downloading 82.16kB
+ 86e393ce18fb Downloading 1.049MB
+ 55945edaed34 Downloading 1.049MB
+ 7bccd5b4451d Download complete 0B
+ 86e393ce18fb Downloading 6.291MB
+ 881fc932939e Downloading 2.097MB
+ 23033ad1f1d4 Downloading 3.146MB
+ 55945edaed34 Download complete 0B
+ 86e393ce18fb Downloading 12.58MB
+ 881fc932939e Download complete 0B
+ 23033ad1f1d4 Downloading 9.437MB
+ 881fc932939e Extracting 1B
+ 86e393ce18fb Downloading 20.97MB
+ bdf44d0c582d Download complete 0B
+ 23033ad1f1d4 Download complete 0B
+ 881fc932939e Extracting 1B
+ 86e393ce18fb Downloading 23.46MB
+ 44136fa355b3 Already exists 0B
+ 881fc932939e Extracting 1B
+ f7016630fdeb Download complete 0B
+ 86e393ce18fb Download complete 0B
+ 881fc932939e Extracting 1B
+ c3ead941d340 Download complete 0B
+ 881fc932939e Extracting 1B
+ 881fc932939e Pull complete 0B
+ bdf44d0c582d Pull complete 0B
+ 86e393ce18fb Extracting 1B
+ 86e393ce18fb Extracting 1B
+ 86e393ce18fb Extracting 1B
+ 86e393ce18fb Extracting 1B
+ 86e393ce18fb Extracting 1B
+ 86e393ce18fb Extracting 1B
+ 86e393ce18fb Extracting 1B
+ 86e393ce18fb Extracting 1B
+ 86e393ce18fb Extracting 1B
+ 86e393ce18fb Pull complete 0B
+ 23033ad1f1d4 Extracting 1B
+ 23033ad1f1d4 Extracting 1B
+ 23033ad1f1d4 Extracting 1B
+ 55945edaed34 Extracting 1B
+ 23033ad1f1d4 Pull complete 0B
+ 7bccd5b4451d Extracting 1B
+ 55945edaed34 Pull complete 0B
+ 7bccd5b4451d Pull complete 0B
+ Image ghcr.io/dickyj-grc/amoeba:0.1 Pulled 
+ Volume amoeba_amoeba-data Creating 
+ Network amoeba-net Creating 
+ Volume amoeba_amoeba-data Created 
+ Network amoeba-net Created 
+ Container amoeba Creating 
+ Container amoeba Created 
+ Container amoeba Starting 
+ Container amoeba Started 
+{
+  "gateway_up_s": 4.5,
+  "ready_in_s": 9.3
+}
+
+==> [  80s] idle, app awake
+
+==> [ 100s] warm: /v1/everything/mcp (proxy)
+{"median_ms": 13.29, "p95_ms": 21.4, "calls_per_s": 123.3, "load_started": 1796548006.6875358, "load_ended": 1796548021.7746367}
+
+==> [ 122s] warm: /mcp
+{"median_ms": 8.74, "p95_ms": 16.34, "calls_per_s": 193.4, "load_started": 1796548027.2058213, "load_ended": 1796548042.2537072}
+
+==> [ 142s] warm: /mcp/hub
+{"median_ms": 16.66, "p95_ms": 24.79, "calls_per_s": 79.7, "load_started": 1796548049.668048, "load_ended": 1796548064.719135}
+
+==> [ 165s] let the app sleep (cooldown 10 s)
+
+==> [ 196s] cold starts x10
+{"first_call_ms": 1835.0}
+{"first_call_ms": 1806.1}
+{"first_call_ms": 1775.8}
+{"first_call_ms": 1727.6}
+{"first_call_ms": 1836.6}
+{"first_call_ms": 1535.8}
+{"first_call_ms": 1458.2}
+{"first_call_ms": 1981.3}
+{"first_call_ms": 1835.3}
+{"first_call_ms": 1575.1}
+
+==> [ 381s] density: install 20 apps
+
+==> [ 428s] density: wait until all 20 are asleep
+
+==> [ 463s] density: wake all 20
+
+==> [ 529s] report
+# Amoeba 0.1 benchmark
+
+2026-12-06T09:05:47Z, commit `cac4299`, image `ghcr.io/dickyj-grc/amoeba:0.1`.
+Host: 2 vCPU, 3915 MB, DO-Regular, Ubuntu 24.04.5 LTS, Docker 29.10.1.
+Backend: `@modelcontextprotocol/server-everything` 2.4.1 over Streamable HTTP; client: Python `mcp` 2.3.0.
+
+## Results
+
+| Path | Ready in | Idle memory | Median call | Calls/s | Peak memory |
+| --- | --- | --- | --- | --- | --- |
+| Direct (no gateway) | – | – | 11.9 ms | 151.3 | – |
+| Amoeba `/v1/everything/mcp` | 9.3 s | 1.8 MB | 13.29 ms | 123.3 | 3.5 MB |
+| Amoeba `/mcp` | 9.3 s | 1.8 MB | 8.74 ms | 193.4 | 3.1 MB |
+| Amoeba `/mcp/hub` | 9.3 s | 1.8 MB | 16.66 ms | 79.7 | 3.3 MB |
+
+Memory is the gateway container alone; the app's own memory is listed below. Ready in runs from the quick-start one-liner on an empty host to the first working `echo` through the gateway, including installing the app.
+
+### Compared with calling the server directly
+
+Ratios hold across machines, unlike absolute numbers.
+
+| Path | Median call | p95 call | Latency vs direct | Throughput vs direct | Peak, gateway + app |
+| --- | --- | --- | --- | --- | --- |
+| `/v1/everything/mcp` | 13.29 ms | 21.4 ms | 1.12× | 0.81× | 58.8 MB |
+| `/mcp` | 8.74 ms | 16.34 ms | 0.73× | 1.28× | 65.9 MB |
+| `/mcp/hub` | 16.66 ms | 24.79 ms | 1.4× | 0.53× | 204.8 MB |
+
+This host's direct baseline: 11.9 ms and 151.3 calls/s (Geekflare's 2 vCPU / 4 GB droplet: 5.7 ms and 373 calls/s). The closer these are, the more directly the numbers above sit beside theirs.
+
+### Scale to zero
+
+| | Memory |
+| --- | --- |
+| Gateway idle, app asleep | 2.6 MB |
+| Gateway idle, app awake | 1.8 MB |
+| Gateway + app, idle and awake | 34.4 MB |
+| Gateway + 21 apps, all asleep | 3.5 MB |
+| Gateway + 21 apps, all awake | 819.5 MB |
+
+Cold start (app asleep to the first `echo` result, new session, 10 runs): p50 1790.9 ms, p95 1981.3 ms.
+
+## Method
+
+- Latency: median of 300 `echo` calls in one session, after one warm-up call. Throughput: 8 sessions calling `echo` for 15 seconds.
+- Paths: `/v1/everything/mcp` is the per-app proxy; `/mcp` is the one endpoint for all apps (tool `everything__echo`); `/mcp/hub` calls through its `call_tool` tool.
+- `/mcp` answers in plain JSON and keeps one session on the app per caller. The server itself answers every call as an SSE stream, which the client parses more slowly, so `/mcp` can come out faster than calling the server directly: the difference is in the client, not less work at the gateway.
+- `/mcp/hub` opens a new session on the app for every `call_tool` (initialize, initialized, then the call), and this server keeps each session, so the app's memory grows during the hub run.
+- The app is installed as a package in the default sandbox. Rate limits are off (`AMOEBA_RATE_LIMIT_PER_MINUTE=0`), since the default 600 calls a minute per caller would cap the throughput runs.
+- The server image is built on the host before timing starts, so "ready in" covers the gateway's download and start, the app install and the first call, but not the server image download.
+- Memory comes from `docker stats`, sampled about once a second. Idle is the median over 20 s without traffic; peak is the highest sample during a path's run.
+- Density installs 20 more copies of the same app with a 10 s idle timeout.
+- Raw output is in `raw/`. Reproduce with `benches/run.sh` (see `benches/README.md`).
+
+
+==> [ 529s] cleanup
+
+==> [ 543s] done: /root/results/2026-12-06-0902-do-s-2vcpu-4gb-cac4299/results.md
