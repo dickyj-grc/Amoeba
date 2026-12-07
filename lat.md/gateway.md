@@ -231,6 +231,12 @@ The gateway records whether it last started or stopped each workload; `running` 
 
 The proxy starts a workload on a fresh activation, and also whenever the gateway knows it stopped it. Without the second case an always-on service (no idle stop) counts as active forever, so after a stop, such as a restart for a settings change, its requests got 502 instead of starting it.
 
+#### Stops do not wait for each other
+
+Each idle app's stop runs on its own task, so an app that ignores SIGTERM, and takes Docker's full stop timeout, does not delay every other app's sleep.
+
+The reaper used to await each stop in turn. With 21 such apps the last one slept about 200 s late; a benchmark found it ([[bench#What one run does#The app under test]]). [[src/lifecycle/reaper.rs#spawn_reaper_thread]] now spawns each stop and keeps a list of the stops still running, so a later sweep skips an app whose stop has not finished instead of stopping it twice.
+
 ### Sleep countdown
 
 The console shows how long an idle running service has before the gateway scales it to zero, so a coming cold start is visible.
