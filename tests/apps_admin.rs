@@ -7,10 +7,10 @@ use amoeba::auth::middleware::{
 };
 use amoeba::auth::revocation::RevocationStore;
 use amoeba::routing::apps_admin::{
-    build_app_image, build_status, cancel_build, get_app_status, get_app_tools, get_library_entry,
-    install_app, install_from_library, issue_service_token, list_apps, list_library,
-    list_service_tokens, revoke_service_token, uninstall_app, update_app_policy,
-    update_app_settings,
+    app_file_history, build_app_image, build_status, cancel_build, delete_app_file, get_app_file,
+    get_app_status, get_app_tools, get_library_entry, install_app, install_from_library,
+    issue_service_token, list_app_files, list_apps, list_library, list_service_tokens,
+    put_app_file, revoke_service_token, uninstall_app, update_app_policy, update_app_settings,
 };
 use amoeba::state::AppState;
 use axum::{
@@ -113,6 +113,12 @@ fn build_app_with(catalog_path: &str, revocation: Option<RevocationStore>) -> Ro
         .route("/library/:id", get(get_library_entry))
         .route("/library/:id/install", post(install_from_library))
         .route("/apps/:name/token", post(issue_service_token))
+        .route("/apps/:name/files", get(list_app_files))
+        .route(
+            "/apps/:name/files/:folder/*path",
+            get(get_app_file).put(put_app_file).delete(delete_app_file),
+        )
+        .route("/apps/:name/file-history", get(app_file_history))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_deploy_access,
@@ -170,6 +176,40 @@ schema:
                 .as_bytes(),
         )
         .unwrap();
+        zip.finish().unwrap();
+    }
+    buf
+}
+
+/// A package with a `/scripts` folder seeded with `run.js`.
+fn package_with_files(name: &str) -> Vec<u8> {
+    let manifest = format!(
+        r#"
+api_version: v1
+name: {name}
+version: 1.0.0
+description: Test app with scripts
+app:
+  type: image
+  image: hello-world:latest
+placement:
+  port: 8080
+  cooldown_seconds: 60
+permissions:
+  read: [admin]
+files:
+  - mount: /scripts
+    seed: scripts
+"#
+    );
+    let mut buf = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        let options: zip::write::FileOptions<()> = zip::write::FileOptions::default();
+        zip.start_file("amoeba.yaml", options).unwrap();
+        zip.write_all(manifest.as_bytes()).unwrap();
+        zip.start_file("scripts/run.js", options).unwrap();
+        zip.write_all(b"console.log('v1')").unwrap();
         zip.finish().unwrap();
     }
     buf
@@ -959,5 +999,114 @@ async fn a_use_token_keeps_admin_but_not_the_admin_api() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+    std::fs::remove_file(&catalog).ok();
+}
+
+fn put_request(uri: &str, token: &str, body: &str) -> Request<Body> {
+    Request::builder()
+        .method("PUT")
+        .uri(uri)
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+// @lat: [[gateway#Personal tokens#Deploy tokens#Deployers change their own app files]]
+#[tokio::test]
+async fn a_deployer_changes_files_only_on_its_own_apps() {
+    let catalog = temp_catalog_path("deployer-files");
+    let app = build_app(&catalog);
+    let admin = token_for("root", &["admin"]);
+    let bob = token_for("bob", &["deployer"]);
+    let eve = token_for("eve", &["deployer"]);
+    let viewer = token_for("vic", &["viewer"]);
+    let pid = std::process::id();
+    let mine = format!("bob-scripts-{pid}");
+    let theirs = format!("ops-scripts-{pid}");
+    let call = |req: Request<Body>| {
+        let app = app.clone();
+        async move { app.oneshot(req).await.unwrap() }
+    };
+    for (token, name) in [(&bob, &mine), (&admin, &theirs)] {
+        let res = call(multipart_install_request(
+            Some(token),
+            &package_with_files(name),
+            "{}",
+        ))
+        .await;
+        assert_eq!(res.status(), StatusCode::CREATED, "{name}");
+    }
+
+    // Bob reads, changes and audits the files of the app he deployed.
+    let files = format!("/admin/apps/{mine}/files");
+    let file = format!("{files}/scripts/run.js");
+    assert_eq!(
+        call(plain_request("GET", &files, &bob)).await.status(),
+        StatusCode::OK
+    );
+    let res = call(put_request(&file, &bob, "console.log('v2')")).await;
+    assert!(res.status().is_success(), "{}", res.status());
+    let res = call(plain_request("GET", &file, &bob)).await;
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&body[..], b"console.log('v2')");
+    let history = json_body(
+        call(plain_request(
+            "GET",
+            &format!("/admin/apps/{mine}/file-history"),
+            &bob,
+        ))
+        .await,
+    )
+    .await;
+    let text = history.to_string();
+    assert!(
+        text.contains("\"bob\""),
+        "the change is recorded as bob's: {text}"
+    );
+
+    // Someone else's app: no reading, writing, deleting or history.
+    let other = format!("/admin/apps/{theirs}/files/scripts/run.js");
+    for req in [
+        plain_request("GET", &format!("/admin/apps/{theirs}/files"), &bob),
+        plain_request("GET", &other, &bob),
+        put_request(&other, &bob, "pwned"),
+        plain_request("DELETE", &other, &bob),
+        plain_request("GET", &format!("/admin/apps/{theirs}/file-history"), &bob),
+        put_request(&file, &eve, "pwned"),
+        put_request(&file, &viewer, "pwned"),
+    ] {
+        let uri = req.uri().to_string();
+        let method = req.method().to_string();
+        assert_eq!(
+            call(req).await.status(),
+            StatusCode::FORBIDDEN,
+            "{method} {uri}"
+        );
+    }
+    // A use token keeps the deployer role but never opens the admin API.
+    let use_token = token_of_kind("bob", &["deployer"], Some("use"));
+    assert_eq!(
+        call(put_request(&file, &use_token, "pwned")).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    // Admins still reach every app's files.
+    assert_eq!(
+        call(put_request(&other, &admin, "console.log('ops')"))
+            .await
+            .status()
+            .is_success(),
+        true
+    );
+
+    for (token, name) in [(&bob, &mine), (&admin, &theirs)] {
+        call(plain_request(
+            "DELETE",
+            &format!("/admin/apps/{name}"),
+            token,
+        ))
+        .await;
+    }
     std::fs::remove_file(&catalog).ok();
 }

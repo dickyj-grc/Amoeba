@@ -204,9 +204,9 @@ The library index carries the value ([[src/apps/library.rs#LibraryEntry]]); [[we
 
 ## App files
 
-Folders Amoeba keeps for an app and mounts read-only into its container: scripts, SQL definitions, prompts. An admin changes them without a rebuild, and each change is recorded.
+Folders Amoeba keeps for an app and mounts read-only into its container: scripts, SQL definitions, prompts. An admin or the app's deployer changes them without a rebuild, and each change is recorded.
 
-The app reads them but cannot change them, so changed logic is an admin's decision, not the app's. [[src/apps/files.rs]] holds the storage, checks and audit log; [[src/apps/manager.rs#AppManager]] ties them to install, uninstall and the admin API.
+The app reads them but cannot change them, so changed logic is a person's decision (an admin's, or the deployer's for its own app), not the app's. [[src/apps/files.rs]] holds the storage, checks and audit log; [[src/apps/manager.rs#AppManager]] ties them to install, uninstall and the admin API.
 
 ### Declaring files
 
@@ -238,7 +238,7 @@ Mounts are set when a container is created, which the hardened setup's socket pr
 
 ### Admin API
 
-Admin-only routes under `/admin/apps/<name>`: `files` lists folders, `files/<folder>/<path>` reads, writes and deletes one file, and `file-history` returns the audit records.
+Routes under `/admin/apps/<name>` for admins and the app's deployer ([[gateway#Personal tokens#Deploy tokens#Deployers change their own app files]]): `files` lists folders, `files/<folder>/<path>` reads, writes and deletes one file, and `file-history` returns the audit records.
 
 [[src/routing/apps_admin.rs#list_app_files]] shows each folder's mount, limit, bytes used and files with SHA-256. Reading returns the bytes with `x-amoeba-sha256`. A missing app, folder or file is 404; a bad name or full folder is 400. The write route accepts bodies up to 64 MiB.
 

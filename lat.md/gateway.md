@@ -479,9 +479,15 @@ A `use` token reaches the apps the user's roles unlock, `admin` included, so an 
 
 The `deployer` role opens only the deploy routes under `/admin`, and only for apps its user deployed. This is the token `amoeba-mcp` gets.
 
-Deploy routes: install (`POST /apps`, library install), `GET /apps`, `GET|PATCH|DELETE /apps/<name>`, `PATCH /apps/<name>/settings`, the build routes and `POST /apps/<name>/token`. Every other admin route (users, tool approval, app files, service token lists, OAuth connections, server info) needs `admin`. [[src/auth/middleware.rs#require_deploy_access]] lets a deployer through for a name it deployed or one not in use yet.
+Deploy routes: install (`POST /apps`, library install), `GET /apps`, `GET|PATCH|DELETE /apps/<name>`, `PATCH /apps/<name>/settings`, the build routes, `POST /apps/<name>/token`, and the app files routes (`files`, `files/<folder>/<path>`, `file-history`). Every other admin route (users, tool approval, service token lists, OAuth connections, server info) needs `admin`. [[src/auth/middleware.rs#require_deploy_access]] lets a deployer through for a name it deployed or one not in use yet.
 
 Each install records the installing user as `deployed_by` on the service. An upgrade of the same app keeps the owner, so a deployer still manages an app an admin upgraded. A deployer cannot replace someone else's app by installing over its name (403), and `GET /apps` shows it only its own.
+
+#### Deployers change their own app files
+
+A deployer reads, writes and deletes the app files of apps it deployed, and reads their history, without reinstalling; on anyone else's app every files route answers 403.
+
+It could already reset its app's files by uninstalling and reinstalling; single writes are smaller and each gets an audit line with the deployer as `who`. There is no approval step: a write goes live at once, and `amoeba-mcp` agents hold this role. A `use` token keeps the role but the admin API still refuses it.
 
 ### Full admin tokens
 

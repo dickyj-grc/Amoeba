@@ -22,7 +22,7 @@ use amoeba::routing::apps_admin::{
 use amoeba::routing::auth::{issue_mcp_token, list_mcp_tokens, login, revoke, revoke_mcp_token};
 use amoeba::routing::installed_mcp::{mcp_delete, mcp_get, mcp_handler};
 use amoeba::routing::proxy::{proxy_handler, proxy_handler_root};
-use amoeba::routing::{health, hub, oauth, resource_metadata};
+use amoeba::routing::{health, hub, oauth, resource_metadata, sign_in};
 use amoeba::state::AppState;
 use axum::{
     Router, middleware,
@@ -86,11 +86,25 @@ async fn main() {
             Arc::new(engine)
         }
         AUTH_MODE_JWKS => {
-            let jwks_url = config
+            let issuer = config
                 .auth
-                .jwks_url
+                .issuer
                 .clone()
                 .expect("validated by AmoebaConfig::load");
+            // Without jwks_url, the issuer's discovery document names it.
+            let jwks_url = match config.auth.jwks_url.clone().filter(|u| !u.is_empty()) {
+                Some(url) => url,
+                None => {
+                    let http = amoeba::auth::oidc::http_client();
+                    match amoeba::auth::oidc::discover(&http, &issuer).await {
+                        Ok(doc) => doc.jwks_uri,
+                        Err(e) => {
+                            error!("configuration error: auth.jwks_url is not set and {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+            };
             let jwks = match fetch_jwks(&jwks_url).await {
                 Ok(jwks) => jwks,
                 Err(e) => {
@@ -99,8 +113,9 @@ async fn main() {
                 }
             };
             info!(
-                "🔑 Loaded {} JWKS public key(s) from {jwks_url}",
-                jwks.keys.len()
+                "🔑 Loaded {} JWKS public key(s) from {jwks_url} (claims: {:?} preset)",
+                jwks.keys.len(),
+                config.auth.preset
             );
 
             let cached_keys = Arc::new(RwLock::new(jwks));
@@ -108,10 +123,17 @@ async fn main() {
 
             let mut validation = validation;
             validation.algorithms = JWKS_ALGORITHMS.to_vec();
+            validation.set_required_spec_claims(&["exp", "iss", "aud"]);
+            let mapping = amoeba::auth::claims_map::ClaimMapping::new(
+                config.auth.preset,
+                &config.auth.claims,
+                config.auth.audience.as_deref(),
+            );
             Arc::new(JwtEngine {
                 mode: AuthMode::Jwks {
                     jwks_url,
                     cached_keys,
+                    mapping: Arc::new(mapping),
                 },
                 validation,
                 revocation_store: Some(revocation_store.clone()),
@@ -135,7 +157,7 @@ async fn main() {
     );
 
     // The admin API has two gates. Deploy routes (install, build, settings,
-    // status, uninstall, a service token for the app) also accept a
+    // status, uninstall, a service token for the app, its files) also accept a
     // `deployer` token, for apps that token's user deployed; everything
     // else needs `admin`. route_layer calls stack innermost-first, so
     // unified_auth_middleware (added last) attaches Claims before the gate.
@@ -159,6 +181,20 @@ async fn main() {
             post(build_app_image).get(build_status).delete(cancel_build),
         )
         .route("/apps/:name/token", post(issue_service_token))
+        // A deployer may change its own app's files (scripts, queries,
+        // prompts) without reinstalling; each change is audited with hashes.
+        .route("/apps/:name/files", get(list_app_files))
+        .route(
+            "/apps/:name/files/:folder/*path",
+            get(get_app_file)
+                .put(put_app_file)
+                .delete(delete_app_file)
+                // A folder may hold up to 64 MiB, so one file may too.
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    amoeba::apps::files::MAX_BYTES_LIMIT as usize,
+                )),
+        )
+        .route("/apps/:name/file-history", get(app_file_history))
         .route_layer(middleware::from_fn_with_state(
             app_state.clone(),
             require_deploy_access,
@@ -175,19 +211,6 @@ async fn main() {
         )
         .route("/apps/:name/tools", get(get_app_tools))
         .route("/apps/:name/tools/approve", post(approve_app_tools))
-        // Files are the app's logic: changing them stays an admin decision.
-        .route("/apps/:name/files", get(list_app_files))
-        .route(
-            "/apps/:name/files/:folder/*path",
-            get(get_app_file)
-                .put(put_app_file)
-                .delete(delete_app_file)
-                // A folder may hold up to 64 MiB, so one file may too.
-                .layer(axum::extract::DefaultBodyLimit::max(
-                    amoeba::apps::files::MAX_BYTES_LIMIT as usize,
-                )),
-        )
-        .route("/apps/:name/file-history", get(app_file_history))
         .route(
             "/apps/:name/tokens",
             axum::routing::get(list_service_tokens),
@@ -221,6 +244,7 @@ async fn main() {
         .route("/mcp-token", post(issue_mcp_token))
         .route("/mcp-tokens", get(list_mcp_tokens))
         .route("/mcp-tokens/:jti", axum::routing::delete(revoke_mcp_token))
+        .route("/me", get(sign_in::me))
         .route_layer(middleware::from_fn_with_state(
             app_state.clone(),
             unified_auth_middleware,
@@ -228,6 +252,9 @@ async fn main() {
 
     let auth_routes = Router::new()
         .route("/login", post(login))
+        .route("/providers", get(sign_in::list_providers))
+        .route("/oidc/:id/start", get(sign_in::start))
+        .route("/oidc/:id/callback", get(sign_in::callback))
         .merge(signed_in_routes);
 
     // Proxy routes handle their own auth inside proxy_handler, since whether a
@@ -263,6 +290,33 @@ async fn main() {
         }
     }
     let _ = app_state.authorization_servers.set(servers);
+
+    // "Sign in with ..." identity providers, also trusted for ID-JAG.
+    if !config.auth.providers.is_empty() {
+        let public_url = config.public_url().unwrap_or_default();
+        match amoeba::auth::providers::Providers::new(
+            &config.auth.providers,
+            &public_url,
+            Some(app_state.config_dir()),
+        ) {
+            Ok(providers) => {
+                for p in &config.auth.providers {
+                    info!(
+                        "🔐 identity provider '{}' ({:?}): sign-in {}, ID-JAG clients {}",
+                        p.id,
+                        p.preset,
+                        if p.sign_in_enabled() { "on" } else { "off" },
+                        p.id_jag_clients.len()
+                    );
+                }
+                let _ = app_state.providers.set(Arc::new(providers));
+            }
+            Err(e) => {
+                error!("configuration error: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     let oauth_routes = Router::new()
         .route(
@@ -517,6 +571,7 @@ fn load_settings() -> Result<AmoebaConfig, String> {
             users_file: DEFAULT_USERS_FILE.to_string(),
             revocation_file: DEFAULT_REVOCATION_FILE.to_string(),
             authorization_servers: Vec::new(),
+            ..Default::default()
         },
         // AMOEBA_OAUTH_PUBLIC_URL turns on the OAuth server without a config file.
         oauth: match std::env::var("AMOEBA_OAUTH_PUBLIC_URL") {

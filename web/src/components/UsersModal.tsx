@@ -137,6 +137,9 @@ export const UsersModal: React.FC<UsersModalProps> = ({ isOpen, onClose }) => {
                       <td className="px-3 py-2 font-medium text-foreground">
                         {u.username}
                         {u.username === me && <span className="ml-1 text-muted-foreground">(you)</span>}
+                        {u.provider && (
+                          <div className="text-[11px] text-muted-foreground">signs in with {u.provider}</div>
+                        )}
                         {u.connected_apps > 0 && (
                           <div className="text-[11px] text-muted-foreground">
                             {u.connected_apps} connected app{u.connected_apps === 1 ? '' : 's'}

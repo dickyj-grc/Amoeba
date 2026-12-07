@@ -152,6 +152,59 @@ impl GrantStore {
         (token, id)
     }
 
+    /// The live grant a refresh token belongs to, without using it up, so
+    /// checks that may fail for a while (the user's IdP is down) leave the
+    /// token valid.
+    pub fn peek(&self, token: &str, client_id: &str) -> Option<Grant> {
+        let hash = s256(token);
+        let now = now_secs();
+        self.lock()
+            .iter()
+            .find(|g| g.current_hash == hash && g.client_id == client_id && g.expires_at > now)
+            .cloned()
+    }
+
+    /// A grant for access tokens from ID-JAG assertions: no refresh token,
+    /// one per user, client and resource, listed (and revocable) among the
+    /// connected apps while its tokens last.
+    pub fn assertion_grant(&self, new: NewGrant<'_>, until: u64) -> String {
+        let now = now_secs();
+        let id = {
+            let mut grants = self.lock();
+            grants.retain(|g| g.expires_at > now);
+            if let Some(g) = grants.iter_mut().find(|g| {
+                g.current_hash.is_empty()
+                    && g.user == new.user
+                    && g.client_id == new.client_id
+                    && g.resource == new.resource
+            }) {
+                g.last_used_at = now;
+                g.expires_at = g.expires_at.max(until);
+                g.id.clone()
+            } else {
+                let id = uuid::Uuid::new_v4().to_string();
+                grants.push(Grant {
+                    id: id.clone(),
+                    user: new.user.to_string(),
+                    client_id: new.client_id.to_string(),
+                    client_name: new.client_name.map(String::from),
+                    resource: new.resource.to_string(),
+                    scope: new.scope.to_string(),
+                    created_at: now,
+                    last_used_at: now,
+                    expires_at: until,
+                    // No refresh token can match an empty hash.
+                    current_hash: String::new(),
+                    used_hashes: Vec::new(),
+                    access_tokens: Vec::new(),
+                });
+                id
+            }
+        };
+        self.persist();
+        id
+    }
+
     /// Swaps a refresh token for a new one in the same grant.
     pub fn rotate(
         &self,

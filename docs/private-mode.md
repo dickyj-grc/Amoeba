@@ -73,7 +73,7 @@ The tunnel forwards `Authorization` headers to Amoeba, and MCP sign-in discovery
 - A **service token** works on the hub. `POST /admin/apps/<app>/token` mints a JWT whose only role is `mcp:<app>`, lasting up to a year, listed and revocable by `jti`. The hub accepts it, but `search_tools` and `call_tool` then see only the apps whose permissions grant that role. To reach several apps with one token, issue it for one app and add `mcp:<that-app>` to the permissions of the others.
 - A **user's token** from `/auth/login` reaches every app that user may use, but lasts an hour by default (`AMOEBA_TOKEN_TTL_SECONDS`). That suits a test, not an integration that must keep working.
 
-**Your company's IdP (JWKS mode).** Set `auth.mode = "jwks"` with your IdP's `issuer` and `jwks_url`, and list the IdP in `auth.authorization_servers`. The discovery document the tunnel passes on then names the IdP, which ChatGPT reaches directly on the internet, and each person signs in as themselves. The IdP's tokens must carry the claims Amoeba reads (`sub`, `roles`, `jti`, `exp`).
+**Your company's IdP (JWKS mode).** Set `auth.mode = "jwks"` with your IdP's `issuer` and `jwks_url`, and list the IdP in `auth.authorization_servers`. The discovery document the tunnel passes on then names the IdP, which ChatGPT reaches directly on the internet, and each person signs in as themselves. Set `auth.audience` to Amoeba's ID at the IdP, and `auth.preset` (`entra`, `keycloak`, `okta`) so Amoeba finds roles where your IdP puts them; `[auth.claims]` adjusts the mapping, and `GET /auth/me` shows what Amoeba read from a token.
 
 ## Cold starts
 

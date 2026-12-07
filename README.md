@@ -109,7 +109,7 @@ Every GitHub release also carries static binaries of `amoeba`, `amoeba-mcp` and 
 curl -fsSL https://raw.githubusercontent.com/dickyj-grc/Amoeba/main/scripts/install-binaries.sh | sh
 ```
 
-Give `amoeba-mcp` a **Deploy** token from the console (**CLI & MCP → Deploy**), not a full admin token. It can manage only the apps it deployed and lasts at most 90 days. The Claude Desktop config, with the binary or the `ghcr.io/dickyj-grc/amoeba-mcp` image, is in [docs/mcp-server.md](docs/mcp-server.md#4-configure-your-ai-client). To let Claude *use* your apps, connect it to `/mcp` with a **Use apps** token instead ([how](docs/mcp-server.md#use-the-installed-apps-from-claude)).
+Give `amoeba-mcp` a **Deploy** token from the console (**CLI & MCP → Deploy**), not a full admin token. It can manage only the apps it deployed (install, settings, builds, uninstall, and their app files) and lasts at most 90 days. The Claude Desktop config, with the binary or the `ghcr.io/dickyj-grc/amoeba-mcp` image, is in [docs/mcp-server.md](docs/mcp-server.md#4-configure-your-ai-client). To let Claude *use* your apps, connect it to `/mcp` with a **Use apps** token instead ([how](docs/mcp-server.md#use-the-installed-apps-from-claude)).
 
 ### Private mode: no open ports
 
@@ -169,7 +169,7 @@ files:
     seed: scripts          # starting files from the package
 ```
 
-An admin replaces one with `PUT /admin/apps/<app>/files/scripts/compare.js` and the app sees it at once. The app itself can't change them, and every change is recorded with who made it and the file's hash before and after (`GET /admin/apps/<app>/file-history`). The example `finance-db` keeps its approved queries this way. See [`files`](docs/manifest.md#files) in the manifest reference; with Amoeba's state in a Docker volume (the quick start), this needs Docker 26 or newer.
+An admin, or the deployer who installed the app, replaces one with `PUT /admin/apps/<app>/files/scripts/compare.js` and the app sees it at once. A **Deploy** token reaches only the files of apps its user deployed, so an agent using `amoeba-mcp` can fix its own app's scripts in place but not anyone else's; there is no approval step, so the write goes live immediately. The app itself can't change them, and every change is recorded with who made it and the file's hash before and after (`GET /admin/apps/<app>/file-history`). The example `finance-db` keeps its approved queries this way. See [`files`](docs/manifest.md#files) in the manifest reference; with Amoeba's state in a Docker volume (the quick start), this needs Docker 26 or newer.
 
 ## How Amoeba compares
 

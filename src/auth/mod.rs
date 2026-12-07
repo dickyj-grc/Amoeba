@@ -1,11 +1,15 @@
 //! Unified JWT verification: local HMAC mode and remote JWKS mode.
 
+pub mod claims_map;
 pub mod delegation;
 pub mod identity;
+pub mod idp_sessions;
 pub mod issued;
 pub mod jwks;
 pub mod jwt;
 pub mod middleware;
+pub mod oidc;
+pub mod providers;
 pub mod revocation;
 pub mod users;
 
@@ -72,6 +76,8 @@ pub enum AuthMode {
     Jwks {
         jwks_url: String,
         cached_keys: Arc<RwLock<jsonwebtoken::jwk::JwkSet>>,
+        /// Where this IdP keeps the user id, roles and org.
+        mapping: Arc<claims_map::ClaimMapping>,
     },
 }
 
@@ -102,7 +108,11 @@ impl JwtEngine {
                     .map(|d| d.claims)
                     .map_err(|e| format!("Local HMAC failed: {}", e))?
             }
-            AuthMode::Jwks { cached_keys, .. } => {
+            AuthMode::Jwks {
+                cached_keys,
+                mapping,
+                ..
+            } => {
                 let header = decode_header(token).map_err(|e| e.to_string())?;
                 let kid = header.kid.ok_or("Token missing 'kid' header")?;
 
@@ -120,9 +130,12 @@ impl JwtEngine {
                 }
 
                 let decoding_key = DecodingKey::from_jwk(jwk).map_err(|e| e.to_string())?;
-                decode::<Claims>(token, &decoding_key, &validation)
+                // Read as raw claims: real IdPs keep roles and ids in
+                // different places, which the mapping knows.
+                let raw = decode::<serde_json::Value>(token, &decoding_key, &validation)
                     .map(|d| d.claims)
-                    .map_err(|e| format!("JWKS validation failed: {}", e))?
+                    .map_err(|e| format!("JWKS validation failed: {}", e))?;
+                mapping.to_claims(&raw, token)?
             }
         };
 

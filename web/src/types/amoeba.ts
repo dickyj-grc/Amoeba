@@ -161,6 +161,8 @@ export interface ManagedUser {
   is_admin: boolean;
   can_reach: UserReach[];
   connected_apps: number;
+  /** Identity provider the user signs in with; absent for password users. */
+  provider?: string;
 }
 
 export interface UsersResponse {

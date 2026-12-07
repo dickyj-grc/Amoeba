@@ -291,7 +291,7 @@ files:
     seed: scripts            # scripts/ in this package
 ```
 
-Each folder's name in the API is the mount path's parts joined by `-` (`/app/sql` is `app-sql`). An admin token can then:
+Each folder's name in the API is the mount path's parts joined by `-` (`/app/sql` is `app-sql`). An admin token, or a Deploy token for an app its user deployed, can then:
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" $AMOEBA/admin/apps/replay/files                       # folders and files, with sizes and SHA-256
