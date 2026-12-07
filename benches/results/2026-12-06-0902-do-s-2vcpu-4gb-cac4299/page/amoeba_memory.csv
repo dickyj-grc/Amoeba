@@ -1,0 +1,6 @@
+id,state,memory_mb
+idle-asleep,"Gateway idle, app asleep",2.6
+idle-awake,"Gateway idle, app awake",1.8
+app-awake,"Gateway + app, idle and awake",34.4
+density-asleep,"Gateway + 21 apps, all asleep",3.5
+density-awake,"Gateway + 21 apps, all awake",819.5

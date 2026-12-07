@@ -59,3 +59,9 @@ The run is detached on the droplet (`nohup setsid`) and polled over SSH, so a dr
 `.github/workflows/bench.yml` runs only by hand (`workflow_dispatch`) with the nightly e2e's `DIGITALOCEAN_TOKEN` and SSH key secrets.
 
 Inputs pick the Amoeba image tag, droplet size, region, density and cold-start count. It uploads `bench-results` (kept 90 days), puts `results.md` in the run summary, and sweeps leftover `amoeba-bench` droplets.
+
+## Saved results
+
+Runs worth keeping are committed under `benches/results/<name>/`, next to the code they measured.
+
+`2026-12-06-0902-do-s-2vcpu-4gb-cac4299` is the first full DigitalOcean run. Its `page/` folder holds the comparison page made from it, placed beside Geekflare's published numbers: `index.html` runs only as a claude.ai page (it draws with that page's runtime), and the CSV files are its data. It stays unpublished until other gateways are measured on the same droplet.

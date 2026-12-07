@@ -1,0 +1,96 @@
+{
+  "run": {
+    "date": "2026-12-06T09:05:47Z",
+    "commit": "cac4299",
+    "amoeba_version": "0.1",
+    "gateway_image": "ghcr.io/dickyj-grc/amoeba:0.1",
+    "gateway_image_cached": false,
+    "everything_version": "2.4.1",
+    "mcp_client": "2.3.0",
+    "host": {
+      "cpu": "DO-Regular",
+      "cpus": 2,
+      "memory_mb": 3915,
+      "os": "Ubuntu 24.04.5 LTS",
+      "kernel": "6.8.0-149-generic",
+      "docker": "29.10.1"
+    },
+    "cold_runs": 10,
+    "density_apps": 20
+  },
+  "ready": {
+    "gateway_up_s": 4.5,
+    "ready_in_s": 9.3
+  },
+  "direct": {
+    "median_ms": 11.9,
+    "p95_ms": 21.06,
+    "calls_per_s": 151.3,
+    "load_started": 1796547955.3622425,
+    "load_ended": 1796547970.418246,
+    "peak_mb": 93.5
+  },
+  "idle_mb": {
+    "gateway_app_asleep": 2.6,
+    "gateway_app_awake": 1.8,
+    "gateway_plus_app_awake": 34.4
+  },
+  "paths": {
+    "proxy": {
+      "path": "/v1/everything/mcp",
+      "median_ms": 13.29,
+      "p95_ms": 21.4,
+      "calls_per_s": 123.3,
+      "peak_gateway_mb": 3.5,
+      "peak_gateway_plus_app_mb": 58.8,
+      "median_vs_direct": 1.12,
+      "throughput_vs_direct": 0.81
+    },
+    "mcp": {
+      "path": "/mcp",
+      "median_ms": 8.74,
+      "p95_ms": 16.34,
+      "calls_per_s": 193.4,
+      "peak_gateway_mb": 3.1,
+      "peak_gateway_plus_app_mb": 65.9,
+      "median_vs_direct": 0.73,
+      "throughput_vs_direct": 1.28
+    },
+    "hub": {
+      "path": "/mcp/hub",
+      "median_ms": 16.66,
+      "p95_ms": 24.79,
+      "calls_per_s": 79.7,
+      "peak_gateway_mb": 3.3,
+      "peak_gateway_plus_app_mb": 204.8,
+      "median_vs_direct": 1.4,
+      "throughput_vs_direct": 0.53
+    }
+  },
+  "reference_direct": {
+    "median_ms": 5.7,
+    "calls_per_s": 373
+  },
+  "cold_start_ms": {
+    "runs": 10,
+    "p50": 1790.9,
+    "p95": 1981.3,
+    "all": [
+      1458.2,
+      1535.8,
+      1575.1,
+      1727.6,
+      1775.8,
+      1806.1,
+      1835.0,
+      1835.3,
+      1836.6,
+      1981.3
+    ]
+  },
+  "density": {
+    "apps": 21,
+    "asleep_mb": 3.5,
+    "awake_mb": 819.5
+  }
+}
