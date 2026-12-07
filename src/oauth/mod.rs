@@ -14,6 +14,7 @@
 pub mod clients;
 pub mod codes;
 pub mod grants;
+pub mod id_jag;
 pub mod pkce;
 
 use crate::auth::Claims;
@@ -87,6 +88,8 @@ pub struct OAuthServer {
     pub codes: codes::CodeStore,
     pub grants: grants::GrantStore,
     pub clients: clients::ClientRegistry,
+    /// ID-JAG assertions already redeemed.
+    pub assertions_seen: id_jag::ReplayCache,
     key: Vec<u8>,
 }
 
@@ -117,6 +120,7 @@ impl OAuthServer {
                 },
                 state_dir.map(|d| d.join("oauth_clients.json")),
             ),
+            assertions_seen: Default::default(),
             key: access_token_key(secret),
         })
     }

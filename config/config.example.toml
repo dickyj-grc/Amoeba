@@ -17,13 +17,45 @@ mode = "standalone"
 [auth]
 # Modes: "local_jwt" or "jwks"
 mode = "jwks"
+# Both required in jwks mode, so tokens for other apps or issuers are refused.
 issuer = "https://auth.amoeba.example.com"
-jwks_url = "https://auth.amoeba.example.com/.well-known/jwks.json"
 audience = "amoeba-compute"
+# Optional: found from the issuer's /.well-known/openid-configuration.
+jwks_url = "https://auth.amoeba.example.com/.well-known/jwks.json"
+# Where the IdP keeps roles, user id and org: "entra", "keycloak", "okta",
+# "google" or "generic" (top-level sub, roles, org_id).
+# preset = "entra"
+# [auth.claims]                          # overrides; any field may be left out
+# roles = ["roles", "groups"]            # claims (or dotted paths) holding roles
+# role_map = { "Amoeba.Admin" = ["admin"], "<group id>" = ["analyst"] }  # only mapped values count
+# default_roles = []                     # when the token has no roles claim
 
 # Required only if mode = "local_jwt"
 jwt_secret = "env:AMOEBA_LOCAL_JWT_SECRET"
 users_file = "/etc/amoeba/users.json"
+
+# "Sign in with ..." (local_jwt mode; needs [oauth] public_url or a domain).
+# Users are created on first sign-in; register the redirect URI
+# <public_url>/auth/oidc/<id>/callback at the IdP.
+# [[auth.providers]]
+# id = "google"
+# preset = "google"
+# client_id = "....apps.googleusercontent.com"
+# client_secret = "env:AMOEBA_GOOGLE_CLIENT_SECRET"
+# allowed_domains = ["example.com"]      # required for Google, or allow_any_account = true
+#
+# [[auth.providers]]
+# id = "microsoft"
+# preset = "entra"
+# issuer = "https://login.microsoftonline.com/<tenant id>/v2.0"
+# client_id = "<application id>"
+# client_secret = "env:AMOEBA_ENTRA_CLIENT_SECRET"
+#
+# [[auth.providers]]                     # Okta, trusted for ID-JAG (no sign-in button)
+# id = "okta"
+# preset = "okta"
+# issuer = "https://example.okta.com"
+# id_jag_clients = ["<the AI app's client ID>"]   # needs [oauth] enabled = true
 
 # Revoked token IDs (jti) are persisted here so revocations survive restarts.
 revocation_file = "/etc/amoeba/revoked_tokens.json"

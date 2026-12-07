@@ -53,6 +53,14 @@ pub async fn metadata(State(state): State<Arc<AppState>>) -> Response {
         "client_id_metadata_document_supported": true,
         "authorization_response_iss_parameter_supported": true,
     });
+    // ID-JAG (Enterprise-Managed Authorization) when an IdP is trusted for it.
+    if state.providers.get().is_some_and(|p| p.id_jag_enabled()) {
+        body["grant_types_supported"] = json!([
+            "authorization_code",
+            "refresh_token",
+            crate::oauth::id_jag::GRANT_TYPE
+        ]);
+    }
     if oauth.clients.registration_enabled() {
         body["registration_endpoint"] = json!(format!("{issuer}/oauth/register"));
     }
@@ -253,7 +261,7 @@ pub async fn authorize(
         return StatusCode::NOT_FOUND.into_response();
     };
     match check(&state, oauth, &params).await {
-        Ok(checked) => consent_page(StatusCode::OK, &checked, &params, None),
+        Ok(checked) => consent_page(&state, StatusCode::OK, &checked, &params, None),
         Err(Rejection::Page(status, message)) => error_page(status, &message),
         Err(Rejection::Redirect(response)) => response,
     }
@@ -274,6 +282,29 @@ pub async fn authorize_submit(
         Err(Rejection::Page(status, message)) => return error_page(status, &message),
         Err(Rejection::Redirect(response)) => return response,
     };
+    // "Sign in with ...": the IdP decides who this is, then the callback
+    // issues the code ([`crate::routing::sign_in::callback`]).
+    if let Some(id) = form.decision.strip_prefix("idp:") {
+        let Some(providers) = state.providers.get() else {
+            return error_page(StatusCode::NOT_FOUND, "No such sign-in provider.");
+        };
+        return match providers
+            .start(
+                id,
+                crate::auth::providers::Purpose::OAuth(form.params.clone()),
+            )
+            .await
+        {
+            Ok(url) => Redirect::to(&url).into_response(),
+            Err(e) => {
+                warn!(provider = %id, "sign-in could not start: {e}");
+                error_page(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("Sign-in is unavailable: {e}"),
+                )
+            }
+        };
+    }
     if form.decision != "approve" {
         return error_redirect(
             oauth,
@@ -293,6 +324,7 @@ pub async fn authorize_submit(
     }
     if state.limits.login_blocked(&keys).is_err() {
         return consent_page(
+            &state,
             StatusCode::TOO_MANY_REQUESTS,
             &checked,
             &form.params,
@@ -316,6 +348,7 @@ pub async fn authorize_submit(
         state.limits.record_login_failure(&failed);
         tokio::time::sleep(FAILURE_DELAY).await;
         return consent_page(
+            &state,
             StatusCode::UNAUTHORIZED,
             &checked,
             &form.params,
@@ -323,9 +356,29 @@ pub async fn authorize_submit(
         );
     }
     state.limits.clear_login_failures(&account_key);
+    issue_code(oauth, &checked, &form.username)
+}
 
+/// After "Sign in with ..." from the consent page: checks the request again
+/// and sends the app its code for `username`.
+pub async fn approve_signed_in(
+    state: &AppState,
+    params: &AuthorizeParams,
+    username: &str,
+) -> Response {
+    let Some(oauth) = server(state) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match check(state, oauth, params).await {
+        Ok(checked) => issue_code(oauth, &checked, username),
+        Err(Rejection::Page(status, message)) => error_page(status, &message),
+        Err(Rejection::Redirect(response)) => response,
+    }
+}
+
+fn issue_code(oauth: &OAuthServer, checked: &Checked, username: &str) -> Response {
     let code = match oauth.codes.issue(AuthCode {
-        user: form.username.clone(),
+        user: username.to_string(),
         client_id: checked.client_id.clone(),
         client_name: Some(checked.client_name.clone()),
         redirect_uri: checked.redirect_uri.clone(),
@@ -337,7 +390,7 @@ pub async fn authorize_submit(
         Err(e) => return error_page(StatusCode::SERVICE_UNAVAILABLE, &e),
     };
     info!(
-        user = %form.username,
+        user = %username,
         client = %checked.client_id,
         service = %checked.service,
         "🔐 OAuth connection approved"
@@ -389,6 +442,7 @@ pub async fn token(
             )
             .await
         }
+        crate::oauth::id_jag::GRANT_TYPE => id_jag_grant(&state, oauth, &form).await,
         "" => token_error(
             StatusCode::BAD_REQUEST,
             "invalid_request",
@@ -455,7 +509,7 @@ async fn code_grant(
         &code.resource,
         &code.scope,
         &grant_id,
-        refresh,
+        Some(refresh),
     )
 }
 
@@ -479,6 +533,36 @@ async fn refresh_grant(
             "invalid_request",
             "refresh_token is required",
         );
+    }
+    // A user who signs in with an IdP keeps connections only while the IdP
+    // still knows them: asked before the token is used up, so an IdP outage
+    // leaves the connection to retry.
+    if let Some(grant) = oauth.grants.peek(refresh_token, client_id)
+        && let Some(link) = load_user(state, &grant.user).and_then(|u| u.idp)
+    {
+        use crate::auth::providers::Activity;
+        let activity = match state.providers.get() {
+            Some(p) => p.check_active(&state.users_file, &grant.user, &link).await,
+            None => Activity::Inactive("identity providers are no longer configured".into()),
+        };
+        match activity {
+            Activity::Active => {}
+            Activity::Inactive(reason) => {
+                warn!(user = %grant.user, client = %grant.client_id, "ending an AI app connection: {reason}");
+                if let Some(gone) = oauth.grants.revoke(&grant.id) {
+                    state.revoke_access_tokens(&gone.live_access_tokens()).await;
+                }
+                return invalid();
+            }
+            Activity::Unavailable(reason) => {
+                warn!(user = %grant.user, "cannot reach the identity provider: {reason}");
+                return token_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "temporarily_unavailable",
+                    "the identity provider could not be reached; try again",
+                );
+            }
+        }
     }
     let (next, grant) = match oauth
         .grants
@@ -522,7 +606,117 @@ async fn refresh_grant(
         &grant.resource,
         &grant.scope,
         &grant.id,
-        next,
+        Some(next),
+    )
+}
+
+/// `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer` with an ID-JAG
+/// ([`crate::oauth::id_jag`]): an access token for the person the company
+/// IdP vouches for, created on first use, without a consent screen or a
+/// refresh token.
+async fn id_jag_grant(
+    state: &AppState,
+    oauth: &OAuthServer,
+    form: &HashMap<String, String>,
+) -> Response {
+    let Some(providers) = state.providers.get().filter(|p| p.id_jag_enabled()) else {
+        return token_error(
+            StatusCode::BAD_REQUEST,
+            "unsupported_grant_type",
+            "no identity provider is trusted for ID-JAG assertions",
+        );
+    };
+    let Some(assertion) = form.get("assertion").filter(|a| !a.is_empty()) else {
+        return token_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "assertion is required",
+        );
+    };
+    let client_id = form
+        .get("client_id")
+        .map(String::as_str)
+        .filter(|c| !c.is_empty());
+    let checked = match crate::oauth::id_jag::verify(
+        providers,
+        &oauth.assertions_seen,
+        oauth.issuer(),
+        assertion,
+        client_id,
+    )
+    .await
+    {
+        Ok(a) => a,
+        Err(e) => {
+            warn!("ID-JAG refused: {e}");
+            return token_error(StatusCode::BAD_REQUEST, "invalid_grant", &e);
+        }
+    };
+    // The resource: the assertion's, else the request's, else the tool hub.
+    let requested = form.get("resource").filter(|r| !r.is_empty());
+    let canonical = |r: &str| oauth.canonical_resource(r);
+    let resource = match (checked.resource.as_deref(), requested) {
+        (Some(a), Some(r)) if canonical(a) != canonical(r) => {
+            return token_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_target",
+                "resource does not match the assertion",
+            );
+        }
+        (Some(r), _) => canonical(r),
+        (None, Some(r)) => canonical(r),
+        (None, None) => Some(oauth.hub_resource()),
+    };
+    let Some(resource) = resource else {
+        return token_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_target",
+            "resource must be the tool hub or a service URL on this gateway",
+        );
+    };
+    let username = match crate::auth::providers::provision(
+        &state.users_file,
+        &checked.provider,
+        &checked.claims,
+    )
+    .await
+    {
+        Ok(u) => u,
+        Err(e) => {
+            warn!("ID-JAG user refused: {e}");
+            return token_error(StatusCode::BAD_REQUEST, "invalid_grant", &e);
+        }
+    };
+    let Some(user) = load_user(state, &username) else {
+        return token_error(StatusCode::BAD_REQUEST, "invalid_grant", "the user is gone");
+    };
+    let client_name = oauth
+        .clients
+        .resolve(&checked.client_id)
+        .await
+        .ok()
+        .map(|c| c.display_name());
+    let until = crate::auth::issued::now_secs() + oauth.access_ttl_secs;
+    let grant_id = oauth.grants.assertion_grant(
+        NewGrant {
+            user: &username,
+            client_id: &checked.client_id,
+            client_name: client_name.as_deref(),
+            resource: &resource,
+            scope: SCOPE,
+        },
+        until,
+    );
+    info!(user = %username, client = %checked.client_id, provider = %checked.provider.id(), "🔐 access granted by an ID-JAG assertion");
+    issue_tokens(
+        oauth,
+        &username,
+        &user,
+        &checked.client_id,
+        &resource,
+        SCOPE,
+        &grant_id,
+        None,
     )
 }
 
@@ -544,7 +738,7 @@ fn issue_tokens(
     resource: &str,
     scope: &str,
     grant_id: &str,
-    refresh_token: String,
+    refresh_token: Option<String>,
 ) -> Response {
     // Roles come from the users file now, so a role change applies at the
     // next refresh.
@@ -569,16 +763,16 @@ fn issue_tokens(
     oauth
         .grants
         .record_access_token(grant_id, &claims.jti, claims.exp as u64);
-    no_store(
-        Json(json!({
-            "access_token": access,
-            "token_type": "Bearer",
-            "expires_in": oauth.access_ttl_secs,
-            "refresh_token": refresh_token,
-            "scope": scope,
-        }))
-        .into_response(),
-    )
+    let mut body = json!({
+        "access_token": access,
+        "token_type": "Bearer",
+        "expires_in": oauth.access_ttl_secs,
+        "scope": scope,
+    });
+    if let Some(refresh_token) = refresh_token {
+        body["refresh_token"] = json!(refresh_token);
+    }
+    no_store(Json(body).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -710,7 +904,7 @@ main{{background:#fff;max-width:420px;width:100%;padding:28px 32px;border-radius
 h1{{font-size:20px;margin:0 0 12px}}p,li{{line-height:1.45;font-size:14px}}ul{{padding-left:20px;max-height:160px;overflow:auto}}
 label{{display:block;font-size:13px;margin:12px 0 4px}}input[type=text],input[type=password]{{width:100%;box-sizing:border-box;padding:9px;border:1px solid #cbd2d9;border-radius:6px;font-size:14px}}
 .row{{display:flex;gap:10px;margin-top:18px}}button{{flex:1;padding:10px;border-radius:6px;border:1px solid #cbd2d9;background:#fff;font-size:14px;cursor:pointer}}
-button.primary{{background:#2563eb;border-color:#2563eb;color:#fff}}.error{{background:#fdecea;color:#b42318;padding:8px 10px;border-radius:6px;font-size:13px}}.muted{{color:#616e7c;font-size:12px}}
+button.primary{{background:#2563eb;border-color:#2563eb;color:#fff}}.idp{{display:flex;flex-direction:column;gap:8px;margin-top:14px}}.idp button{{flex:none}}.error{{background:#fdecea;color:#b42318;padding:8px 10px;border-radius:6px;font-size:13px}}.muted{{color:#616e7c;font-size:12px}}
 </style></head><body><main>{body}</main></body></html>"#
     );
     let mut response = (status, Html(html)).into_response();
@@ -729,7 +923,7 @@ button.primary{{background:#2563eb;border-color:#2563eb;color:#fff}}.error{{back
     response
 }
 
-fn error_page(status: StatusCode, message: &str) -> Response {
+pub fn error_page(status: StatusCode, message: &str) -> Response {
     page(
         status,
         "Can't connect",
@@ -745,6 +939,7 @@ fn hidden(name: &str, value: &str) -> String {
 }
 
 fn consent_page(
+    state: &AppState,
     status: StatusCode,
     c: &Checked,
     p: &AuthorizeParams,
@@ -782,12 +977,33 @@ fn consent_page(
             .unwrap_or_default(),
     ]
     .concat();
+    let sign_in: String = state
+        .providers
+        .get()
+        .map(|p| p.sign_in_list())
+        .unwrap_or_default()
+        .iter()
+        .map(|(id, name)| {
+            format!(
+                r#"<button type="submit" name="decision" value="idp:{}" formnovalidate>Allow, signing in with {}</button>"#,
+                escape(id),
+                escape(name)
+            )
+        })
+        .collect();
+    let sign_in = if sign_in.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="idp">{sign_in}</div><p class="muted">or with a username and password:</p>"#
+        )
+    };
     let body = format!(
         r#"<h1>Connect {name} to {service}</h1>
 <p><strong>{name}</strong> <span class="muted">({host})</span> wants to use <strong>{service}</strong> as you.</p>
 {tools}{error}
 <form method="post" action="/oauth/authorize">{fields}
-<label for="u">Username</label><input id="u" type="text" name="username" autocomplete="username" required>
+{sign_in}<label for="u">Username</label><input id="u" type="text" name="username" autocomplete="username" required>
 <label for="pw">Password</label><input id="pw" type="password" name="password" autocomplete="current-password" required>
 <div class="row"><button type="submit" name="decision" value="deny" formnovalidate>Deny</button><button class="primary" type="submit" name="decision" value="approve">Allow</button></div>
 </form>

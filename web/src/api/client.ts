@@ -17,9 +17,48 @@ import {
 } from '../types/amoeba';
 import { toServiceItem } from '../lib/services';
 
+export interface SignInProvider {
+  id: string;
+  name: string;
+  /** Where the browser goes to sign in, e.g. /auth/oidc/google/start. */
+  start: string;
+}
+
+/**
+ * Back from "Sign in with ...", the gateway puts the console token (or an
+ * error) in the URL fragment, which never reaches a server log. Take it and
+ * clear the address bar.
+ */
+function takeSignInFragment(): string | null {
+  if (typeof window === 'undefined' || !window.location.hash.startsWith('#amoeba_')) return null;
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  const token = params.get('amoeba_token');
+  if (token) {
+    sessionStorage.setItem('amoeba_token', token);
+    return null;
+  }
+  return params.get('amoeba_error');
+}
+
+/** An error from the identity provider sign-in, shown on the sign-in screen. */
+export const signInError: string | null = takeSignInFragment();
+
 class AmoebaApiClient {
   private get baseUrl(): string {
     return '';
+  }
+
+  /** Identity providers to offer as "Sign in with ..." buttons. */
+  public async listSignInProviders(): Promise<SignInProvider[]> {
+    try {
+      const res = await fetch(`${this.baseUrl}/auth/providers`);
+      if (!res.ok) return [];
+      const body = (await res.json()) as { providers?: SignInProvider[] };
+      return body.providers ?? [];
+    } catch {
+      return [];
+    }
   }
 
   public getToken(): string | null {

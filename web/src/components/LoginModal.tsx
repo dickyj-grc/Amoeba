@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
-import { Key, Lock, Shield } from 'lucide-react';
-import { api } from '../api/client';
+import React, { useEffect, useState } from 'react';
+import { Key, LogIn, Lock, Shield } from 'lucide-react';
+import { api, signInError, SignInProvider } from '../api/client';
 
 interface LoginModalProps {
   isOpen: boolean;
@@ -13,7 +13,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onSuccess }) => 
   const [password, setPassword] = useState('');
   const [tokenInput, setTokenInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(signInError);
+  const [providers, setProviders] = useState<SignInProvider[]>([]);
+
+  useEffect(() => {
+    if (isOpen) api.listSignInProviders().then(setProviders);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -53,6 +58,22 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onSuccess }) => 
             <p className="text-xs text-muted-foreground">Access your zero-trust gateway control plane</p>
           </div>
         </div>
+
+        {providers.length > 0 && (
+          <div className="mb-4 space-y-2">
+            {providers.map((p) => (
+              <a
+                key={p.id}
+                href={p.start}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-md border border-border bg-background py-2 px-4 text-xs font-semibold text-foreground hover:bg-muted transition-colors"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                <span>Sign in with {p.name}</span>
+              </a>
+            ))}
+            <p className="text-center text-[11px] text-muted-foreground">or</p>
+          </div>
+        )}
 
         {/* Tabs */}
         <div className="flex border-b border-border mb-4">

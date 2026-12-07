@@ -10,9 +10,23 @@ use std::fmt;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct User {
+    /// Empty for a user who signs in with an identity provider: no password
+    /// verifies against it.
     pub password_hash: String,
     pub roles: Vec<String>,
     pub org_id: String,
+    /// Set for users created by signing in with an identity provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idp: Option<IdpLink>,
+}
+
+/// Which identity provider account a user is.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct IdpLink {
+    /// `auth.providers` id.
+    pub provider: String,
+    /// The IdP's stable user id (the mapped subject claim).
+    pub subject: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
@@ -103,9 +117,19 @@ impl UserStore {
                 password_hash,
                 roles,
                 org_id,
+                idp: None,
             },
         );
         Ok(())
+    }
+
+    /// The user linked to an IdP account, if any.
+    pub fn find_linked(&self, provider: &str, subject: &str) -> Option<(&String, &User)> {
+        self.users.iter().find(|(_, u)| {
+            u.idp
+                .as_ref()
+                .is_some_and(|l| l.provider == provider && l.subject == subject)
+        })
     }
 
     /// Removes a user. Fails if the username doesn't exist.

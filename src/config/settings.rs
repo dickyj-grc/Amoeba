@@ -3,6 +3,7 @@
 //! the file watcher), this file is read once at startup — it decides how the
 //! server authenticates, which cannot change mid-process.
 
+pub use crate::auth::claims_map::{ClaimSettings, Preset};
 use serde::Deserialize;
 use std::net::SocketAddr;
 
@@ -312,6 +313,17 @@ pub struct AuthSettings {
     /// to `issuer` in JWKS mode.
     #[serde(default)]
     pub authorization_servers: Vec<String>,
+    /// JWKS mode: which identity provider issues the tokens, so Amoeba
+    /// knows where it keeps roles, the user id and the org.
+    #[serde(default)]
+    pub preset: Preset,
+    /// JWKS mode: overrides for the preset's claim mapping.
+    #[serde(default)]
+    pub claims: ClaimSettings,
+    /// Local JWT mode: "Sign in with ..." identity providers, also trusted
+    /// for ID-JAG assertions when they list `id_jag_clients`.
+    #[serde(default)]
+    pub providers: Vec<ProviderSettings>,
 }
 
 impl Default for AuthSettings {
@@ -325,7 +337,131 @@ impl Default for AuthSettings {
             users_file: default_users_file(),
             revocation_file: default_revocation_file(),
             authorization_servers: Vec::new(),
+            preset: Preset::default(),
+            claims: ClaimSettings::default(),
+            providers: Vec::new(),
         }
+    }
+}
+
+/// `[[auth.providers]]`: an OpenID Connect provider people sign in with.
+/// Users are created on first sign-in.
+#[derive(Debug, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderSettings {
+    /// URL-safe id, used in `/auth/oidc/<id>/callback`.
+    pub id: String,
+    /// Button label; defaults to the preset's name.
+    pub name: Option<String>,
+    #[serde(default)]
+    pub preset: Preset,
+    /// Defaults to the preset's when it has only one (Google).
+    pub issuer: Option<String>,
+    /// Needed for sign-in; not for an ID-JAG-only provider.
+    pub client_id: Option<String>,
+    /// A literal secret or "env:VAR_NAME".
+    pub client_secret: Option<String>,
+    /// Defaults to the preset's, a refresh token included.
+    pub scopes: Option<Vec<String>>,
+    /// Email domains (or Google Workspace `hd`) allowed to sign in.
+    #[serde(default)]
+    pub allowed_domains: Vec<String>,
+    /// Let any account of a shared issuer (Google) sign in.
+    #[serde(default)]
+    pub allow_any_account: bool,
+    /// OAuth clients (e.g. Claude's client ID) whose ID-JAG assertions from
+    /// this provider `/oauth/token` accepts. Empty turns ID-JAG off.
+    #[serde(default)]
+    pub id_jag_clients: Vec<String>,
+    #[serde(default)]
+    pub claims: ClaimSettings,
+}
+
+impl ProviderSettings {
+    pub fn issuer(&self) -> Option<String> {
+        self.issuer
+            .clone()
+            .or_else(|| self.preset.fixed_issuer().map(String::from))
+            .map(|i| i.trim_end_matches('/').to_string())
+    }
+
+    pub fn display_name(&self) -> String {
+        self.name
+            .clone()
+            .unwrap_or_else(|| self.preset.display_name().to_string())
+    }
+
+    /// Sign-in is on when the client is configured.
+    pub fn sign_in_enabled(&self) -> bool {
+        self.client_id.is_some()
+    }
+
+    pub fn resolve_client_secret(&self) -> Result<String, String> {
+        let raw = self
+            .client_secret
+            .as_deref()
+            .ok_or_else(|| format!("auth.providers '{}' needs client_secret", self.id))?;
+        match raw.strip_prefix("env:") {
+            Some(var) => std::env::var(var).map_err(|_| {
+                format!(
+                    "environment variable '{var}' (auth.providers '{}' client_secret) is not set",
+                    self.id
+                )
+            }),
+            None => Ok(raw.to_string()),
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let id = &self.id;
+        if id.is_empty()
+            || id.len() > 32
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        {
+            return Err(format!(
+                "auth.providers id '{id}' must be 1-32 lowercase letters, digits or '-'"
+            ));
+        }
+        let issuer = self.issuer().ok_or_else(|| {
+            format!("auth.providers '{id}' needs issuer (the IdP's OpenID issuer URL)")
+        })?;
+        check_https(&issuer, &format!("auth.providers '{id}' issuer"))?;
+        if self.sign_in_enabled() {
+            if self.client_secret.is_none() {
+                return Err(format!("auth.providers '{id}' needs client_secret"));
+            }
+        } else if self.id_jag_clients.is_empty() {
+            return Err(format!(
+                "auth.providers '{id}' needs client_id for sign-in, or id_jag_clients"
+            ));
+        }
+        // Anyone can have a Google account: say which ones may sign in.
+        let shared = self.preset == Preset::Google || issuer == "https://accounts.google.com";
+        if shared && self.allowed_domains.is_empty() && !self.allow_any_account {
+            return Err(format!(
+                "auth.providers '{id}': set allowed_domains (your Google Workspace domains), \
+                 or allow_any_account = true to let every Google account sign in"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// `https`, or `http` on localhost.
+fn check_https(raw: &str, what: &str) -> Result<(), String> {
+    let url = reqwest::Url::parse(raw).map_err(|e| format!("{what} '{raw}' is not a URL: {e}"))?;
+    let local = matches!(
+        url.host_str().unwrap_or_default(),
+        "localhost" | "127.0.0.1" | "[::1]"
+    );
+    if url.scheme() == "https" || (url.scheme() == "http" && local) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what} '{raw}' must use https (http is allowed only for localhost)"
+        ))
     }
 }
 
@@ -395,8 +531,39 @@ impl AmoebaConfig {
                 }
             }
             AUTH_MODE_JWKS => {
-                if self.auth.jwks_url.as_deref().is_none_or(str::is_empty) {
-                    return Err("auth.jwks_url is required when auth.mode = \"jwks\"".to_string());
+                // Without both, any token the IdP signs for any app would do.
+                let issuer = self
+                    .auth
+                    .issuer
+                    .as_deref()
+                    .filter(|i| !i.trim().is_empty())
+                    .ok_or(
+                        "auth.issuer is required when auth.mode = \"jwks\": tokens from any \
+                         other issuer must be refused",
+                    )?;
+                if self
+                    .auth
+                    .audience
+                    .as_deref()
+                    .is_none_or(|a| a.trim().is_empty())
+                {
+                    return Err(
+                        "auth.audience is required when auth.mode = \"jwks\": the IdP's ID for \
+                         Amoeba (Entra: the app ID URI, Okta: the authorization server's \
+                         audience, Keycloak: the client ID), so tokens for other apps are refused"
+                            .to_string(),
+                    );
+                }
+                check_https(issuer, "auth.issuer")?;
+                if let Some(url) = self.auth.jwks_url.as_deref().filter(|u| !u.is_empty()) {
+                    check_https(url, "auth.jwks_url")?;
+                }
+                if !self.auth.providers.is_empty() {
+                    return Err(
+                        "auth.providers need auth.mode = \"local_jwt\": in JWKS mode your \
+                         IdP signs people in itself"
+                            .to_string(),
+                    );
                 }
             }
             other => {
@@ -417,7 +584,35 @@ impl AmoebaConfig {
             }
             self.oauth.validated_public_url()?;
         }
+        let mut ids = std::collections::HashSet::new();
+        for provider in &self.auth.providers {
+            provider.validate()?;
+            if !ids.insert(provider.id.as_str()) {
+                return Err(format!("auth.providers id '{}' is used twice", provider.id));
+            }
+            if provider.sign_in_enabled() && self.oauth.public_url.is_none() {
+                return Err(format!(
+                    "auth.providers '{}' needs oauth.public_url (or a domain) for its \
+                     sign-in callback address",
+                    provider.id
+                ));
+            }
+            if !provider.id_jag_clients.is_empty() && !self.oauth.enabled {
+                return Err(format!(
+                    "auth.providers '{}' lists id_jag_clients, which needs [oauth] enabled = true",
+                    provider.id
+                ));
+            }
+        }
+        if !self.auth.providers.is_empty() && self.oauth.public_url.is_some() {
+            self.oauth.validated_public_url()?;
+        }
         Ok(())
+    }
+
+    /// The gateway's public origin for sign-in callbacks, when known.
+    pub fn public_url(&self) -> Option<String> {
+        self.oauth.validated_public_url().ok()
     }
 }
 
@@ -506,6 +701,84 @@ mod tests {
             config.auth.issuer.as_deref(),
             Some("https://auth.example.com")
         );
+    }
+
+    // @lat: [[users#Identity providers#JWKS mode checks issuer and audience]]
+    #[test]
+    fn jwks_mode_needs_issuer_and_audience() {
+        let parse = |extra: &str| {
+            toml::from_str::<AmoebaConfig>(&format!("[auth]\nmode = \"jwks\"\n{extra}"))
+                .unwrap()
+                .validate()
+        };
+        assert!(parse("issuer = \"https://idp.example\"\n").is_err());
+        assert!(parse("audience = \"api://amoeba\"\n").is_err());
+        assert!(parse("issuer = \"http://idp.example\"\naudience = \"a\"\n").is_err());
+        // jwks_url is optional: it comes from the issuer's discovery document.
+        parse("issuer = \"https://idp.example\"\naudience = \"a\"\npreset = \"entra\"\n").unwrap();
+        let config: AmoebaConfig = toml::from_str(
+            "[auth]\nmode = \"jwks\"\nissuer = \"https://kc.example/realms/x\"\naudience = \"amoeba\"\npreset = \"keycloak\"\n[auth.claims]\ndefault_roles = [\"viewer\"]\nrole_map = { \"amoeba-admins\" = [\"admin\"] }\n",
+        )
+        .unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.auth.preset, Preset::Keycloak);
+        assert_eq!(config.auth.claims.role_map["amoeba-admins"], ["admin"]);
+    }
+
+    // @lat: [[users#Identity providers#Provider settings are checked]]
+    #[test]
+    fn providers_are_checked() {
+        let parse = |provider: &str, oauth: &str| {
+            toml::from_str::<AmoebaConfig>(&format!(
+                "[auth]\njwt_secret = \"x\"\n[[auth.providers]]\n{provider}\n{oauth}"
+            ))
+            .unwrap()
+            .validate()
+        };
+        let public = "[oauth]\npublic_url = \"https://gw.example.com\"\n";
+        parse(
+            "id = \"google\"\npreset = \"google\"\nclient_id = \"c\"\nclient_secret = \"s\"\nallowed_domains = [\"corp.example\"]",
+            public,
+        )
+        .unwrap();
+        // Any Google account would do: refused unless asked for.
+        assert!(
+            parse(
+                "id = \"google\"\npreset = \"google\"\nclient_id = \"c\"\nclient_secret = \"s\"",
+                public
+            )
+            .is_err()
+        );
+        // Keycloak has no fixed issuer.
+        assert!(
+            parse(
+                "id = \"kc\"\npreset = \"keycloak\"\nclient_id = \"c\"\nclient_secret = \"s\"",
+                public
+            )
+            .is_err()
+        );
+        // Sign-in needs a callback address.
+        assert!(
+            parse(
+                "id = \"ms\"\npreset = \"entra\"\nissuer = \"https://login.microsoftonline.com/t/v2.0\"\nclient_id = \"c\"\nclient_secret = \"s\"",
+                ""
+            )
+            .is_err()
+        );
+        // ID-JAG needs the OAuth server.
+        assert!(
+            parse(
+                "id = \"okta\"\npreset = \"okta\"\nissuer = \"https://corp.okta.com\"\nid_jag_clients = [\"https://claude.ai/c\"]",
+                public
+            )
+            .is_err()
+        );
+        parse(
+            "id = \"okta\"\npreset = \"okta\"\nissuer = \"https://corp.okta.com\"\nid_jag_clients = [\"https://claude.ai/c\"]",
+            "[oauth]\nenabled = true\npublic_url = \"https://gw.example.com\"\n",
+        )
+        .unwrap();
+        assert!(parse("id = \"Bad Id\"\nissuer = \"https://x.example\"\nclient_id = \"c\"\nclient_secret = \"s\"", public).is_err());
     }
 
     #[test]
@@ -599,6 +872,7 @@ mod tests {
             users_file: DEFAULT_USERS_FILE.into(),
             revocation_file: DEFAULT_REVOCATION_FILE.into(),
             authorization_servers: Vec::new(),
+            ..Default::default()
         };
         assert_eq!(auth.resolve_jwt_secret().unwrap(), b"literal-secret");
 
@@ -660,6 +934,8 @@ mod tests {
             [auth]
             mode = "jwks"
             jwks_url = "https://auth.example.com/jwks.json"
+            issuer = "https://auth.example.com"
+            audience = "amoeba"
 
             [oauth]
             enabled = true

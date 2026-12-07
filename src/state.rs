@@ -42,6 +42,9 @@ pub struct AppState {
     /// Amoeba's own OAuth authorization server, when `[oauth]` is enabled;
     /// set once at startup.
     pub oauth: std::sync::OnceLock<Arc<crate::oauth::OAuthServer>>,
+    /// `[[auth.providers]]`: sign-in with an identity provider and ID-JAG
+    /// issuers; set once at startup.
+    pub providers: std::sync::OnceLock<Arc<crate::auth::providers::Providers>>,
     /// MCP tasks still running per service, which keep the app awake
     /// ([`crate::lifecycle::tasks`]); `open_tasks.json` next to the catalog.
     pub tasks: Arc<crate::lifecycle::tasks::TaskTracker>,
@@ -136,6 +139,7 @@ impl AppState {
             limits: Default::default(),
             authorization_servers: Default::default(),
             oauth: Default::default(),
+            providers: Default::default(),
             tasks: Arc::new(crate::lifecycle::tasks::TaskTracker::persistent(
                 config_dir.join("open_tasks.json"),
             )),

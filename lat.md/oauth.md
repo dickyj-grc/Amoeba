@@ -82,6 +82,16 @@ A redirect to `http://127.0.0.1`, `[::1]` or `localhost` matches a registered on
 
 Claude Code's and Codex's client metadata documents list `http://localhost/callback` and `http://127.0.0.1/callback` without a port and add the one their listener got. [[src/oauth/clients.rs#Client#allows_redirect]] applies the rule.
 
+## ID-JAG
+
+With an ID-JAG (Identity Assertion JWT Authorization Grant), an admin allows an AI app once in the company IdP and people use it with no consent screen; `/oauth/token` takes `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`.
+
+This is MCP's Enterprise-Managed Authorization, e.g. Claude Enterprise with Okta. The app swaps the person's SSO session at the IdP for an ID-JAG naming Amoeba's issuer, then posts it here. An `[[auth.providers]]` entry whose `id_jag_clients` lists the app makes its issuer trusted ([[src/oauth/id_jag.rs#verify]]). The user is created on first use like a sign-in, and the token is for the assertion's `resource` (else the request's, else the tool hub). No refresh token is issued: the app asks the IdP again, which refuses disabled people. Each use is listed under Connected apps while its token lasts. Metadata lists the grant type only when an IdP is trusted for it.
+
+### Assertions are checked
+
+An assertion needs the IdP's signature, `typ` `oauth-id-jag+jwt`, `aud` = Amoeba's issuer, a listed `client_id` matching the request's, a lifetime of at most 10 minutes, and a `jti` not used before.
+
 ## Connected apps
 
 Admins see every connection per user in the console's Connected apps dialog and can revoke one; deleting a user ends all of theirs at once.

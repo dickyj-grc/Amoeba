@@ -13,6 +13,20 @@
 - **On DigitalOcean**: `benches/do-bench.py`, or the on-demand *Benchmark on DigitalOcean* workflow with the nightly e2e's token, runs it on a fresh 2 vCPU / 4 GB droplet and destroys it afterwards.
 - **`docker-compose.quickstart.yml` passes `AMOEBA_RATE_LIMIT_PER_MINUTE` through** (unset keeps the default of 600).
 
+### Upgrade notes
+
+- **JWKS mode needs `auth.issuer` and `auth.audience`**, and refuses to start without them: before, a token the IdP signed for any other app was accepted. `auth.jwks_url` may now be left out; it comes from the issuer's discovery document.
+
+### Deployers edit their own app files
+
+- **A Deploy token reaches its own apps' files**: `GET|PUT|DELETE /admin/apps/<app>/files/...` and `file-history` now accept the `deployer` role for apps its user deployed, so `amoeba-mcp` can fix an app's scripts or queries without reinstalling. Writes go live at once (no approval step) and are audited as before; other apps' files answer 403.
+
+### Company identity providers
+
+- **Real Entra, Keycloak and Okta tokens work in JWKS mode.** `auth.preset` (`entra`, `keycloak`, `okta`, `google`, `generic`) says where the IdP keeps roles, the user id and the org; `[auth.claims]` overrides it and maps IdP roles or groups to Amoeba roles. Tokens no longer need a top-level `roles` or a `jti`. `GET /auth/me` shows what Amoeba read from a token.
+- **Sign in with Google, Microsoft or Keycloak** (`[[auth.providers]]`, local JWT mode), on the console and on the consent page ChatGPT and Claude show. Users are created on first sign-in. Someone disabled in the IdP loses their AI app connections at the next token refresh.
+- **ID-JAG**: `/oauth/token` accepts identity assertions (`urn:ietf:params:oauth:grant-type:jwt-bearer`) from an IdP that lists the app in `id_jag_clients`, so a Claude Enterprise admin can grant Amoeba once in Okta with no consent screens.
+
 ## 0.1.10 — 2026-12-06
 
 Per-app startup timeouts for slow apps such as Stirling PDF, MCP 2026-07-28 with confirm before write, and a Connect card for any AI client.

@@ -24,7 +24,7 @@ use tokio::sync::Mutex;
 
 pub const ADMIN_ROLE: &str = "admin";
 pub const MIN_PASSWORD_LEN: usize = 8;
-const MAX_USERNAME_LEN: usize = 64;
+pub const MAX_USERNAME_LEN: usize = 64;
 
 #[derive(Debug, Deserialize)]
 pub struct CreateUserRequest {
@@ -59,7 +59,7 @@ fn bad_request(message: impl Into<String>) -> HttpError {
 
 /// Read-modify-write of `users.json` happens one request at a time, so two
 /// admins saving at once cannot overwrite each other.
-fn users_lock() -> &'static Mutex<()> {
+pub fn users_lock() -> &'static Mutex<()> {
     static LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
 }
@@ -255,6 +255,9 @@ pub async fn delete_user(
     // Their connected AI apps stop working now, not when tokens expire.
     state.revoke_oauth_for_user(&username).await;
     state.revoke_personal_tokens_for_user(&username).await;
+    if let Some(providers) = state.providers.get() {
+        providers.sessions.remove(&username);
+    }
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -281,6 +284,10 @@ pub struct UserView {
     pub can_reach: Vec<Reach>,
     /// AI apps the user connected through OAuth sign-in.
     pub connected_apps: usize,
+    /// The identity provider (`auth.providers` id) the user signs in with;
+    /// absent for password users.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -395,6 +402,7 @@ pub async fn list_users(
                 is_admin: user.roles.iter().any(|r| r == ADMIN_ROLE),
                 can_reach: reach(&catalog, &claims),
                 connected_apps: connections.iter().filter(|c| c.user == *username).count(),
+                provider: user.idp.as_ref().map(|l| l.provider.clone()),
             }
         })
         .collect();
