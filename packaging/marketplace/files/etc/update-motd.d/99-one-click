@@ -1,0 +1,39 @@
+#!/bin/sh
+# Login message of the Amoeba 1-Click image: where the console is and how to
+# read the admin password, which the first boot generated on this VM.
+
+domain="$(sed -n 's/^AMOEBA_DOMAIN=//p' /opt/amoeba/.env 2> /dev/null)"
+ip="$(hostname -I 2> /dev/null | awk '{print $1}')"
+if [ -n "$domain" ]; then
+  console="https://${domain}"
+else
+  console="http://${ip:-<this-droplet-ip>}:8080"
+fi
+
+cat << EOF
+********************************************************************************
+
+Amoeba, the MCP gateway: https://github.com/dickyj-grc/Amoeba
+
+  Web console:     ${console}
+  Sign in as:      admin
+  Admin password:  docker exec amoeba cat /etc/amoeba/admin-password
+  MCP endpoint:    ${console}/mcp  (ChatGPT or Claude connector: /mcp/hub)
+
+The console is plain HTTP on port 8080 until you give Amoeba a domain. Point a
+DNS A record at this server, then switch to built-in HTTPS (Let's Encrypt):
+
+  AMOEBA_DOMAIN=mcp.example.com /opt/amoeba/install.sh
+
+Manage:  cd /opt/amoeba && docker compose -p amoeba ps|logs
+Upgrade: cd /opt/amoeba && docker compose -p amoeba pull && docker compose -p amoeba up -d
+         (users, apps and secrets stay in the amoeba-data volume)
+EOF
+
+if ! timeout 3 docker inspect amoeba > /dev/null 2>&1; then
+  echo
+  echo "Amoeba is still starting (first boot). Follow: tail -f /var/log/amoeba-first-boot.log"
+fi
+echo
+echo "To remove this message: rm /etc/update-motd.d/99-one-click"
+echo "********************************************************************************"

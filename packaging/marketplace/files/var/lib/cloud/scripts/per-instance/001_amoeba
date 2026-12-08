@@ -1,0 +1,15 @@
+#!/bin/bash
+# First boot of an Amoeba 1-Click image (DigitalOcean, Hetzner, Vultr).
+#
+# cloud-init runs this once per instance. The image holds Docker, the pulled
+# Amoeba image and /opt/amoeba (compose file, .env) but no container, volume
+# or secret: starting the container here makes a fresh amoeba-data volume, in
+# which Amoeba generates this VM's signing secret and admin password.
+set -euo pipefail
+
+LOG=/var/log/amoeba-first-boot.log
+exec > >(tee -a "$LOG") 2>&1
+echo "amoeba-first-boot: $(date -u +%FT%TZ)"
+
+/opt/amoeba/install.sh --start-only
+echo "amoeba-first-boot: done"

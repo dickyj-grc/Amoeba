@@ -92,6 +92,10 @@ curl -fsSL https://raw.githubusercontent.com/dickyj-grc/Amoeba/main/scripts/inst
 
 It installs Docker if missing and starts the public setup (without `AMOEBA_DOMAIN`, the quick start). Paste the same file as cloud-init user data on DigitalOcean, Hetzner or any Ubuntu VM.
 
+### 1-Click images (DigitalOcean, Hetzner, Vultr)
+
+`packaging/marketplace/` builds a ready VM image with Packer from the same installer: Docker and Amoeba are in the image, and each VM generates its own signing secret and admin password on first boot. The login message shows the console URL and how to read the password. How to build each image and submit the DigitalOcean Marketplace one: [packaging/marketplace/README.md](packaging/marketplace/README.md).
+
 ### Releases: multi-arch, signed, and binaries
 
 Images (`ghcr.io/dickyj-grc/amoeba`, `amoeba-mcp`, `amoeba-db`) are published for `linux/amd64` and `linux/arm64`, so they run natively on Graviton, Ampere and Hetzner CAX VMs. Tags: `:X.Y.Z`, `:X.Y` (follows patch releases) and `:latest`. Each image is signed with keyless cosign and carries an SBOM and SLSA provenance:

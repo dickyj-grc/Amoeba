@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### 1-Click images
+
+- **`packaging/marketplace/amoeba.pkr.hcl`** builds an Amoeba VM image for the DigitalOcean Marketplace, and the same image as a Hetzner Cloud or Vultr snapshot, with one shared provisioning. Each VM generates its own secrets and admin password on first boot; the login message says where the console is and how to read the password. `img_check.py` fails the build if SSH keys, a password, cloud-init state, a secret or Amoeba's data volume would reach the image. Building and submitting: `packaging/marketplace/README.md`.
+- **`scripts/install.sh --no-start`** installs Docker, the compose file and the image without starting anything; **`--start-only`** starts such an install later. `AMOEBA_COMPOSE_URL` picks another compose file (`file://` works).
 ### Install any MCP server by name
 
 - **Type a name, get a remote MCP server.** The console's *MCP server by name* tab takes an MCP Registry name (`io.github.owner/server`), an npm package (`npm:<pkg>` or a bare name) or `pypi:<pkg>`, previews the generated `amoeba.yaml`, asks for the secrets the server declares, and installs it: sandboxed, bridged from stdio to streamable HTTP by Supergateway, scaling to zero.

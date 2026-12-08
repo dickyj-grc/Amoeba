@@ -58,6 +58,32 @@ Two scripts in `scripts/` install Amoeba without a checkout: one for a server, o
 
 It installs Docker from Docker's apt repository when `docker compose` is missing, downloads `docker-compose.quickstart.yml` from `main` into `/opt/amoeba`, pins its image to `AMOEBA_VERSION` (default `0.1`), writes `AMOEBA_VERSION` and `AMOEBA_DOMAIN` to `/opt/amoeba/.env`, then pulls and runs `docker compose -p amoeba up -d`. It waits for `:8080` and prints how to read the admin password rather than the password itself. Running it again upgrades in place; state stays in the `amoeba-data` volume. Rerunning does no config check, backup or rollback; `amoeba-admin upgrade` on the same layout does ([[ops#Upgrade]]). It is the e2e cloud-init without the test parts (no clone, test Caddyfile or fixed secrets).
 
+`--no-start` stops after pulling the image, leaving no container, volume or secret; `--start-only` later starts that install without downloading or pulling. `AMOEBA_COMPOSE_URL` replaces the compose file from `main` (a `file://` URL works). The [[release#Installers#1-Click images]] use all three.
+
+### 1-Click images
+
+`packaging/marketplace/amoeba.pkr.hcl` builds a VM image for the DigitalOcean Marketplace, and the same image as a Hetzner or Vultr snapshot, from Ubuntu 24.04 with one shared provisioning.
+
+The layout follows DigitalOcean's marketplace-partners conventions. `packaging/marketplace/README.md` covers building each image and submitting the DigitalOcean one in the Vendor Portal. No CI builds images: a build creates a billed VM and snapshot.
+
+#### Install modes
+
+The image is built with `install.sh --no-start` and each VM's first boot runs `install.sh --start-only`, so the installer stays the one place that installs Amoeba.
+
+`scripts/provision.sh` upgrades packages, runs the installer with the checkout's `docker-compose.quickstart.yml`, copies `install.sh` to `/opt/amoeba`, and enables ufw (22 limited, 80, 443, 8080). Docker's published ports bypass ufw, so the rules document what is open rather than close it.
+
+The cloud-init per-instance script `/var/lib/cloud/scripts/per-instance/001_amoeba` starts the container, which creates a fresh `amoeba-data` volume and generates the signing secret and `admin` password there ([[src/bootstrap.rs#ensure_admin]]). No secret is ever in the image. `/etc/update-motd.d/99-one-click` shows the console URL (the domain from `.env`, else the VM's address on `:8080`) and how to read the password.
+
+`packaging/marketplace/tests/test_install_modes.py` runs the installer with Docker stubbed out and checks that `--no-start` pulls without `up` and `--start-only` starts without a pull.
+
+#### Image check
+
+`scripts/cleanup.sh` scrubs the build VM like DigitalOcean's cleanup script, and `img_check.py` then fails the build if anything a VM must not share is left.
+
+Failures: an authorized SSH key, SSH host keys, an account with a password, cloud-init instance state, cached `.deb` files, any Docker container or volume (Amoeba state), a secret-like key in `/opt/amoeba/.env`, a missing first-boot or motd script, or ufw disabled or missing a port. Leftover logs, history, apt lists, `/tmp` files and a set machine-id only warn, since the running build VM writes some after cleanup.
+
+Cleanup does not use `cloud-init clean`: it deletes all of `/var/lib/cloud`, the per-instance script included. It removes only `instances/`. It also locks root's password, which Vultr sets on the build VM.
+
 ### Binary install
 
 `scripts/install-binaries.sh` is a POSIX `sh` installer that picks the target from `uname`, downloads the tarball and its `.sha256`, checks it and installs the three binaries.
