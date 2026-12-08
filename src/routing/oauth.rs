@@ -147,6 +147,7 @@ fn redirect_with(redirect_uri: &str, pairs: &[(&str, &str)]) -> Response {
     Redirect::to(url.as_str()).into_response()
 }
 
+#[allow(clippy::result_large_err)]
 async fn check(
     state: &AppState,
     oauth: &OAuthServer,

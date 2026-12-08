@@ -252,7 +252,6 @@ impl AppManager {
             let secret_path = app_secrets_dir.join(key);
             fs::write(&secret_path, value)?;
             let mut perms = fs::metadata(&secret_path)?.permissions();
-            perms.set_readonly(false);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -335,15 +334,15 @@ impl AppManager {
         let stack_dir = self.stacks_dir().join(app_name);
         let app_secrets_dir = self.secrets_dir().join(app_name);
 
-        if stack_dir.exists() {
-            if let Err(e) = fs::remove_dir_all(&stack_dir) {
-                warn!(app = %app_name, "failed to remove stack dir: {e}");
-            }
+        if stack_dir.exists()
+            && let Err(e) = fs::remove_dir_all(&stack_dir)
+        {
+            warn!(app = %app_name, "failed to remove stack dir: {e}");
         }
-        if app_secrets_dir.exists() {
-            if let Err(e) = fs::remove_dir_all(&app_secrets_dir) {
-                warn!(app = %app_name, "failed to remove secrets dir: {e}");
-            }
+        if app_secrets_dir.exists()
+            && let Err(e) = fs::remove_dir_all(&app_secrets_dir)
+        {
+            warn!(app = %app_name, "failed to remove secrets dir: {e}");
         }
         let app_files_dir = self.files_root().join(app_name);
         for dir in [app_files_dir]
@@ -365,7 +364,7 @@ impl AppManager {
     fn materialize_files(
         &self,
         app: &str,
-        seeds: &[(FileMount, Vec<(String, Vec<u8>)>)],
+        seeds: &[Seed],
         keep: bool,
     ) -> Result<(), AppManagerError> {
         let root = self.files_root();
@@ -673,11 +672,11 @@ fn check_owner(
     }
 }
 
+/// A declared folder and the seed files (path, bytes) the package ships for it.
+type Seed = (FileMount, Vec<(String, Vec<u8>)>);
+
 /// Each declared folder with the seed files the package ships for it.
-fn read_seeds(
-    entries: &[AppFiles],
-    package_dir: &Path,
-) -> Result<Vec<(FileMount, Vec<(String, Vec<u8>)>)>, AppManagerError> {
+fn read_seeds(entries: &[AppFiles], package_dir: &Path) -> Result<Vec<Seed>, AppManagerError> {
     entries
         .iter()
         .map(|entry| {
@@ -1026,7 +1025,7 @@ async fn decrypt_secret_files(
             )));
         }
 
-        let plaintext = decrypt_age_file(&full_path, &identity).await?;
+        let plaintext = decrypt_age_file(&full_path, identity).await?;
         let plaintext = String::from_utf8(plaintext).map_err(|e| {
             AppManagerError::Decrypt(format!("secret '{key}' is not valid UTF-8: {e}"))
         })?;
@@ -1599,12 +1598,12 @@ fn edit_role(
     }
 
     if let Some(tenant) = &service.tenant {
-        if let Some(org) = grant.org.as_deref().filter(|org| !org.is_empty()) {
-            if org != tenant {
-                return Err(AppManagerError::Validation(format!(
-                    "service is bound to tenant '{tenant}'"
-                )));
-            }
+        if let Some(org) = grant.org.as_deref().filter(|org| !org.is_empty())
+            && org != tenant
+        {
+            return Err(AppManagerError::Validation(format!(
+                "service is bound to tenant '{tenant}'"
+            )));
         }
     } else if grant.org.as_ref().is_some_and(|org| !org.is_empty()) {
         return Err(AppManagerError::Validation(
@@ -2517,8 +2516,7 @@ permissions:
             writer.finish().unwrap();
         }
 
-        let manifest = format!(
-            r#"
+        let manifest = r#"
 api_version: v1
 name: encrypted-app
 version: 1.0.0
@@ -2536,7 +2534,7 @@ schema:
       required: true
       file: secrets/api_key.age
 "#
-        );
+        .to_string();
 
         let mut buf = Vec::new();
         {

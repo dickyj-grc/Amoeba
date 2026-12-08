@@ -503,12 +503,12 @@ impl AmoebaConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if let Some(mode) = &self.server.mode {
-            if mode != "standalone" {
-                return Err(format!(
-                    "server.mode '{mode}' is not supported: only \"standalone\" exists today"
-                ));
-            }
+        if let Some(mode) = &self.server.mode
+            && mode != "standalone"
+        {
+            return Err(format!(
+                "server.mode '{mode}' is not supported: only \"standalone\" exists today"
+            ));
         }
 
         self.server.bind_addr.parse::<SocketAddr>().map_err(|e| {

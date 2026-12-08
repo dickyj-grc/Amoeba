@@ -109,7 +109,7 @@ mod tests {
 
     #[test]
     fn sum_resource_usage_adds_across_multiple_specs() {
-        let specs = vec![
+        let specs = [
             spec(Some(1000), Some(2), None),
             spec(Some(2000), Some(4), Some(500)),
         ];
@@ -121,7 +121,7 @@ mod tests {
 
     #[test]
     fn sum_resource_usage_treats_missing_fields_as_zero() {
-        let specs = vec![spec(Some(1000), None, None), spec(None, None, None)];
+        let specs = [spec(Some(1000), None, None), spec(None, None, None)];
         let total = sum_resource_usage(specs.iter());
         assert_eq!(total.memory_mb, Some(1000));
         assert_eq!(total.cpu_cores, Some(0));

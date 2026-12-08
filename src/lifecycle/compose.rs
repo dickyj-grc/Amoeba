@@ -210,15 +210,15 @@ impl ComposeDriver {
             .expect("generated compose document is always valid JSON");
         std::fs::write(&self.compose_file, contents)?;
 
-        if !stack.env_vars.is_empty() {
-            if let Some(parent) = self.compose_file.parent() {
-                let contents: String = stack
-                    .env_vars
-                    .iter()
-                    .map(|(k, v)| format!("{k}={v}\n"))
-                    .collect();
-                std::fs::write(parent.join(".env"), contents)?;
-            }
+        if !stack.env_vars.is_empty()
+            && let Some(parent) = self.compose_file.parent()
+        {
+            let contents: String = stack
+                .env_vars
+                .iter()
+                .map(|(k, v)| format!("{k}={v}\n"))
+                .collect();
+            std::fs::write(parent.join(".env"), contents)?;
         }
 
         Ok(())
@@ -234,12 +234,11 @@ impl ComposeDriver {
             .arg("-p")
             .arg(&self.project_name);
 
-        if let Some(stack) = &self.inline {
-            if !stack.env_vars.is_empty() {
-                if let Some(parent) = self.compose_file.parent() {
-                    cmd.arg("--env-file").arg(parent.join(".env"));
-                }
-            }
+        if let Some(stack) = &self.inline
+            && !stack.env_vars.is_empty()
+            && let Some(parent) = self.compose_file.parent()
+        {
+            cmd.arg("--env-file").arg(parent.join(".env"));
         }
 
         cmd.args(args)

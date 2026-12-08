@@ -39,6 +39,7 @@ pub struct AppleContainerDriver {
 }
 
 impl AppleContainerDriver {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         container_name: String,
         image: String,

@@ -1092,12 +1092,11 @@ async fn a_deployer_changes_files_only_on_its_own_apps() {
         StatusCode::FORBIDDEN
     );
     // Admins still reach every app's files.
-    assert_eq!(
+    assert!(
         call(put_request(&other, &admin, "console.log('ops')"))
             .await
             .status()
-            .is_success(),
-        true
+            .is_success()
     );
 
     for (token, name) in [(&bob, &mine), (&admin, &theirs)] {
