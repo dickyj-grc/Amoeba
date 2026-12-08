@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### 1-Click images
+
+- **`packaging/marketplace/amoeba.pkr.hcl`** builds an Amoeba VM image for the DigitalOcean Marketplace, and the same image as a Hetzner Cloud or Vultr snapshot, with one shared provisioning. Each VM generates its own secrets and admin password on first boot; the login message says where the console is and how to read the password. `img_check.py` fails the build if SSH keys, a password, cloud-init state, a secret or Amoeba's data volume would reach the image. Building and submitting: `packaging/marketplace/README.md`.
+- **`scripts/install.sh --no-start`** installs Docker, the compose file and the image without starting anything; **`--start-only`** starts such an install later. `AMOEBA_COMPOSE_URL` picks another compose file (`file://` works).
+
 ### Security classes
 
 - **`lat.md/security-classes.md`** covers 7 attack classes on MCP gateways, each with where it was seen, what stops it in Amoeba, what is left open, and one test in `tests/security_classes.rs` that replays it.
