@@ -231,6 +231,7 @@ Ask Claude, ChatGPT, or Gemini to build a small app, and it can be running on Am
 
 - **From the AI itself:** with [amoeba-mcp](docs/mcp-server.md) connected, the assistant that wrote the app deploys it with one tool call (`deploy_service`), from a Dockerfile, a source tarball, or an image. It can then read the build and runtime logs and fix what broke.
 - **From the web console:** pick a ready-made app from the **App library** (its image, start command, port and API come set up, with no build), or paste a Dockerfile, point at a Git repo, or enter an image. Amoeba builds the image on its own host when needed and deploys it.
+- **Any MCP server by name:** type an [MCP Registry](https://registry.modelcontextprotocol.io) name (`io.github.owner/server`), an npm package or `pypi:<package>`. Amoeba pins the exact version, runs the stdio server in the sandbox behind an HTTP bridge, sleeps it when idle, and asks only for the secrets it declares ([generated manifests](docs/manifest.md#manifests-generated-from-a-name)).
 - **No platform work per app:** no DNS record, TLS certificate, reverse-proxy rule, or port to pick. The app is reachable at `/v1/<app>/`, sleeps when idle, and gets its secrets from Amoeba instead of from its code.
 
 ### Why they belong together
