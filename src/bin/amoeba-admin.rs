@@ -9,6 +9,8 @@
 //!   amoeba-admin restore <file|-> [--dir /etc/amoeba] [--passphrase-file <f> | --identity <keyfile>] [--force]
 //!   amoeba-admin doctor [--dir /etc/amoeba] [--no-docker]
 //!   amoeba-admin check-app <package-dir>... | --all [--root <repo>]
+//!   amoeba-admin upgrade <version> [--compose-dir /opt/amoeba] [options]
+//!   amoeba-admin upgrade --binary <new amoeba> --restart-cmd <cmd> [options]
 
 use amoeba::auth::users::UserStore;
 use std::env;
@@ -28,6 +30,7 @@ fn main() -> ExitCode {
         Some("restore") => run_restore(&args[1..]),
         Some("doctor") => return run_doctor(&args[1..]),
         Some("check-app") => return run_check_app(&args[1..]),
+        Some("upgrade") => return run_upgrade(&args[1..]),
         _ => {
             print_usage();
             return ExitCode::FAILURE;
@@ -53,6 +56,10 @@ fn print_usage() {
          \x20 amoeba-admin restore <file|-> [--dir /etc/amoeba] [--passphrase-file <f> | --identity <keyfile>] [--force]\n\
          \x20 amoeba-admin doctor [--dir /etc/amoeba] [--no-docker]\n\
          \x20 amoeba-admin check-app <package-dir>... | --all [--root <repo>]\n\
+         \x20 amoeba-admin upgrade <version> [--compose-dir /opt/amoeba] [--container amoeba] [options]\n\
+         \x20 amoeba-admin upgrade --binary <new amoeba> --restart-cmd <cmd> [--stop-cmd <cmd>] [--installed /usr/local/bin/amoeba] [--env-file F] [--dir /etc/amoeba] [options]\n\
+         \x20   options: [--backup-dir D] [--passphrase-file F | --recipient age1... --identity KEYFILE]\n\
+         \x20            [--health-url http://127.0.0.1:8080/healthz] [--timeout 120]\n\
          \n\
          backup/restore read the passphrase from AMOEBA_BACKUP_PASSPHRASE when no key option is given."
     );
@@ -481,5 +488,264 @@ fn run_check_app(args: &[String]) -> ExitCode {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+const DEFAULT_COMPOSE_DIR: &str = "/opt/amoeba";
+const DEFAULT_HEALTH_URL: &str = "http://127.0.0.1:8080/healthz";
+
+#[derive(Debug, Default, PartialEq)]
+struct UpgradeFlags {
+    version: Option<String>,
+    binary: Option<String>,
+    compose_dir: Option<String>,
+    container: Option<String>,
+    installed: Option<String>,
+    dir: Option<String>,
+    restart_cmd: Option<String>,
+    stop_cmd: Option<String>,
+    env_file: Option<String>,
+    backup_dir: Option<String>,
+    passphrase_file: Option<String>,
+    recipient: Option<String>,
+    identity: Option<String>,
+    health_url: Option<String>,
+    timeout: Option<u64>,
+}
+
+fn parse_upgrade_flags(args: &[String]) -> Result<UpgradeFlags, String> {
+    let mut f = UpgradeFlags::default();
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        let slot = match flag {
+            "--binary" => &mut f.binary,
+            "--compose-dir" => &mut f.compose_dir,
+            "--container" => &mut f.container,
+            "--installed" => &mut f.installed,
+            "--dir" => &mut f.dir,
+            "--restart-cmd" => &mut f.restart_cmd,
+            "--stop-cmd" => &mut f.stop_cmd,
+            "--env-file" => &mut f.env_file,
+            "--backup-dir" => &mut f.backup_dir,
+            "--passphrase-file" => &mut f.passphrase_file,
+            "--recipient" => &mut f.recipient,
+            "--identity" => &mut f.identity,
+            "--health-url" => &mut f.health_url,
+            "--timeout" => {
+                let v = next_value(args, &mut i, flag)?;
+                let secs: u64 = v
+                    .parse()
+                    .map_err(|_| format!("--timeout takes seconds, not {v}"))?;
+                if secs == 0 {
+                    return Err("--timeout must be at least 1 second".into());
+                }
+                f.timeout = Some(secs);
+                continue;
+            }
+            other if other.starts_with("--") => return Err(format!("unknown flag {other}")),
+            other => {
+                if f.version.replace(other.to_string()).is_some() {
+                    return Err("give one version".into());
+                }
+                i += 1;
+                continue;
+            }
+        };
+        *slot = Some(next_value(args, &mut i, flag)?);
+    }
+    match (&f.version, &f.binary) {
+        (Some(_), Some(_)) => Err("give a version (Compose) or --binary, not both".into()),
+        (None, None) => Err(
+            "usage: amoeba-admin upgrade <version> (Docker Compose install) \
+             or amoeba-admin upgrade --binary <new amoeba> --restart-cmd <cmd>"
+                .into(),
+        ),
+        (None, Some(_)) if f.restart_cmd.is_none() => Err(
+            "--binary needs --restart-cmd, the command that restarts the gateway \
+             (e.g. 'systemctl restart amoeba')"
+                .into(),
+        ),
+        _ => Ok(f),
+    }
+}
+
+/// The backup key for an upgrade: a passphrase, or a recipient together
+/// with the identity a rollback needs to open the backup again.
+fn upgrade_key(f: &UpgradeFlags) -> Result<amoeba::ops::upgrade::BackupKey, String> {
+    use amoeba::ops::upgrade::BackupKey;
+    let ops = OpsFlags {
+        passphrase_file: f.passphrase_file.clone(),
+        ..Default::default()
+    };
+    match (&f.recipient, &f.identity, passphrase(&ops)?) {
+        (Some(_), _, Some(_)) => Err("give a recipient or a passphrase, not both".into()),
+        (Some(r), Some(id), None) => Ok(BackupKey::Recipient {
+            recipient: r.clone(),
+            identity: id.into(),
+        }),
+        (Some(_), None, None) => {
+            Err("--recipient needs --identity too: a rollback must open the backup again".into())
+        }
+        (None, _, Some(p)) if p.len() < 12 => {
+            Err("use a passphrase of at least 12 characters".into())
+        }
+        (None, _, Some(p)) => Ok(BackupKey::Passphrase(p)),
+        (None, _, None) => Err(
+            "upgrade backs up first, and a backup is always encrypted: set \
+             AMOEBA_BACKUP_PASSPHRASE, or pass --passphrase-file, or --recipient with --identity"
+                .into(),
+        ),
+    }
+}
+
+/// `amoeba-admin upgrade`: exits 0 when the new version is up, 1 when it
+/// was refused, rolled back or the rollback failed.
+fn run_upgrade(args: &[String]) -> ExitCode {
+    use amoeba::ops::upgrade::{
+        HealthWait, Outcome,
+        binary::Binary,
+        compose::Compose,
+        run,
+        shell::{HttpProbe, RealShell},
+    };
+    use std::path::PathBuf;
+    let fail = |e: String| {
+        eprintln!("error: {e}");
+        ExitCode::FAILURE
+    };
+    let flags = match parse_upgrade_flags(args) {
+        Ok(f) => f,
+        Err(e) => return fail(e),
+    };
+    let key = match upgrade_key(&flags) {
+        Ok(k) => k,
+        Err(e) => return fail(e),
+    };
+    let url = flags.health_url.as_deref().unwrap_or(DEFAULT_HEALTH_URL);
+    let probe = match HttpProbe::new(url) {
+        Ok(p) => p,
+        Err(e) => return fail(e),
+    };
+    let probe = Box::new(move || probe.check());
+    let mut wait = HealthWait::default();
+    if let Some(t) = flags.timeout {
+        wait.timeout = std::time::Duration::from_secs(t);
+    }
+
+    let result = if let Some(new) = &flags.binary {
+        let mut p = Binary {
+            shell: RealShell,
+            installed: flags
+                .installed
+                .as_deref()
+                .unwrap_or("/usr/local/bin/amoeba")
+                .into(),
+            state_dir: flags.dir.as_deref().unwrap_or(DEFAULT_STATE_DIR).into(),
+            backup_dir: flags
+                .backup_dir
+                .as_deref()
+                .unwrap_or("/var/backups/amoeba")
+                .into(),
+            key,
+            restart_cmd: flags.restart_cmd.clone().unwrap_or_default(),
+            stop_cmd: flags.stop_cmd.clone(),
+            env_file: flags.env_file.as_ref().map(Into::into),
+            probe,
+            check_timeout: std::time::Duration::from_secs(30),
+        };
+        run(&mut p, new, wait)
+    } else {
+        let version = flags.version.clone().unwrap_or_default();
+        let dir = PathBuf::from(flags.compose_dir.as_deref().unwrap_or(DEFAULT_COMPOSE_DIR));
+        let backup_dir = flags
+            .backup_dir
+            .as_ref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dir.join("backups"));
+        let mut p = Compose::new(
+            RealShell,
+            dir,
+            flags.container.clone().unwrap_or_else(|| "amoeba".into()),
+            backup_dir,
+            key,
+            probe,
+        );
+        run(&mut p, &version, wait)
+    };
+
+    match result {
+        Ok(Outcome::Upgraded { from, to, backup }) => {
+            println!(
+                "upgraded {from} -> {to}; healthy at {url}. Backup from before: {}",
+                backup.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(Outcome::RolledBack {
+            from,
+            to,
+            backup,
+            reason,
+            healthy,
+        }) => {
+            eprintln!(
+                "upgrade to {to} failed ({reason}); rolled back to {from} and restored the state from {}",
+                backup.display()
+            );
+            if healthy {
+                eprintln!("the previous version is healthy again at {url}");
+            } else {
+                eprintln!(
+                    "the previous version is NOT healthy at {url} yet; check the gateway's logs"
+                );
+            }
+            ExitCode::FAILURE
+        }
+        Err(e) => fail(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod upgrade_tests {
+    use super::*;
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn compose_and_binary_forms() {
+        let f = parse_upgrade_flags(&args(&["0.1.11", "--timeout", "60"])).unwrap();
+        assert_eq!(f.version.as_deref(), Some("0.1.11"));
+        assert_eq!(f.timeout, Some(60));
+        let f = parse_upgrade_flags(&args(&[
+            "--binary",
+            "/tmp/new/amoeba",
+            "--restart-cmd",
+            "systemctl restart amoeba",
+        ]))
+        .unwrap();
+        assert_eq!(f.binary.as_deref(), Some("/tmp/new/amoeba"));
+        assert_eq!(f.restart_cmd.as_deref(), Some("systemctl restart amoeba"));
+    }
+
+    #[test]
+    fn refuses_ambiguous_or_incomplete_requests() {
+        assert!(parse_upgrade_flags(&args(&[])).is_err());
+        assert!(
+            parse_upgrade_flags(&args(&["0.2", "--binary", "x", "--restart-cmd", "y"])).is_err()
+        );
+        let err = parse_upgrade_flags(&args(&["--binary", "x"])).unwrap_err();
+        assert!(err.contains("--restart-cmd"), "{err}");
+        assert!(parse_upgrade_flags(&args(&["0.2", "--timeout", "0"])).is_err());
+        assert!(parse_upgrade_flags(&args(&["0.2", "--bogus"])).is_err());
+    }
+
+    #[test]
+    fn recipient_needs_an_identity_for_the_rollback() {
+        let f = parse_upgrade_flags(&args(&["0.2", "--recipient", "age1xyz"])).unwrap();
+        let err = upgrade_key(&f).err().unwrap();
+        assert!(err.contains("--identity"), "{err}");
     }
 }

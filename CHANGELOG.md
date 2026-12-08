@@ -8,6 +8,10 @@
 - **Pinned versions**: "latest" is resolved to the exact version npm or PyPI reports, so a reinstall runs the same code. The service records `source: {kind: registry|npm|pypi, id, version}`.
 - **API**: `POST /admin/by-name/preview` and `POST /admin/by-name/install`, deploy routes open to `admin` and `deployer` (a deployer cannot replace another user's app). The install generates the manifest again on the gateway; the caller cannot send one.
 - `AMOEBA_MCP_REGISTRY_URL`, `AMOEBA_NPM_REGISTRY_URL` and `AMOEBA_PYPI_URL` point the lookups at a mirror.
+### Safe upgrades
+
+- **`amoeba-admin upgrade`** checks the current config against the new version, backs up the state (encrypted, as `amoeba-admin backup`), switches, and waits for `/healthz`. If the new gateway is not healthy within `--timeout` (120 s), it rolls back on its own: the previous image or binary and the backed-up state come back, the gateway restarts, and the command reports what happened and exits 1. Works on the Docker Compose install from `scripts/install.sh` (`amoeba-admin upgrade 0.1.11`) and on binaries under your own service manager (`--binary <new amoeba> --restart-cmd '…'`).
+- **`amoeba --check-config`** loads the config and the state it names without starting or writing anything, and exits 1 with the reason when the gateway would not start. `amoeba --version` prints the version. Unknown arguments to `amoeba` now exit 2 instead of being ignored.
 
 ### Security classes
 

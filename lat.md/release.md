@@ -56,7 +56,7 @@ Two scripts in `scripts/` install Amoeba without a checkout: one for a server, o
 
 `scripts/install.sh` sets up an Ubuntu or Debian VM in one command and also works as cloud-init user data.
 
-It installs Docker from Docker's apt repository when `docker compose` is missing, downloads `docker-compose.quickstart.yml` from `main` into `/opt/amoeba`, pins its image to `AMOEBA_VERSION` (default `0.1`), writes `AMOEBA_VERSION` and `AMOEBA_DOMAIN` to `/opt/amoeba/.env`, then pulls and runs `docker compose -p amoeba up -d`. It waits for `:8080` and prints how to read the admin password rather than the password itself. Running it again upgrades in place; state stays in the `amoeba-data` volume. It is the e2e cloud-init without the test parts (no clone, test Caddyfile or fixed secrets).
+It installs Docker from Docker's apt repository when `docker compose` is missing, downloads `docker-compose.quickstart.yml` from `main` into `/opt/amoeba`, pins its image to `AMOEBA_VERSION` (default `0.1`), writes `AMOEBA_VERSION` and `AMOEBA_DOMAIN` to `/opt/amoeba/.env`, then pulls and runs `docker compose -p amoeba up -d`. It waits for `:8080` and prints how to read the admin password rather than the password itself. Running it again upgrades in place; state stays in the `amoeba-data` volume. Rerunning does no config check, backup or rollback; `amoeba-admin upgrade` on the same layout does ([[ops#Upgrade]]). It is the e2e cloud-init without the test parts (no clone, test Caddyfile or fixed secrets).
 
 ### Binary install
 

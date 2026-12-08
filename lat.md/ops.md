@@ -1,6 +1,6 @@
 # Ops
 
-Operator commands in `amoeba-admin` for running a gateway for real: encrypted backups of its state and a setup check a reviewer would run.
+Operator commands in `amoeba-admin` for running a gateway for real: encrypted backups of its state, a setup check a reviewer would run, and safe upgrades.
 
 ## Backup and restore
 
@@ -33,3 +33,47 @@ Doctor warns when the Docker CLI's API version is newer than the engine's, since
 ### Certificate cache
 
 With a domain, doctor reads the cached certificate's expiry: missing or under 14 days is a warning, expired is a failure.
+
+## Upgrade
+
+`amoeba-admin upgrade` checks the config against the new version, backs up, switches, and waits for `/healthz`; if the new gateway is not healthy in time it puts the old version and state back on its own.
+
+[[src/ops/upgrade/mod.rs#run]] holds the order and the decisions and reaches the install only through the `Platform` trait (current, check_config, backup, switch, healthy, rollback, sleep), so tests drive it without Docker. Exit 0 means upgraded; 1 means refused, rolled back, or the rollback failed too.
+
+The order: inspect what runs, run the target's `amoeba --check-config`, write an encrypted backup ([[ops#Backup and restore]]), switch, then poll the health URL (default `http://127.0.0.1:8080/healthz`) every 2 s for up to `--timeout` (120 s). Three healthy probes in a row are needed, so a gateway in a crash loop that answers once does not count. A failed switch or health wait rolls back, then health is polled again and the report says whether the old version is healthy.
+
+The backup is always encrypted: `AMOEBA_BACKUP_PASSPHRASE` or `--passphrase-file`, or `--recipient` together with `--identity`, since a rollback must open it again. Restore overwrites every file in the backup but leaves files the new version added.
+
+### Install modes
+
+Two installs exist and both are supported: Docker Compose from `scripts/install.sh`, and the binaries from `scripts/install-binaries.sh` under the operator's own service manager.
+
+**Compose** ([[src/ops/upgrade/compose.rs#Compose]]): `amoeba-admin upgrade <tag>` on the host, reading `/opt/amoeba` (`--compose-dir`) and container `amoeba`. It pulls `<repo>:<tag>`, runs `--check-config` in a throwaway container with `--volumes-from amoeba:ro` and the running container's environment (an owner-only `--env-file`), backs up with `docker exec … amoeba-admin backup -` into `/opt/amoeba/backups`, sets `AMOEBA_VERSION` in `.env` and runs `docker compose up -d`. The child processes never inherit the shell's `AMOEBA_VERSION`, so `.env` wins.
+
+**Binary** ([[src/ops/upgrade/binary.rs#Binary]]): `amoeba-admin upgrade --binary <new amoeba> --restart-cmd '<cmd>'`. Amoeba ships no unit file, so the operator names the restart (and optional `--stop-cmd`) command. The installed binary (`--installed`, default `/usr/local/bin/amoeba`) is kept as `<path>.previous` and replaced by rename; the backup goes to `/var/backups/amoeba`. `--env-file` passes the service's `KEY=value` file to the check.
+
+### Gateway check flag
+
+`amoeba --check-config` loads the config and the state it names the way a start would, prints one line per check and exits 0, or prints `config error` and exits 1; it opens no ports and writes nothing.
+
+[[src/ops/check_config.rs#check_loaded]] resolves the signing secret, and parses the users file and service catalog when they exist. With bootstrap on and no secret yet, a stand-in is used, so a read-only state volume works. Unknown arguments to `amoeba` exit 2, so an old binary that would just start serving is caught by the upgrade's 30–60 s timeout instead.
+
+### Config check
+
+When the target version refuses the current config, the upgrade stops before the backup and the switch, and the error says nothing was changed.
+
+### Healthy upgrade
+
+A target that passes the check and answers three probes in a row is kept; the calls are exactly current, check, backup, switch.
+
+### Rollback on a failed health check
+
+A new version that never gets healthy within the timeout is rolled back with the backup just taken, after waiting exactly the timeout, and the old version's health is checked again.
+
+### Compose rollback
+
+The Compose rollback re-tags the old image ID with its old tag, writes `.env` back, stops the container, restores the backup over stdin with the old image's `amoeba-admin restore - --force`, and recreates the container.
+
+### Binary rollback
+
+With real files, a new binary that fails its health check is replaced by the previous one, the state it changed is restored from the backup, and the old binary answers healthy again.

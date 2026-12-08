@@ -859,6 +859,20 @@ Every Compose file pulls `ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.1}`: the
 
 - **Health checks.** `GET /healthz` answers while the process runs; `GET /readyz` answers 200 only when the catalog loads, JWKS keys are cached (JWKS mode) and Docker answers, else 503 with each check in the body. Both need no token. The Compose files' health checks use `/healthz`, and Caddy waits for the orchestrator to be healthy.
 - **Upgrades without dropping requests.** On `docker compose up -d` with a new image, the old gateway stops accepting, lets open requests finish for up to `AMOEBA_DRAIN_SECONDS` (25 s, inside Compose's 30 s `stop_grace_period`), then exits. Your apps keep running, so nothing cold-boots after the upgrade.
+- **Safe upgrades with rollback.** `amoeba-admin upgrade` runs the new version's `amoeba --check-config` against your current config and state first and refuses, changing nothing, if it fails. Then it takes an encrypted backup, switches, and waits up to `--timeout` (120 s) for `/healthz` to pass three times in a row. If it does not, it puts the previous image or binary and the backed-up state back, restarts, and tells you what happened (exit 1).
+
+  ```bash
+  # Docker Compose install from scripts/install.sh (/opt/amoeba), on the host:
+  sudo amoeba-admin upgrade 0.1.11 --passphrase-file /root/amoeba-backup-passphrase
+
+  # Binaries under your own service manager (Amoeba ships no unit file):
+  AMOEBA_INSTALL_DIR=/tmp/amoeba-new AMOEBA_VERSION=0.1.11 sh install-binaries.sh
+  sudo amoeba-admin upgrade --binary /tmp/amoeba-new/amoeba --passphrase-file /root/amoeba-backup-passphrase \
+    --restart-cmd 'systemctl restart amoeba' --stop-cmd 'systemctl stop amoeba' \
+    --env-file /etc/amoeba/env
+  ```
+
+  The Compose form needs `amoeba-admin` on the host (`install-binaries.sh`) and the compose file saved in `/opt/amoeba` (`--compose-dir`), not piped from `curl`. Backups land in `/opt/amoeba/backups` or `/var/backups/amoeba` (`--backup-dir`). The target version must have `--check-config` (this release on); an older target times out at the check and nothing changes.
 - **Backups.** `amoeba-admin backup` writes the whole state directory (users, catalog, approved tools, OAuth clients, secrets, certificates) as one age-encrypted file; it never writes an unencrypted one.
 
   ```bash

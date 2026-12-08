@@ -47,13 +47,26 @@ const JWKS_ALGORITHMS: &[Algorithm] = &[
 
 #[tokio::main]
 async fn main() {
+    match std::env::args().nth(1).as_deref() {
+        None => {}
+        Some("--version") => {
+            println!("amoeba {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        Some("--check-config") => std::process::exit(check_config()),
+        Some(other) => {
+            eprintln!("unknown argument {other}\nusage: amoeba [--check-config | --version]");
+            std::process::exit(2);
+        }
+    }
+
     // Initialize JSON Tracing
     tracing_subscriber::fmt()
         .with_env_filter("info")
         .json()
         .init();
 
-    let config = match load_settings() {
+    let config = match load_settings(false) {
         Ok(config) => config,
         Err(e) => {
             error!("configuration error: {e}");
@@ -523,13 +536,39 @@ fn first_run(config: &AmoebaConfig, services_file: &str) {
     }
 }
 
+/// `amoeba --check-config`: loads the config and the state it points at the
+/// way a start would, prints the result and returns the exit code (0 when it
+/// would start). Writes nothing and opens no ports.
+fn check_config() -> i32 {
+    let services_file =
+        std::env::var("AMOEBA_SERVICES_FILE").unwrap_or_else(|_| DEFAULT_SERVICES_FILE.to_string());
+    let result = load_settings(true)
+        .and_then(|config| amoeba::ops::check_config::check_loaded(&config, &services_file));
+    match result {
+        Ok(lines) => {
+            for line in lines {
+                println!("ok  {line}");
+            }
+            println!("config ok for amoeba {}", env!("CARGO_PKG_VERSION"));
+            0
+        }
+        Err(e) => {
+            eprintln!("config error for amoeba {}: {e}", env!("CARGO_PKG_VERSION"));
+            1
+        }
+    }
+}
+
 /// Loads `config.toml` (path from `AMOEBA_CONFIG`, default
 /// `/etc/amoeba/config.toml`). When the file doesn't exist, falls back to
 /// legacy environment-based configuration: local JWT mode, the secret from
 /// `AMOEBA_LOCAL_JWT_SECRET`, fixed state paths, `0.0.0.0:8080`. That fallback
 /// still fails closed — a missing signing secret is a startup error, never a
 /// silent default.
-fn load_settings() -> Result<AmoebaConfig, String> {
+///
+/// `check_only` reads the state without writing it: with bootstrap on and no
+/// secret yet, a stand-in is used, since the first start would create one.
+fn load_settings(check_only: bool) -> Result<AmoebaConfig, String> {
     let config_path =
         std::env::var("AMOEBA_CONFIG").unwrap_or_else(|_| DEFAULT_CONFIG_PATH.to_string());
 
@@ -547,7 +586,12 @@ fn load_settings() -> Result<AmoebaConfig, String> {
             let dir = std::path::Path::new(DEFAULT_USERS_FILE)
                 .parent()
                 .expect("an absolute path");
-            bootstrap::jwt_secret(dir)?
+            if check_only {
+                bootstrap::existing_jwt_secret(dir)?
+                    .unwrap_or_else(|| "created on first start".to_string())
+            } else {
+                bootstrap::jwt_secret(dir)?
+            }
         }
         Err(_) => {
             return Err(
