@@ -15,9 +15,9 @@ use amoeba::routing::admin::{create_user, delete_user, list_users, server_info, 
 use amoeba::routing::apps_admin::{
     app_file_history, approve_app_tools, build_app_image, build_status, cancel_build,
     delete_app_file, get_app_file, get_app_status, get_app_tools, get_library_entry, install_app,
-    install_from_library, issue_service_token, list_app_files, list_apps, list_library,
-    list_service_tokens, put_app_file, revoke_service_token, uninstall_app, update_app_policy,
-    update_app_settings,
+    install_by_name, install_from_library, issue_service_token, list_app_files, list_apps,
+    list_library, list_service_tokens, preview_by_name, put_app_file, revoke_service_token,
+    uninstall_app, update_app_policy, update_app_settings,
 };
 use amoeba::routing::auth::{issue_mcp_token, list_mcp_tokens, login, revoke, revoke_mcp_token};
 use amoeba::routing::installed_mcp::{mcp_delete, mcp_get, mcp_handler};
@@ -47,13 +47,26 @@ const JWKS_ALGORITHMS: &[Algorithm] = &[
 
 #[tokio::main]
 async fn main() {
+    match std::env::args().nth(1).as_deref() {
+        None => {}
+        Some("--version") => {
+            println!("amoeba {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        Some("--check-config") => std::process::exit(check_config()),
+        Some(other) => {
+            eprintln!("unknown argument {other}\nusage: amoeba [--check-config | --version]");
+            std::process::exit(2);
+        }
+    }
+
     // Initialize JSON Tracing
     tracing_subscriber::fmt()
         .with_env_filter("info")
         .json()
         .init();
 
-    let config = match load_settings() {
+    let config = match load_settings(false) {
         Ok(config) => config,
         Err(e) => {
             error!("configuration error: {e}");
@@ -166,6 +179,10 @@ async fn main() {
         .route("/library", axum::routing::get(list_library))
         .route("/library/:id", axum::routing::get(get_library_entry))
         .route("/library/:id/install", post(install_from_library))
+        // Install any MCP server by registry, npm or PyPI name; it runs in
+        // the sandbox like a library app.
+        .route("/by-name/preview", post(preview_by_name))
+        .route("/by-name/install", post(install_by_name))
         .route(
             "/apps/:name",
             axum::routing::get(get_app_status)
@@ -519,13 +536,39 @@ fn first_run(config: &AmoebaConfig, services_file: &str) {
     }
 }
 
+/// `amoeba --check-config`: loads the config and the state it points at the
+/// way a start would, prints the result and returns the exit code (0 when it
+/// would start). Writes nothing and opens no ports.
+fn check_config() -> i32 {
+    let services_file =
+        std::env::var("AMOEBA_SERVICES_FILE").unwrap_or_else(|_| DEFAULT_SERVICES_FILE.to_string());
+    let result = load_settings(true)
+        .and_then(|config| amoeba::ops::check_config::check_loaded(&config, &services_file));
+    match result {
+        Ok(lines) => {
+            for line in lines {
+                println!("ok  {line}");
+            }
+            println!("config ok for amoeba {}", env!("CARGO_PKG_VERSION"));
+            0
+        }
+        Err(e) => {
+            eprintln!("config error for amoeba {}: {e}", env!("CARGO_PKG_VERSION"));
+            1
+        }
+    }
+}
+
 /// Loads `config.toml` (path from `AMOEBA_CONFIG`, default
 /// `/etc/amoeba/config.toml`). When the file doesn't exist, falls back to
 /// legacy environment-based configuration: local JWT mode, the secret from
 /// `AMOEBA_LOCAL_JWT_SECRET`, fixed state paths, `0.0.0.0:8080`. That fallback
 /// still fails closed — a missing signing secret is a startup error, never a
 /// silent default.
-fn load_settings() -> Result<AmoebaConfig, String> {
+///
+/// `check_only` reads the state without writing it: with bootstrap on and no
+/// secret yet, a stand-in is used, since the first start would create one.
+fn load_settings(check_only: bool) -> Result<AmoebaConfig, String> {
     let config_path =
         std::env::var("AMOEBA_CONFIG").unwrap_or_else(|_| DEFAULT_CONFIG_PATH.to_string());
 
@@ -543,7 +586,12 @@ fn load_settings() -> Result<AmoebaConfig, String> {
             let dir = std::path::Path::new(DEFAULT_USERS_FILE)
                 .parent()
                 .expect("an absolute path");
-            bootstrap::jwt_secret(dir)?
+            if check_only {
+                bootstrap::existing_jwt_secret(dir)?
+                    .unwrap_or_else(|| "created on first start".to_string())
+            } else {
+                bootstrap::jwt_secret(dir)?
+            }
         }
         Err(_) => {
             return Err(

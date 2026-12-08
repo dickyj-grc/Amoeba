@@ -101,5 +101,10 @@ export function describeSource(source?: AppSource): string {
   if (source?.kind === 'library' && source.id) {
     return `the app library (${source.id}${source.version ? ` ${source.version}` : ''})`;
   }
+  const byName = { registry: 'the MCP Registry', npm: 'npm', pypi: 'PyPI' } as const;
+  if (source && source.id && source.kind in byName) {
+    const where = byName[source.kind as keyof typeof byName];
+    return `${where} (${source.id}${source.version ? ` ${source.version}` : ''})`;
+  }
   return 'a package or image deploy';
 }

@@ -19,7 +19,8 @@ export interface AppLifecycleSnapshot {
 
 /** Where an installed app came from. */
 export interface AppSource {
-  kind: 'library' | 'package';
+  /** `registry`, `npm` and `pypi` are installs by name. */
+  kind: 'library' | 'package' | 'registry' | 'npm' | 'pypi';
   id?: string;
   version?: string;
 }
@@ -210,6 +211,26 @@ export interface LibraryField {
   /** Env vars only. */
   type?: 'string' | 'number' | 'integer' | 'boolean';
   options?: string[];
+}
+
+/** `POST /admin/by-name/preview`: the app an MCP Registry, npm or PyPI
+ *  name installs as, pinned to an exact version. */
+export interface ByNamePreview {
+  source: 'registry' | 'npm' | 'pypi';
+  /** The name with its version; install this so it matches the preview. */
+  pinned_query: string;
+  registry_name?: string;
+  package_type: 'npm' | 'pypi' | 'oci';
+  package: string;
+  version: string;
+  /** Default service name. */
+  name: string;
+  description: string;
+  /** The generated amoeba.yaml. */
+  manifest: string;
+  env: Record<string, LibraryField>;
+  secrets: Record<string, LibraryField>;
+  warnings: string[];
 }
 
 /** An app in the gateway's app library (`GET /admin/library`). */

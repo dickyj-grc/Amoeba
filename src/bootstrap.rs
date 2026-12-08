@@ -22,16 +22,25 @@ pub fn enabled() -> bool {
 
 /// The signing secret kept in `dir`, created on first use.
 pub fn jwt_secret(dir: &Path) -> Result<String, String> {
-    let path = dir.join(SECRET_FILE);
-    match std::fs::read_to_string(&path) {
-        Ok(secret) if !secret.trim().is_empty() => return Ok(secret.trim().to_string()),
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    if let Some(secret) = existing_jwt_secret(dir)? {
+        return Ok(secret);
     }
+    let path = dir.join(SECRET_FILE);
     let secret = random_hex(32);
     write_private(&path, &secret)?;
     Ok(secret)
+}
+
+/// The signing secret kept in `dir`, if there is one. Never writes, so
+/// `amoeba --check-config` can run against a read-only state directory.
+pub fn existing_jwt_secret(dir: &Path) -> Result<Option<String>, String> {
+    let path = dir.join(SECRET_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(secret) if !secret.trim().is_empty() => Ok(Some(secret.trim().to_string())),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
 }
 
 /// Creates `admin` (roles `admin`, org `default`) when `users_file` has no

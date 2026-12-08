@@ -5,6 +5,7 @@
 use crate::apps::build::{
     BuildProgress, BuildRequest, BuildState, BuildStatus, build_image, validate_image_name,
 };
+use crate::apps::by_name;
 use crate::apps::library::{self, LibraryEntry};
 use crate::apps::manager::{AppManager, AppManagerError, spawn_readiness_probe};
 use crate::apps::schema::{InstallValues, PolicyPatch};
@@ -158,6 +159,89 @@ pub async fn install_from_library(
         id: Some(id),
         version: None,
     });
+    set_installer(&mut values, &claims);
+    install_package(&state, &package, values).await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ByNamePreviewRequest {
+    /// `io.github.owner/server`, `npm:<pkg>`, `pypi:<pkg>` or a bare npm name.
+    pub query: String,
+    /// Service name; defaults to one derived from the package.
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ByNameInstallRequest {
+    pub query: String,
+    pub name: Option<String>,
+    pub public: Option<bool>,
+    #[serde(default, flatten)]
+    pub values: InstallValues,
+}
+
+fn by_name_error(e: by_name::ResolveError) -> (StatusCode, String) {
+    let status = match &e {
+        by_name::ResolveError::BadRequest(_) => StatusCode::BAD_REQUEST,
+        by_name::ResolveError::NotFound(_) => StatusCode::NOT_FOUND,
+        by_name::ResolveError::Unsupported(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        by_name::ResolveError::Upstream(_) => StatusCode::BAD_GATEWAY,
+    };
+    (status, e.to_string())
+}
+
+async fn resolve_by_name(
+    state: &AppState,
+    query: &str,
+    name: Option<&str>,
+) -> Result<by_name::Resolved, (StatusCode, String)> {
+    let query = by_name::parse_query(query).map_err(by_name_error)?;
+    let sources = state
+        .package_sources
+        .get()
+        .cloned()
+        .unwrap_or_else(by_name::PackageSources::from_env);
+    by_name::resolve(&sources, &query, name)
+        .await
+        .map_err(by_name_error)
+}
+
+/// Looks up an MCP Registry server, npm package or PyPI package and returns
+/// the manifest an install would use, pinned to an exact version, with the
+/// settings and secrets to fill in. Installs nothing.
+pub async fn preview_by_name(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ByNamePreviewRequest>,
+) -> Result<Json<by_name::Resolved>, (StatusCode, String)> {
+    resolve_by_name(&state, &body.query, body.name.as_deref())
+        .await
+        .map(Json)
+}
+
+// @lat: [[install-by-name#Routes and access]]
+/// Installs an MCP server by name. The manifest is generated here again from
+/// the name, never taken from the caller, so a caller cannot widen the
+/// sandbox; the install then runs exactly like a library install, with the
+/// same owner checks for a `deployer`.
+pub async fn install_by_name(
+    State(state): State<Arc<AppState>>,
+    claims: axum::extract::Extension<crate::auth::Claims>,
+    Json(body): Json<ByNameInstallRequest>,
+) -> Result<(StatusCode, Json<InstallResponse>), (StatusCode, String)> {
+    let resolved = resolve_by_name(&state, &body.query, body.name.as_deref()).await?;
+    let mut resolved_manifest = resolved.manifest.clone();
+    if body.public.is_some() {
+        resolved_manifest = library::customize(&resolved_manifest, None, body.public)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
+    let package = by_name::Resolved {
+        manifest: resolved_manifest,
+        ..resolved.clone()
+    }
+    .package_zip()
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut values = body.values;
+    values.source = Some(resolved.app_source());
     set_installer(&mut values, &claims);
     install_package(&state, &package, values).await
 }

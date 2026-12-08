@@ -3,6 +3,7 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[gateway]] — How the proxy names operations, forwards caller identity, and injects upstream credentials.
 - [[secrets]] — How app secrets are declared, stored, validated, and sent from the web console.
 - [[deploy]] — Console deploy flow and building images from a Git repo or Dockerfile on the Amoeba host.
+- [[install-by-name]] — Install any MCP server from an MCP Registry, npm or PyPI name as a pinned, sandboxed, scale-to-zero app.
 - [[release]] — Release pipeline: multi-arch signed images, static binaries on the GitHub release, and the install scripts.
 - [[e2e]] — How the nightly DigitalOcean e2e picks the commit and orchestrator image it tests.
 - [[bench]] — Benchmarks: latency, throughput, memory, cold starts and density against the reference MCP server, locally or on a DigitalOcean droplet, with a report to publish.

@@ -235,6 +235,7 @@ Ask Claude, ChatGPT, or Gemini to build a small app, and it can be running on Am
 
 - **From the AI itself:** with [amoeba-mcp](docs/mcp-server.md) connected, the assistant that wrote the app deploys it with one tool call (`deploy_service`), from a Dockerfile, a source tarball, or an image. It can then read the build and runtime logs and fix what broke.
 - **From the web console:** pick a ready-made app from the **App library** (its image, start command, port and API come set up, with no build), or paste a Dockerfile, point at a Git repo, or enter an image. Amoeba builds the image on its own host when needed and deploys it.
+- **Any MCP server by name:** type an [MCP Registry](https://registry.modelcontextprotocol.io) name (`io.github.owner/server`), an npm package or `pypi:<package>`. Amoeba pins the exact version, runs the stdio server in the sandbox behind an HTTP bridge, sleeps it when idle, and asks only for the secrets it declares ([generated manifests](docs/manifest.md#manifests-generated-from-a-name)).
 - **No platform work per app:** no DNS record, TLS certificate, reverse-proxy rule, or port to pick. The app is reachable at `/v1/<app>/`, sleeps when idle, and gets its secrets from Amoeba instead of from its code.
 
 ### Why they belong together
@@ -862,6 +863,20 @@ Every Compose file pulls `ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.1}`: the
 
 - **Health checks.** `GET /healthz` answers while the process runs; `GET /readyz` answers 200 only when the catalog loads, JWKS keys are cached (JWKS mode) and Docker answers, else 503 with each check in the body. Both need no token. The Compose files' health checks use `/healthz`, and Caddy waits for the orchestrator to be healthy.
 - **Upgrades without dropping requests.** On `docker compose up -d` with a new image, the old gateway stops accepting, lets open requests finish for up to `AMOEBA_DRAIN_SECONDS` (25 s, inside Compose's 30 s `stop_grace_period`), then exits. Your apps keep running, so nothing cold-boots after the upgrade.
+- **Safe upgrades with rollback.** `amoeba-admin upgrade` runs the new version's `amoeba --check-config` against your current config and state first and refuses, changing nothing, if it fails. Then it takes an encrypted backup, switches, and waits up to `--timeout` (120 s) for `/healthz` to pass three times in a row. If it does not, it puts the previous image or binary and the backed-up state back, restarts, and tells you what happened (exit 1).
+
+  ```bash
+  # Docker Compose install from scripts/install.sh (/opt/amoeba), on the host:
+  sudo amoeba-admin upgrade 0.1.11 --passphrase-file /root/amoeba-backup-passphrase
+
+  # Binaries under your own service manager (Amoeba ships no unit file):
+  AMOEBA_INSTALL_DIR=/tmp/amoeba-new AMOEBA_VERSION=0.1.11 sh install-binaries.sh
+  sudo amoeba-admin upgrade --binary /tmp/amoeba-new/amoeba --passphrase-file /root/amoeba-backup-passphrase \
+    --restart-cmd 'systemctl restart amoeba' --stop-cmd 'systemctl stop amoeba' \
+    --env-file /etc/amoeba/env
+  ```
+
+  The Compose form needs `amoeba-admin` on the host (`install-binaries.sh`) and the compose file saved in `/opt/amoeba` (`--compose-dir`), not piped from `curl`. Backups land in `/opt/amoeba/backups` or `/var/backups/amoeba` (`--backup-dir`). The target version must have `--check-config` (this release on); an older target times out at the check and nothing changes.
 - **Backups.** `amoeba-admin backup` writes the whole state directory (users, catalog, approved tools, OAuth clients, secrets, certificates) as one age-encrypted file; it never writes an unencrypted one.
 
   ```bash

@@ -5,6 +5,7 @@ import {
   Layers,
   Library,
   Loader2,
+  Package,
   Plus,
   Rocket,
   Shield,
@@ -28,6 +29,7 @@ import { api } from '../api/client';
 import { libraryMatch } from '../lib/library';
 import { describeSource, freeName, isSameApp } from '../lib/settings';
 import { LibraryEntry, ServiceItem } from '../types/amoeba';
+import { ByNameDeploy } from './ByNameDeploy';
 import { LibraryDeploy } from './LibraryDeploy';
 import { NameConflict } from './SettingsFields';
 
@@ -63,7 +65,9 @@ export const DeployModal: React.FC<DeployModalProps> = ({
   onDeploySuccess,
   services,
 }) => {
-  const [activeTab, setActiveTab] = useState<'library' | 'git' | 'dockerfile' | 'image'>('library');
+  const [activeTab, setActiveTab] = useState<'library' | 'byname' | 'git' | 'dockerfile' | 'image'>('library');
+  // The library and By name tabs deploy through their own forms.
+  const ownForm = activeTab === 'library' || activeTab === 'byname';
   // The app library, loaded when the dialog opens; null until then.
   const [library, setLibrary] = useState<LibraryEntry[] | null>(null);
   const [libraryPick, setLibraryPick] = useState<string | undefined>(undefined);
@@ -158,8 +162,8 @@ export const DeployModal: React.FC<DeployModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    // The library tab deploys through its own form.
-    if (activeTab === 'library') return;
+    // The library and By name tabs deploy through their own forms.
+    if (ownForm) return;
     const nameError = validateServiceName(name.trim());
     if (nameError) {
       setError(nameError);
@@ -271,6 +275,19 @@ export const DeployModal: React.FC<DeployModalProps> = ({
 
           <button
             type="button"
+            onClick={() => setActiveTab('byname')}
+            className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+              activeTab === 'byname'
+                ? 'bg-primary text-primary-foreground font-semibold'
+                : 'bg-secondary text-secondary-foreground hover:bg-secondary/80'
+            }`}
+          >
+            <Package className="h-3.5 w-3.5" />
+            <span>MCP server by name</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab('git')}
             className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
               activeTab === 'git'
@@ -322,7 +339,18 @@ export const DeployModal: React.FC<DeployModalProps> = ({
           />
         )}
 
-        {activeTab !== 'library' && error && (
+        {activeTab === 'byname' && (
+          <ByNameDeploy
+            services={services}
+            onDeployed={() => {
+              onDeploySuccess();
+              onClose();
+            }}
+            onCancel={onClose}
+          />
+        )}
+
+        {!ownForm && error && (
           <div className="mb-4 rounded-lg bg-destructive/10 border border-destructive/20 p-3 text-xs text-destructive-foreground">
             {error}
             {buildLog.length > 0 && (
@@ -333,7 +361,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
           </div>
         )}
 
-        {activeTab !== 'library' && (
+        {!ownForm && (
         <form onSubmit={handleSubmit} className="space-y-4 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>

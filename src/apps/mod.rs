@@ -8,6 +8,7 @@
 //! catalog (`services.json`), which Amoeba hot-reloads without a restart.
 
 pub mod build;
+pub mod by_name;
 pub mod check;
 pub mod deploy;
 pub mod files;
