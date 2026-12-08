@@ -826,6 +826,7 @@ async fn forward_raw(
     forward_raw_session(state, auth, service, subpath, method, body, None, false).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn forward_raw_session(
     state: Arc<AppState>,
     auth: &str,

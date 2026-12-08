@@ -166,12 +166,12 @@ pub fn advise_boot(obs: &BootObservation) -> BootAdvice {
             obs.boot_ms
         ));
     }
-    if let Some(writes) = obs.local_writes {
-        if writes > 0 {
-            notes.push(format!(
+    if let Some(writes) = obs.local_writes
+        && writes > 0
+    {
+        notes.push(format!(
                 "the container wrote {writes} paths on its local filesystem; scale-to-zero discards that state"
             ));
-        }
     }
     if obs.survived_restart == Some(false) {
         notes.push(
@@ -274,7 +274,7 @@ mod tests {
             access.permissions.get("read").unwrap(),
             &vec!["analyst".to_string(), "mcp:pdf".to_string()]
         );
-        assert!(access.permissions.get("add").is_none());
+        assert!(!access.permissions.contains_key("add"));
     }
 
     #[test]

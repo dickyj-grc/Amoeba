@@ -123,10 +123,10 @@ impl JwtEngine {
                 // advertised for, rather than accepting any algorithm the
                 // engine-wide validation list permits for this key's family.
                 let mut validation = self.validation.clone();
-                if let Some(alg) = jwk.common.key_algorithm {
-                    if let Ok(alg) = alg.to_string().parse::<jsonwebtoken::Algorithm>() {
-                        validation.algorithms = vec![alg];
-                    }
+                if let Some(alg) = jwk.common.key_algorithm
+                    && let Ok(alg) = alg.to_string().parse::<jsonwebtoken::Algorithm>()
+                {
+                    validation.algorithms = vec![alg];
                 }
 
                 let decoding_key = DecodingKey::from_jwk(jwk).map_err(|e| e.to_string())?;
@@ -139,10 +139,10 @@ impl JwtEngine {
             }
         };
 
-        if let Some(store) = &self.revocation_store {
-            if store.is_revoked(&claims.jti).await {
-                return Err("Token has been revoked".to_string());
-            }
+        if let Some(store) = &self.revocation_store
+            && store.is_revoked(&claims.jti).await
+        {
+            return Err("Token has been revoked".to_string());
         }
 
         Ok(claims)

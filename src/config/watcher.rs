@@ -25,10 +25,10 @@ pub fn load_catalog(path: &str) -> Result<ServiceCatalog, Box<dyn std::error::Er
 /// in the `services` map.
 fn normalize_catalog(catalog: &mut ServiceCatalog) {
     for (name, svc) in catalog.services.iter_mut() {
-        if let Some(stack) = svc.stack_spec.as_mut() {
-            if stack.project_name.is_none() {
-                stack.project_name = Some(name.clone());
-            }
+        if let Some(stack) = svc.stack_spec.as_mut()
+            && stack.project_name.is_none()
+        {
+            stack.project_name = Some(name.clone());
         }
     }
 }
@@ -59,10 +59,10 @@ pub fn validate_service_access(name: &str, svc: &ServiceConfig) -> Result<(), St
             "service '{name}' sets both permissions and tenant_permissions"
         ));
     }
-    if let Some(tenant) = &svc.tenant {
-        if tenant.is_empty() {
-            return Err(format!("service '{name}' has an empty tenant"));
-        }
+    if let Some(tenant) = &svc.tenant
+        && tenant.is_empty()
+    {
+        return Err(format!("service '{name}' has an empty tenant"));
     }
     if let Some(by_org) = &svc.tenant_permissions {
         if by_org.is_empty() {

@@ -42,6 +42,7 @@ use tracing::{info, warn};
 
 #[derive(Debug, Deserialize)]
 struct JsonRpcRequest {
+    #[allow(dead_code)]
     jsonrpc: String,
     #[serde(default)]
     id: Option<serde_json::Value>,
@@ -69,23 +70,16 @@ struct JsonRpcError {
     data: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Serialize)]
-struct JsonRpcNotification {
-    jsonrpc: &'static str,
-    method: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    params: Option<serde_json::Value>,
-}
-
 // ============================================================================
 // MCP Protocol types
 // ============================================================================
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct InitializeResult {
-    protocolVersion: String,
+    protocol_version: String,
     capabilities: ServerCapabilities,
-    serverInfo: ServerInfo,
+    server_info: ServerInfo,
 }
 
 #[derive(Debug, Serialize)]
@@ -205,7 +199,6 @@ struct BuildLogEntry {
 }
 
 struct BuildJob {
-    service_name: String,
     logs: Vec<BuildLogEntry>,
     finished: bool,
     success: bool,
@@ -930,6 +923,7 @@ async fn build_auto(
 // Amoeba API wrappers
 // ============================================================================
 
+#[allow(clippy::too_many_arguments)]
 async fn install_app_on_amoeba(
     state: &McpState,
     name: &str,
@@ -1003,8 +997,8 @@ async fn install_app_on_amoeba(
                 })
                 .collect(),
             secrets: secrets
-                .iter()
-                .map(|(k, _)| {
+                .keys()
+                .map(|k| {
                     (
                         k.clone(),
                         amoeba::apps::schema::SecretField {
@@ -1336,7 +1330,6 @@ async fn handle_tool_call(
                 builds.insert(
                     name.clone(),
                     BuildJob {
-                        service_name: name.clone(),
                         logs: Vec::new(),
                         finished: false,
                         success: false,
@@ -1789,20 +1782,11 @@ fn make_error(
     .unwrap()
 }
 
-fn make_notification(method: &str, params: Option<serde_json::Value>) -> String {
-    serde_json::to_string(&JsonRpcNotification {
-        jsonrpc: "2.0",
-        method: method.to_string(),
-        params,
-    })
-    .unwrap()
-}
-
 async fn handle_request(state: &McpState, req: JsonRpcRequest) -> Option<String> {
     match req.method.as_str() {
         "initialize" => {
             let result = InitializeResult {
-                protocolVersion: "2024-11-05".into(),
+                protocol_version: "2024-11-05".into(),
                 capabilities: ServerCapabilities {
                     tools: ToolsCapability {
                         list_changed: false,
@@ -1812,7 +1796,7 @@ async fn handle_request(state: &McpState, req: JsonRpcRequest) -> Option<String>
                         list_changed: false,
                     }),
                 },
-                serverInfo: ServerInfo {
+                server_info: ServerInfo {
                     name: "amoeba-mcp".into(),
                     version: env!("CARGO_PKG_VERSION").to_string(),
                 },

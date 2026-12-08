@@ -65,10 +65,10 @@ async fn main() {
 
     let mut validation = Validation::default();
     if let Some(issuer) = &config.auth.issuer {
-        validation.set_issuer(&[issuer.clone()]);
+        validation.set_issuer(std::slice::from_ref(issuer));
     }
     if let Some(audience) = &config.auth.audience {
-        validation.set_audience(&[audience.clone()]);
+        validation.set_audience(std::slice::from_ref(audience));
     }
 
     // Configure Authentication Mode

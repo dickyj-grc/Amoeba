@@ -594,13 +594,13 @@ fn token_org(
         return Ok(Some(org));
     }
     if let Some(tenant) = &service.tenant {
-        if let Some(requested) = &requested {
-            if requested != tenant {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    format!("service is bound to tenant '{tenant}'"),
-                ));
-            }
+        if let Some(requested) = &requested
+            && requested != tenant
+        {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("service is bound to tenant '{tenant}'"),
+            ));
         }
         return Ok(Some(tenant.clone()));
     }
