@@ -227,7 +227,11 @@ pub fn package_zip(id: &str, name: Option<&str>, public: Option<bool>) -> Result
 }
 
 /// Applies the installer's name and public choice to a manifest's YAML.
-fn customize(text: &str, name: Option<&str>, public: Option<bool>) -> Result<String, String> {
+pub(crate) fn customize(
+    text: &str,
+    name: Option<&str>,
+    public: Option<bool>,
+) -> Result<String, String> {
     let mut doc: serde_yaml::Value =
         serde_yaml::from_str(text).map_err(|e| format!("library manifest: {e}"))?;
     let map = doc

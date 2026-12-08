@@ -698,9 +698,10 @@ pub struct ToolPins {
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 pub struct AppSource {
     /// `library` for the app library; `package` for an uploaded package,
-    /// including the console's Docker Image, Git and Dockerfile tabs.
+    /// including the console's Docker Image, Git and Dockerfile tabs;
+    /// `registry`, `npm` or `pypi` for an install by name.
     pub kind: String,
-    /// The library app's id.
+    /// The library app's id, or the registry server or package name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// The manifest's `version`.
@@ -723,6 +724,9 @@ impl AppSource {
             .unwrap_or_default();
         match (self.kind.as_str(), &self.id) {
             ("library", Some(id)) => format!("the app library's {id}{version}"),
+            ("registry", Some(id)) => format!("the MCP Registry's {id}{version}"),
+            ("npm", Some(id)) => format!("the npm package {id}{version}"),
+            ("pypi", Some(id)) => format!("the PyPI package {id}{version}"),
             _ => format!("an uploaded package{version}"),
         }
     }

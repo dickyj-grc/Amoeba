@@ -15,9 +15,9 @@ use amoeba::routing::admin::{create_user, delete_user, list_users, server_info, 
 use amoeba::routing::apps_admin::{
     app_file_history, approve_app_tools, build_app_image, build_status, cancel_build,
     delete_app_file, get_app_file, get_app_status, get_app_tools, get_library_entry, install_app,
-    install_from_library, issue_service_token, list_app_files, list_apps, list_library,
-    list_service_tokens, put_app_file, revoke_service_token, uninstall_app, update_app_policy,
-    update_app_settings,
+    install_by_name, install_from_library, issue_service_token, list_app_files, list_apps,
+    list_library, list_service_tokens, preview_by_name, put_app_file, revoke_service_token,
+    uninstall_app, update_app_policy, update_app_settings,
 };
 use amoeba::routing::auth::{issue_mcp_token, list_mcp_tokens, login, revoke, revoke_mcp_token};
 use amoeba::routing::installed_mcp::{mcp_delete, mcp_get, mcp_handler};
@@ -166,6 +166,10 @@ async fn main() {
         .route("/library", axum::routing::get(list_library))
         .route("/library/:id", axum::routing::get(get_library_entry))
         .route("/library/:id/install", post(install_from_library))
+        // Install any MCP server by registry, npm or PyPI name; it runs in
+        // the sandbox like a library app.
+        .route("/by-name/preview", post(preview_by_name))
+        .route("/by-name/install", post(install_by_name))
         .route(
             "/apps/:name",
             axum::routing::get(get_app_status)

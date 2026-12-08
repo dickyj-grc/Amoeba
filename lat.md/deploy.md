@@ -93,6 +93,8 @@ A mock API is the same kind of package. `library/twilio-preview` runs `mockoon/c
 - `GET /admin/library/<id>` returns one entry.
 - `POST /admin/library/<id>/install` ([[src/routing/apps_admin.rs#install_from_library]]) takes `{name?, public?, env, secrets, replace?, overrides?}`.
 
+Servers not in the library can be installed by their MCP Registry, npm or PyPI name instead ([[install-by-name]]).
+
 ### Install from the library
 
 The install builds the package zip from the bundled files and installs it exactly like an upload, through the same readiness probe.

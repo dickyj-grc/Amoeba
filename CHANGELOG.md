@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Install any MCP server by name
+
+- **Type a name, get a remote MCP server.** The console's *MCP server by name* tab takes an MCP Registry name (`io.github.owner/server`), an npm package (`npm:<pkg>` or a bare name) or `pypi:<pkg>`, previews the generated `amoeba.yaml`, asks for the secrets the server declares, and installs it: sandboxed, bridged from stdio to streamable HTTP by Supergateway, scaling to zero.
+- **Pinned versions**: "latest" is resolved to the exact version npm or PyPI reports, so a reinstall runs the same code. The service records `source: {kind: registry|npm|pypi, id, version}`.
+- **API**: `POST /admin/by-name/preview` and `POST /admin/by-name/install`, deploy routes open to `admin` and `deployer` (a deployer cannot replace another user's app). The install generates the manifest again on the gateway; the caller cannot send one.
+- `AMOEBA_MCP_REGISTRY_URL`, `AMOEBA_NPM_REGISTRY_URL` and `AMOEBA_PYPI_URL` point the lookups at a mirror.
+
 ### Security classes
 
 - **`lat.md/security-classes.md`** covers 7 attack classes on MCP gateways, each with where it was seen, what stops it in Amoeba, what is left open, and one test in `tests/security_classes.rs` that replays it.

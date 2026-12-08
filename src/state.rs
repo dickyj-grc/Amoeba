@@ -63,6 +63,10 @@ pub struct AppState {
     /// Risky calls waiting for the user's yes, and who decides
     /// ([`crate::routing::confirm`]).
     pub confirm: crate::routing::confirm::Confirmations,
+    /// Where install by name looks names up ([`crate::apps::by_name`]);
+    /// unset reads `AMOEBA_MCP_REGISTRY_URL`, `AMOEBA_NPM_REGISTRY_URL` and
+    /// `AMOEBA_PYPI_URL`. Tests point it at a mock.
+    pub package_sources: std::sync::OnceLock<crate::apps::by_name::PackageSources>,
     /// When each pinned MCP app's tool list was last read.
     tool_checks: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     pub users_file: String,
@@ -148,6 +152,7 @@ impl AppState {
             mcp_state: Default::default(),
             flow: Default::default(),
             confirm: Default::default(),
+            package_sources: Default::default(),
             tool_checks: Default::default(),
             users_file: users_file.to_string(),
             catalog_path: config_path.to_string(),

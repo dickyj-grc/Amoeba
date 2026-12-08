@@ -5,6 +5,7 @@ import {
   AppStatusResponse,
   IssuedPersonalToken,
   IssuedToken,
+  ByNamePreview,
   LibraryEntry,
   LoginResponse,
   OAuthConnectionsResponse,
@@ -200,6 +201,40 @@ class AmoebaApiClient {
         secrets: options.secrets ?? {},
         replace: options.replace ?? false,
         ...(options.overrides && Object.keys(options.overrides).length > 0 ? { overrides: options.overrides } : {}),
+      }),
+    });
+  }
+
+  /** The manifest an MCP Registry, npm or PyPI name would install, pinned
+   *  to an exact version. Installs nothing. */
+  public async previewByName(query: string, name?: string): Promise<ByNamePreview> {
+    return this.request<ByNamePreview>('/admin/by-name/preview', {
+      method: 'POST',
+      body: JSON.stringify({ query, name: name || undefined }),
+    });
+  }
+
+  /** Installs an MCP server by name. The gateway generates the manifest
+   *  again from `query`; send the preview's `pinned_query`. */
+  public async installByName(
+    query: string,
+    options: {
+      name?: string;
+      public?: boolean;
+      env?: Record<string, string>;
+      secrets?: Record<string, string>;
+      replace?: boolean;
+    },
+  ): Promise<void> {
+    await this.request('/admin/by-name/install', {
+      method: 'POST',
+      body: JSON.stringify({
+        query,
+        name: options.name || undefined,
+        public: options.public,
+        env: options.env ?? {},
+        secrets: options.secrets ?? {},
+        replace: options.replace ?? false,
       }),
     });
   }

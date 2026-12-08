@@ -418,6 +418,28 @@ An install is refused, with a `400` naming the problem, when:
 - an `operation_rules` path pattern is invalid (for example `**` not at the end);
 - a required secret is missing, a secret fails its `validation_pattern`, a required env value without a default is missing, an env value does not match its `type` or `options`, or the installer sends an env value or secret the manifest does not declare.
 
+## Manifests generated from a name
+
+The console's **MCP server by name** tab (and `POST /admin/by-name/preview` and `/admin/by-name/install`) writes a manifest for you from a name, in the same shape as the library's `mcp-fetch` and `mcp-filesystem`:
+
+| You type | Looked up in | Runs as |
+|---|---|---|
+| `io.github.owner/server` (a reverse-DNS namespace, then `/`) | the [MCP Registry](https://registry.modelcontextprotocol.io) (`/v0/servers`), then its `packages` | its npm package, else its PyPI package, else an OCI image that serves HTTP |
+| `npm:<pkg>` or a bare npm name such as `@scope/pkg` | npm | `npx --yes <pkg>@<version>` in `supercorp/supergateway:latest` |
+| `pypi:<pkg>` | PyPI | `uvx <pkg>==<version>` in `supercorp/supergateway:uvx` |
+
+Add `@<version>` (or `==<version>` for PyPI) to choose one. Without it the newest is used, and the manifest always pins the exact version npm or PyPI reports, so reinstalling runs the same code. What the generated manifest sets:
+
+- `app.command`: Supergateway serving the stdio server over streamable HTTP at `/mcp` on port 3001, one process per MCP session.
+- `placement.cooldown_seconds: 300`, so it scales to zero, and `local_upstream: true`.
+- `permissions`: `admin` and the console token role `mcp:<name>`.
+- `sandbox.egress: true` so the package can be downloaded; PyPI servers also get `run_as_root` and a writable root, as `mcp-fetch` does. `flow` marks it `untrusted_input` and `sends_out`.
+- `data`: the npm or uv cache (`/cache` or `/root/.cache`, not backed up), so a restart does not download it again.
+- `schema`: the registry's `environmentVariables`; `isSecret` ones go to `schema.secrets`. A required argument with no value becomes a required setting `MCP_ARG_<NAME>`, passed as `"$MCP_ARG_<NAME>"`.
+- `version`, `description`, `author` and `interface` from the package.
+
+Servers the registry lists only as hosted `remotes`, packages on another npm or PyPI registry, and images that speak only stdio are refused. `AMOEBA_MCP_REGISTRY_URL`, `AMOEBA_NPM_REGISTRY_URL` and `AMOEBA_PYPI_URL` point the lookups at a mirror.
+
 ## Adding an app to the App library
 
 The console's App library lists ready-made packages for known images, so users can deploy them without knowing their port, command or API. To add one:
