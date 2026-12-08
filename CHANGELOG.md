@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Safe upgrades
+
+- **`amoeba-admin upgrade`** checks the current config against the new version, backs up the state (encrypted, as `amoeba-admin backup`), switches, and waits for `/healthz`. If the new gateway is not healthy within `--timeout` (120 s), it rolls back on its own: the previous image or binary and the backed-up state come back, the gateway restarts, and the command reports what happened and exits 1. Works on the Docker Compose install from `scripts/install.sh` (`amoeba-admin upgrade 0.1.11`) and on binaries under your own service manager (`--binary <new amoeba> --restart-cmd '…'`).
+- **`amoeba --check-config`** loads the config and the state it names without starting or writing anything, and exits 1 with the reason when the gateway would not start. `amoeba --version` prints the version. Unknown arguments to `amoeba` now exit 2 instead of being ignored.
+
 ### Security classes
 
 - **`lat.md/security-classes.md`** covers 7 attack classes on MCP gateways, each with where it was seen, what stops it in Amoeba, what is left open, and one test in `tests/security_classes.rs` that replays it.
