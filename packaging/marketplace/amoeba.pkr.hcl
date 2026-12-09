@@ -101,6 +101,11 @@ source "digitalocean" "amoeba" {
   size          = var.do_size
   ssh_username  = "root"
   snapshot_name = local.image_name
+  # No DigitalOcean agent in the image: the Marketplace validator fails one
+  # with /opt/digitalocean. The droplet agent is installed unless this is
+  # false; monitoring (the metrics agent) is off by default, set to be explicit.
+  droplet_agent = false
+  monitoring    = false
 }
 
 source "hcloud" "amoeba" {
@@ -169,7 +174,8 @@ build {
     ]
   }
 
-  # Last: check what the snapshot will hold. Failures stop the build.
+  # Check what the snapshot will hold, on every provider. Failures stop the
+  # build.
   provisioner "file" {
     source      = "${path.root}/img_check.py"
     destination = "/root/img_check.py"
@@ -178,6 +184,28 @@ build {
   provisioner "shell" {
     inline = [
       "status=0; python3 /root/img_check.py || status=$?; rm -f /root/img_check.py; exit $status",
+    ]
+  }
+
+  # DigitalOcean only, after img_check.py: DigitalOcean's own validator, pinned
+  # and checksummed in vendor/marketplace-partners. Any failure or warning
+  # stops the build.
+  provisioner "file" {
+    only        = ["digitalocean.amoeba"]
+    source      = "${path.root}/vendor/marketplace-partners"
+    destination = "/root"
+  }
+
+  provisioner "file" {
+    only        = ["digitalocean.amoeba"]
+    source      = "${path.root}/scripts/do-img-check.sh"
+    destination = "/root/do-img-check.sh"
+  }
+
+  provisioner "shell" {
+    only = ["digitalocean.amoeba"]
+    inline = [
+      "status=0; bash /root/do-img-check.sh /root/marketplace-partners || status=$?; rm -rf /root/do-img-check.sh /root/marketplace-partners; exit $status",
     ]
   }
 

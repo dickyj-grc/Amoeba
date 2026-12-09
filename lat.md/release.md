@@ -80,9 +80,21 @@ The cloud-init per-instance script `/var/lib/cloud/scripts/per-instance/001_amoe
 
 `scripts/cleanup.sh` scrubs the build VM like DigitalOcean's cleanup script, and `img_check.py` then fails the build if anything a VM must not share is left.
 
-Failures: an authorized SSH key, SSH host keys, an account with a password, cloud-init instance state, cached `.deb` files, any Docker container or volume (Amoeba state), a secret-like key in `/opt/amoeba/.env`, a missing first-boot or motd script, or ufw disabled or missing a port. Leftover logs, history, apt lists, `/tmp` files and a set machine-id only warn, since the running build VM writes some after cleanup.
+Failures: an authorized SSH key, SSH host keys, an account with a password, cloud-init instance state, cached `.deb` files, any Docker container or volume (Amoeba state), a secret-like key in `/opt/amoeba/.env`, a missing first-boot or motd script, ufw disabled or missing a port, or a DigitalOcean agent (its files, package or apt repository). Leftover logs, history, apt lists, `/tmp` files and a set machine-id only warn, since the running build VM writes some after cleanup.
 
-Cleanup does not use `cloud-init clean`: it deletes all of `/var/lib/cloud`, the per-instance script included. It removes only `instances/`. It also locks root's password, which Vultr sets on the build VM.
+Cleanup does not use `cloud-init clean`: it deletes all of `/var/lib/cloud`, the per-instance script included. It removes only `instances/`. It also locks root's password, which Vultr sets on the build VM. Like DigitalOcean's cleanup, it removes everything named `/var/log/*-????????`, directories included: the validator takes Ubuntu's `/var/log/unattended-upgrades` for a log archive, which failed the first live build.
+
+The DigitalOcean source sets `droplet_agent = false` and `monitoring = false`, since DigitalOcean installs its droplet agent by default and its validator fails an image with `/opt/digitalocean`. Cleanup purges the agents anyway if they are there, by the names DigitalOcean's installers use; on other providers that is a no-op.
+
+#### Marketplace validator
+
+On DigitalOcean only, the last step runs DigitalOcean's own `99-img-check.sh`, vendored unmodified and checksummed in `packaging/marketplace/vendor/marketplace-partners`, through `scripts/do-img-check.sh`.
+
+The build fails unless it reports 0 failures and 0 warnings, stricter than the validator, which exits 0 on warnings. The script also counts printed `[FAIL]` and `[WARN]` lines, because the validator prints its user-account findings (and a missing firewall) without counting them in its exit status.
+
+Before the validator runs, the script stops rsyslog (it stays enabled, so each VM starts it) and empties `/var/log` again, because ufw and sshd log to `kern.log` and `auth.log` after cleanup. Afterwards it deletes the apt lists the validator's `apt-get update` wrote.
+
+`tests/test_do_img_check.py` runs the script with stub validators and with the real one on fake images. Like `tests/test_cleanup_do_agents.py`, it does this in a user and mount namespace with the system paths bind-mounted from a temporary tree (`tests/sandbox.py`), and skips where unprivileged namespaces are not allowed.
 
 ### Binary install
 
