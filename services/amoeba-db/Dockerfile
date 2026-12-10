@@ -7,7 +7,7 @@ COPY src ./src
 RUN cargo build --release --bin amoeba-db
 
 # --- Runtime ---
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 amoeba
 COPY --from=builder /usr/src/amoeba-db/target/release/amoeba-db /usr/local/bin/amoeba-db
 USER amoeba
