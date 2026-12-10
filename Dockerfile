@@ -26,7 +26,7 @@ COPY docs/amoeba.schema.json ./docs/amoeba.schema.json
 RUN cargo build --release --bin amoeba --bin amoeba-admin
 
 # --- Stage 3: Minimal Runtime Stage ---
-FROM alpine:3.24
+FROM alpine:3.25
 
 WORKDIR /app
 

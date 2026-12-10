@@ -16,7 +16,7 @@ COPY docs/amoeba.schema.json ./docs/amoeba.schema.json
 RUN cargo build --release --bin amoeba-mcp
 
 # Runtime stage
-FROM alpine:3.24
+FROM alpine:3.25
 
 # docker-cli + buildx: amoeba-mcp builds, pushes and inspects images through
 # the host's Docker socket. GNU tar for unpacking uploaded build contexts.
