@@ -169,6 +169,46 @@ class ImgCheckTest(unittest.TestCase):
             self.assertEqual(img_check.main(["--root", str(self.root)]), 0)
             self.assertEqual(img_check.main(["--root", str(self.root), "--strict"]), 1)
 
+    def test_do_agent_files_fail(self):
+        (self.root / "opt/digitalocean/bin").mkdir(parents=True)
+        write(self.root, "etc/systemd/system/droplet-agent-install-retry.timer", "[Timer]\n")
+        messages = [f.message for f in img_check.run(self.root) if f.check == "do-agent"]
+        self.assertEqual(
+            messages,
+            ["/opt/digitalocean exists", "/etc/systemd/system/droplet-agent-install-retry.timer exists"],
+        )
+        self.assertEqual(self.levels("do-agent"), ["FAIL", "FAIL"])
+
+    def test_do_agent_packages_fail_unless_purged(self):
+        write(
+            self.root,
+            "var/lib/dpkg/status",
+            "Package: docker-ce\nStatus: install ok installed\nVersion: 5:29.10.1\n\n"
+            "Package: droplet-agent\nStatus: install ok installed\nDescription: agent\n multi-line\n\n"
+            "Package: do-agent\nStatus: deinstall ok config-files\n\n"
+            "Package: droplet-agent-keyring\nStatus: purge ok not-installed\n",
+        )
+        messages = [f.message for f in img_check.run(self.root) if f.check == "do-agent"]
+        self.assertEqual(
+            messages,
+            ["package droplet-agent is installed; purge it", "package do-agent is config-files; purge it"],
+        )
+
+    def test_do_agent_repository_fails(self):
+        write(
+            self.root,
+            "etc/apt/sources.list.d/droplet-agent.list",
+            "deb [signed-by=/usr/share/keyrings/droplet-agent-keyring.gpg] "
+            "https://repos-droplet.digitalocean.com/apt/droplet-agent main main\n",
+        )
+        write(self.root, "etc/apt/sources.list.d/agent.sources", "URIs: https://repos.insights.digitalocean.com/apt/do-agent\n")
+        write(self.root, "etc/apt/sources.list.d/docker.list", "deb https://download.docker.com/linux/ubuntu noble stable\n")
+        write(self.root, "etc/apt/sources.list", "")
+        messages = [f.message for f in img_check.run(self.root) if f.check == "do-agent"]
+        self.assertEqual(len(messages), 2)
+        self.assertIn("/etc/apt/sources.list.d/agent.sources", messages[0])
+        self.assertIn("/etc/apt/sources.list.d/droplet-agent.list", messages[1])
+
     def test_failure_exits_nonzero(self):
         write(self.root, "root/.ssh/authorized_keys", "ssh-rsa AAAA\n")
         out = io.StringIO()

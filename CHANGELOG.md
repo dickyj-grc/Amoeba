@@ -5,6 +5,7 @@
 ### 1-Click images
 
 - **`packaging/marketplace/amoeba.pkr.hcl`** builds an Amoeba VM image for the DigitalOcean Marketplace, and the same image as a Hetzner Cloud or Vultr snapshot, with one shared provisioning. Each VM generates its own secrets and admin password on first boot; the login message says where the console is and how to read the password. `img_check.py` fails the build if SSH keys, a password, cloud-init state, a secret or Amoeba's data volume would reach the image. Building and submitting: `packaging/marketplace/README.md`.
+- **DigitalOcean's Marketplace validator runs in the build.** The DigitalOcean build ends with DigitalOcean's own `99-img-check.sh` (vendored unmodified, checksum-checked) and fails on any failure or warning, including findings the validator prints without counting. The build droplet no longer gets DigitalOcean's droplet agent (`droplet_agent = false`), whose `/opt/digitalocean` the validator fails; cleanup removes the agents if present, and `img_check.py` fails on them. Cleanup also removes directories named like dated log archives (`/var/log/*-????????`, such as Ubuntu's `/var/log/unattended-upgrades`), which the validator warns on.
 - **`scripts/install.sh --no-start`** installs Docker, the compose file and the image without starting anything; **`--start-only`** starts such an install later. `AMOEBA_COMPOSE_URL` picks another compose file (`file://` works).
 ### Install any MCP server by name
 

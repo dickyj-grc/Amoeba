@@ -49,6 +49,19 @@ SECRET_KEY = re.compile(r"(SECRET|PASSWORD|TOKEN|PRIVATE_KEY)", re.IGNORECASE)
 
 ROTATED_LOG = re.compile(r"(\.gz|\.\d+|\.old|-\d{8})$")
 
+# DigitalOcean's droplet agent and metrics agent, as their installers lay them
+# out (see scripts/cleanup.sh). DigitalOcean's Marketplace validator fails an
+# image with /opt/digitalocean.
+DO_AGENT_PATHS = (
+    "opt/digitalocean",
+    "var/lib/digitalocean/droplet-agent-install",
+    "etc/systemd/system/droplet-agent-install-retry.timer",
+    "etc/systemd/system/droplet-agent-install-retry.service",
+    "etc/cron.hourly/droplet-agent-install",
+)
+DO_AGENT_PACKAGES = ("droplet-agent", "droplet-agent-keyring", "do-agent")
+DO_AGENT_REPO = re.compile(r"repos-droplet\.digitalocean\.com|repos\.insights\.digitalocean\.com")
+
 
 @dataclass(frozen=True)
 class Finding:
@@ -196,6 +209,38 @@ def check_amoeba_state(root: Path) -> list[Finding]:
     return out
 
 
+def _dpkg_states(status: str) -> dict[str, str]:
+    """Package name to dpkg state ("installed", "config-files", ...) from /var/lib/dpkg/status."""
+    states = {}
+    for stanza in status.split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in stanza.splitlines() if ": " in line and not line[0].isspace())
+        if "Package" in fields and "Status" in fields:
+            states[fields["Package"]] = fields["Status"].split()[-1]
+    return states
+
+
+def check_do_agents(root: Path) -> list[Finding]:
+    """No DigitalOcean agent: not its files, its package or its apt repository."""
+    out = []
+    for rel in DO_AGENT_PATHS:
+        if (root / rel).exists():
+            out.append(Finding(FAIL, "do-agent", f"/{rel} exists"))
+    status = root / "var" / "lib" / "dpkg" / "status"
+    if status.is_file():
+        states = _dpkg_states(status.read_text(errors="replace"))
+        for pkg in DO_AGENT_PACKAGES:
+            if states.get(pkg, "not-installed") != "not-installed":
+                out.append(Finding(FAIL, "do-agent", f"package {pkg} is {states[pkg]}; purge it"))
+    apt = root / "etc" / "apt"
+    sources = [apt / "sources.list"]
+    if (apt / "sources.list.d").is_dir():
+        sources += sorted((apt / "sources.list.d").iterdir())
+    for path in sources:
+        if path.is_file() and DO_AGENT_REPO.search(path.read_text(errors="replace")):
+            out.append(Finding(FAIL, "do-agent", f"{_rel(root, path)} has a DigitalOcean agent repository"))
+    return out
+
+
 def check_amoeba_files(root: Path) -> list[Finding]:
     out = []
     for rel in REQUIRED_FILES:
@@ -247,6 +292,7 @@ CHECKS = (
     check_amoeba_state,
     check_amoeba_files,
     check_firewall,
+    check_do_agents,
 )
 
 
