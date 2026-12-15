@@ -116,7 +116,7 @@ def main() -> int:
     p.add_argument("--repo", default="https://github.com/dickyj-grc/Amoeba.git")
     p.add_argument("--size", default="s-2vcpu-4gb")
     p.add_argument("--region", default=None, help="one region; default tries DO_REGIONS in order")
-    p.add_argument("--version", default="0.1", help="Amoeba image tag (AMOEBA_VERSION)")
+    p.add_argument("--version", default="0.2", help="Amoeba image tag (AMOEBA_VERSION)")
     p.add_argument("--density", type=int, default=20)
     p.add_argument("--cold-runs", type=int, default=10)
     p.add_argument("--out", type=Path, default=ROOT / "benches" / "results")

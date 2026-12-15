@@ -27,8 +27,8 @@ packer {
 
 variable "amoeba_version" {
   type        = string
-  default     = "0.1"
-  description = "Image tag of ghcr.io/dickyj-grc/amoeba pulled into the image (0.1 follows 0.1.x patches)."
+  default     = "0.2"
+  description = "Image tag of ghcr.io/dickyj-grc/amoeba pulled into the image (0.2 follows 0.2.x patches)."
 }
 
 variable "do_token" {

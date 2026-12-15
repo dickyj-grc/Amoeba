@@ -11,11 +11,11 @@
 # volume. For HTTPS on a public domain, use docker-compose.public.yml (same
 # container and volume, so you can switch to it later).
 #
-# The image follows the 0.1 release line; set AMOEBA_VERSION (e.g. 0.1.8) on
+# The image follows the 0.2 release line; set AMOEBA_VERSION (e.g. 0.2.0) on
 # the `docker compose` side of the pipe to pin an exact release.
 services:
   amoeba:
-    image: ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.1}
+    image: ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.2}
     container_name: amoeba
     restart: unless-stopped
     # SIGTERM lets open requests finish (AMOEBA_DRAIN_SECONDS, 25 s) before

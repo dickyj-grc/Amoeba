@@ -9,8 +9,8 @@ on:
   workflow_dispatch:
     inputs:
       amoeba_version:
-        description: Amoeba image tag to install (AMOEBA_VERSION), e.g. 0.1, 0.1.10 or latest
-        default: "0.1"
+        description: Amoeba image tag to install (AMOEBA_VERSION), e.g. 0.2, 0.2.0 or latest
+        default: "0.2"
       size:
         description: Droplet size (s-2vcpu-4gb matches the published gateway comparison)
         default: s-2vcpu-4gb

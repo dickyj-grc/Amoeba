@@ -8,7 +8,7 @@ Amoeba is pre-1.0. Security fixes go into the latest release only. Please upgrad
 
 | Version | Supported |
 | ------- | --------- |
-| 0.1.x (latest release) | :white_check_mark: |
+| 0.2.x (latest release) | :white_check_mark: |
 | Anything older | :x: |
 
 Once 1.0 ships, the latest minor release and the one before it will both get fixes.

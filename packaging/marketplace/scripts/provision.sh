@@ -11,7 +11,7 @@
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
-AMOEBA_VERSION="${AMOEBA_VERSION:-0.1}"
+AMOEBA_VERSION="${AMOEBA_VERSION:-0.2}"
 apt_opts=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 
 # The base image's own cloud-init run may still hold the apt lock.

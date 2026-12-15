@@ -101,10 +101,10 @@ It installs Docker if missing and starts the public setup (without `AMOEBA_DOMAI
 Images (`ghcr.io/dickyj-grc/amoeba`, `amoeba-mcp`, `amoeba-db`) are published for `linux/amd64` and `linux/arm64`, so they run natively on Graviton, Ampere and Hetzner CAX VMs. Tags: `:X.Y.Z`, `:X.Y` (follows patch releases) and `:latest`. Each image is signed with keyless cosign and carries an SBOM and SLSA provenance:
 
 ```bash
-cosign verify ghcr.io/dickyj-grc/amoeba:0.1 \
+cosign verify ghcr.io/dickyj-grc/amoeba:0.2 \
   --certificate-identity-regexp '^https://github\.com/dickyj-grc/Amoeba/\.github/workflows/docker-release\.yml@refs/(heads/main|tags/v.*)$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-docker buildx imagetools inspect ghcr.io/dickyj-grc/amoeba:0.1 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/dickyj-grc/amoeba:0.2 --format '{{ json .SBOM }}'
 ```
 
 Every GitHub release also carries static binaries of `amoeba`, `amoeba-mcp` and `amoeba-admin` for Linux (x86_64, aarch64) and macOS (Apple Silicon), with checksums and build provenance. To install `amoeba-mcp` on a Mac and point it at a remote gateway:
@@ -857,7 +857,7 @@ The shortest path to production is [built-in HTTPS](#on-a-public-domain-with-htt
 
 Here `AMOEBA_DOMAIN` is read by Caddy only: the Caddyfile uses it as the site name (`{$AMOEBA_DOMAIN:localhost}`), and the orchestrator never sees it, so it does not open port 443 or get certificates itself. Leave it unset to try the stack on `https://localhost` with Caddy's local certificate, or replace the first line of the Caddyfile with your domain written out, as in earlier versions; both keep working. Amoeba's OAuth server is not turned on automatically behind Caddy: set `[oauth] enabled = true` and `public_url = "https://your.domain"` in `config/config.toml` (see `config/config.example.toml`).
 
-Every Compose file pulls `ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.1}`: the 0.1 release line, so `docker compose pull && docker compose up -d` picks up fixes without jumping to a release that may change behaviour. Set `AMOEBA_VERSION` to pin an exact release.
+Every Compose file pulls `ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.2}`: the 0.2 release line, so `docker compose pull && docker compose up -d` picks up fixes without jumping to a release that may change behaviour. Set `AMOEBA_VERSION` to pin an exact release.
 
 ### 5.0 Health, upgrades and backups
 
@@ -867,10 +867,10 @@ Every Compose file pulls `ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.1}`: the
 
   ```bash
   # Docker Compose install from scripts/install.sh (/opt/amoeba), on the host:
-  sudo amoeba-admin upgrade 0.1.11 --passphrase-file /root/amoeba-backup-passphrase
+  sudo amoeba-admin upgrade 0.2.1 --passphrase-file /root/amoeba-backup-passphrase
 
   # Binaries under your own service manager (Amoeba ships no unit file):
-  AMOEBA_INSTALL_DIR=/tmp/amoeba-new AMOEBA_VERSION=0.1.11 sh install-binaries.sh
+  AMOEBA_INSTALL_DIR=/tmp/amoeba-new AMOEBA_VERSION=0.2.1 sh install-binaries.sh
   sudo amoeba-admin upgrade --binary /tmp/amoeba-new/amoeba --passphrase-file /root/amoeba-backup-passphrase \
     --restart-cmd 'systemctl restart amoeba' --stop-cmd 'systemctl stop amoeba' \
     --env-file /etc/amoeba/env
@@ -886,7 +886,7 @@ Every Compose file pulls `ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.1}`: the
   # Restore on a fresh VM, before the first start:
   docker volume create amoeba_amoeba-data
   docker run --rm -i -e AMOEBA_BACKUP_PASSPHRASE -v amoeba_amoeba-data:/etc/amoeba \
-    ghcr.io/dickyj-grc/amoeba:0.1 amoeba-admin restore -
+    ghcr.io/dickyj-grc/amoeba:0.2 amoeba-admin restore -
   ```
 
   `--recipient age1…` encrypts to an age public key instead (restore with `--identity key.txt`).

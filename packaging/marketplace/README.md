@@ -35,7 +35,7 @@ HCLOUD_TOKEN=...       packer build -only=hcloud.amoeba .
 VULTR_API_KEY=...      packer build -only=vultr.amoeba .
 ```
 
-Variables (`-var name=value`): `amoeba_version` (default `0.1`, which follows 0.1.x patches; pin `0.1.10` for a fixed release), `do_region`, `do_size`, `hcloud_location`, `hcloud_server_type`, `vultr_region`, `vultr_plan`, `vultr_os_id`. Each image builds on its provider's smallest disk, because a snapshot runs only on sizes with at least that disk. For a Hetzner arm64 image, pass an Arm type such as `-var hcloud_server_type=cax11`.
+Variables (`-var name=value`): `amoeba_version` (default `0.2`, which follows 0.2.x patches; pin `0.2.0` for a fixed release), `do_region`, `do_size`, `hcloud_location`, `hcloud_server_type`, `vultr_region`, `vultr_plan`, `vultr_os_id`. Each image builds on its provider's smallest disk, because a snapshot runs only on sizes with at least that disk. For a Hetzner arm64 image, pass an Arm type such as `-var hcloud_server_type=cax11`.
 
 The snapshot is named `amoeba-<version>-<date>`; `manifest.json` records its ID. A Hetzner snapshot is used with `hcloud server create --image <id>`, a Vultr one with `--snapshot <id>`.
 

@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-15
+
+Install any MCP server by name, safe upgrades with automatic rollback, sign in with company identity providers, 1-Click VM images, and benchmarks.
 
 ### 1-Click images
 
@@ -31,6 +33,7 @@
 
 ### Upgrade notes
 
+- **New release line `0.2`.** The compose files, `scripts/install.sh` and the 1-Click images now default to `:0.2`. An install pinned to `0.1` stays on 0.1.10 until you upgrade: `amoeba-admin upgrade 0.2` (follows 0.2.x patches), or set `AMOEBA_VERSION=0.2` in `/opt/amoeba/.env`.
 - **JWKS mode needs `auth.issuer` and `auth.audience`**, and refuses to start without them: before, a token the IdP signed for any other app was accepted. `auth.jwks_url` may now be left out; it comes from the issuer's discovery document.
 
 ### Deployers edit their own app files

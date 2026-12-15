@@ -12,7 +12,7 @@
 # numbers; the direct baseline makes results comparable across machines.
 #
 # Settings:
-#   AMOEBA_VERSION   gateway image tag to install (default 0.1)
+#   AMOEBA_VERSION   gateway image tag to install (default 0.2)
 #   BENCH_COLD_RUNS  cold starts to time (default 10)
 #   BENCH_DENSITY    apps for the density test (default 20; 0 skips it)
 #   BENCH_KEEP=1     leave Amoeba running at the end
@@ -28,7 +28,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BENCH="$ROOT/benches"
 BASE="http://localhost:8080"
-VERSION="${AMOEBA_VERSION:-0.1}"
+VERSION="${AMOEBA_VERSION:-0.2}"
 GATEWAY_IMAGE="ghcr.io/dickyj-grc/amoeba:$VERSION"
 EV_IMAGE="amoeba-bench/everything:local"
 EV_VERSION="$(sed -n 's/^ARG EVERYTHING_VERSION=//p' "$BENCH/everything/Dockerfile")"

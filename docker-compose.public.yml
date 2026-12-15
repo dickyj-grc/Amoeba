@@ -19,7 +19,7 @@
 # quick-start install switches over with this command and keeps its state.
 services:
   amoeba:
-    image: ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.1}
+    image: ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.2}
     container_name: amoeba
     restart: unless-stopped
     stop_grace_period: 30s

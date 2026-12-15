@@ -93,7 +93,7 @@ With the image, on the machine that runs the quick start. The container joins `a
         "--network", "amoeba-net",
         "-v", "/var/run/docker.sock:/var/run/docker.sock",
         "-e", "AMOEBA_TOKEN",
-        "ghcr.io/dickyj-grc/amoeba-mcp:0.1"
+        "ghcr.io/dickyj-grc/amoeba-mcp:0.2"
       ],
       "env": {
         "AMOEBA_TOKEN": "<Deploy token>"

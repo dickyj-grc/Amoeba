@@ -22,7 +22,7 @@
 #
 # Environment:
 #   AMOEBA_VERSION  image tag of ghcr.io/dickyj-grc/amoeba (default: 0.1, the
-#                   newest 0.1.x release; "latest" follows main)
+#                   newest 0.2.x release; "latest" follows main)
 #   AMOEBA_DOMAIN   optional public DNS name pointing at this VM: serves HTTPS
 #                   for it with a Let's Encrypt certificate (ports 80 and 443)
 #   AMOEBA_ACME_EMAIL optional contact for Let's Encrypt
@@ -43,7 +43,7 @@ for arg in "$@"; do
   esac
 done
 
-AMOEBA_VERSION="${AMOEBA_VERSION:-0.1}"
+AMOEBA_VERSION="${AMOEBA_VERSION:-0.2}"
 AMOEBA_DOMAIN="${AMOEBA_DOMAIN:-}"
 AMOEBA_ACME_EMAIL="${AMOEBA_ACME_EMAIL:-}"
 AMOEBA_DIR="${AMOEBA_DIR:-/opt/amoeba}"

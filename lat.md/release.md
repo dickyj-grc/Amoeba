@@ -16,7 +16,7 @@ Base images are pinned (`rust:1.100-alpine3.22`, `alpine:3.22`) and kept current
 
 A `v1.2.3` tag pushes `:1.2.3`, `:1.2` and `:latest`; a push to `main` moves `:latest`. Pre-release tags (`v1.2.3-rc.1`) get only their exact tag.
 
-`:1.2` follows the newest patch of that minor, so deployments should pin it (the installer defaults to `0.1`). The nightly e2e builds its own `:sha-<commit>` image instead of using these (see [[e2e#What runs on the droplet]]).
+`:1.2` follows the newest patch of that minor, so deployments should pin it (the installer defaults to `0.2`). The nightly e2e builds its own `:sha-<commit>` image instead of using these (see [[e2e#What runs on the droplet]]).
 
 ### Signing, SBOM and provenance
 
@@ -25,12 +25,12 @@ Every per-platform image carries a BuildKit SBOM and `mode=max` SLSA provenance 
 The signature covers the manifest list digest, so it holds for every tag that points at it. Verify with:
 
 ```bash
-cosign verify ghcr.io/dickyj-grc/amoeba:0.1 \
+cosign verify ghcr.io/dickyj-grc/amoeba:0.2 \
   --certificate-identity-regexp '^https://github\.com/dickyj-grc/Amoeba/\.github/workflows/docker-release\.yml@refs/(heads/main|tags/v.*)$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-The SBOM and provenance can be read with `docker buildx imagetools inspect ghcr.io/dickyj-grc/amoeba:0.1 --format '{{ json .SBOM }}'` (or `.Provenance`).
+The SBOM and provenance can be read with `docker buildx imagetools inspect ghcr.io/dickyj-grc/amoeba:0.2 --format '{{ json .SBOM }}'` (or `.Provenance`).
 
 ### Re-running a release
 
@@ -56,7 +56,7 @@ Two scripts in `scripts/` install Amoeba without a checkout: one for a server, o
 
 `scripts/install.sh` sets up an Ubuntu or Debian VM in one command and also works as cloud-init user data.
 
-It installs Docker from Docker's apt repository when `docker compose` is missing, downloads `docker-compose.quickstart.yml` from `main` into `/opt/amoeba`, pins its image to `AMOEBA_VERSION` (default `0.1`), writes `AMOEBA_VERSION` and `AMOEBA_DOMAIN` to `/opt/amoeba/.env`, then pulls and runs `docker compose -p amoeba up -d`. It waits for `:8080` and prints how to read the admin password rather than the password itself. Running it again upgrades in place; state stays in the `amoeba-data` volume. Rerunning does no config check, backup or rollback; `amoeba-admin upgrade` on the same layout does ([[ops#Upgrade]]). It is the e2e cloud-init without the test parts (no clone, test Caddyfile or fixed secrets).
+It installs Docker from Docker's apt repository when `docker compose` is missing, downloads `docker-compose.quickstart.yml` from `main` into `/opt/amoeba`, pins its image to `AMOEBA_VERSION` (default `0.2`), writes `AMOEBA_VERSION` and `AMOEBA_DOMAIN` to `/opt/amoeba/.env`, then pulls and runs `docker compose -p amoeba up -d`. It waits for `:8080` and prints how to read the admin password rather than the password itself. Running it again upgrades in place; state stays in the `amoeba-data` volume. Rerunning does no config check, backup or rollback; `amoeba-admin upgrade` on the same layout does ([[ops#Upgrade]]). It is the e2e cloud-init without the test parts (no clone, test Caddyfile or fixed secrets).
 
 `--no-start` stops after pulling the image, leaving no container, volume or secret; `--start-only` later starts that install without downloading or pulling. `AMOEBA_COMPOSE_URL` replaces the compose file from `main` (a `file://` URL works). The [[release#Installers#1-Click images]] use all three.
 
