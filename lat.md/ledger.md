@@ -1,6 +1,6 @@
 # Ledger
 
-An optional, append-only SQLite record of hub `tools/call` events, grouped into works per owner. SQLite is its only database (settled); other choices stay provisional.
+An optional, append-only SQLite record of hub `tools/call` events, grouped into works per owner, and of HTTP request records. SQLite is its only database (settled); other choices stay provisional.
 
 The ledger is off unless the config has a `[ledger]` table ([[src/ledger.rs#LedgerSettings]]); without it the hub, its tool schemas and its replies are as before. It reuses the request ID middleware and the JWT checks as they are: it adds no second request ID and no identity of its own.
 
@@ -26,13 +26,13 @@ This works for the non-root gateway container, whose user owns the run directory
 
 ## Schema version
 
-The store records its schema in `PRAGMA user_version` ([[src/ledger.rs#SCHEMA_VERSION]], now 1), and [[src/ledger.rs#ensure_schema]] settles it in one IMMEDIATE transaction at start.
+The store records its schema in `PRAGMA user_version` ([[src/ledger.rs#SCHEMA_VERSION]], now 2), and [[src/ledger.rs#ensure_schema]] settles it in one IMMEDIATE transaction at start.
 
-- An empty store gets schema 1.
-- An unversioned store is adopted only if its tables, indexes and triggers are exactly schema 1, as stores written by pre-release builds of this ledger are; [[src/ledger.rs#check_shape]] compares them with a fresh in-memory copy. An older pre-release store without `ingress_high`, or any other database, is refused.
-- A store at version 1 must still match; a newer or invalid version is refused.
+- An empty store gets schema 2 ([[src/ledger.rs#schema_sql]]).
+- An unversioned store is adopted only if its tables, indexes and triggers are exactly schema 1, as stores written by pre-release builds of this ledger are, and is then migrated to 2; [[src/ledger.rs#check_shape]] compares them with a fresh in-memory copy. An older pre-release store without `ingress_high`, or any other database, is refused.
+- A store at version 1 must match schema 1 and is migrated to 2; a store at 2 must match schema 2; a newer or invalid version is refused.
 
-Refused stores are not changed: the version is read before anything is written, and the journal mode (which writes the file header) is switched only after the schema is settled. A later schema adds one forward step per version in the same transaction and never drops or recreates data.
+Refused stores are not changed: the version is read before anything is written, and the journal mode (which writes the file header) is switched only after the schema is settled. Each forward step runs in the same transaction, only adds objects, and never drops or recreates data; the result must match a fresh schema 2 before the version is set.
 
 ## Test-only controls
 
@@ -77,3 +77,41 @@ A new credential of the same owner opens a new work (`opened_new_credential_chan
 `GET /ledger?work_id=…` ([[src/routing/ledger_routes.rs#read_work]]) returns one work's events in keyset pages to its owner, or to an admin of the same organisation.
 
 A missing work, another owner's and another organisation's all get the same 404. Unknown or repeated parameters are refused. Queue and instance counters are only at `/admin/ledger/status`, behind the admin role; an ordinary user sees only the coverage of their own work.
+
+## HTTP request records
+
+Schema 2 adds `http_requests`: each record of the request log, stored by the same writer through the same bounded queue. It is not work evidence and never joins a work.
+
+The four things stay apart: one HTTP request (`http_requests`), its MCP tool-call events (`ledger_events`, kind `tool_call`), their Work ID (`work_orders`), and the store's own markers. Application lifecycle events have no table yet. A request and its tool events share `request_id`, so they can be joined; nothing else ties them.
+
+Only names and numbers are stored: request IDs, method, route kind, caller, organisation, subject, acting app, services, operation, tool names, status, outcome, reason, timings, call count, `mcp_check` and the MCP reply counts. No bodies, arguments, results, prompts, queries, headers or tokens. `mcp_check` says what the gateway read of an MCP reply; it is not verification of a business outcome. No retention, pruning or backup exists: production policy is undecided.
+
+### Migration
+
+A schema 1 store (versioned, or an unversioned pre-release store) gets `http_requests` added in place, keeping every row; a store already at 2 is checked and left as it is.
+
+The file stays owner-only, as do its WAL and SHM, through [[src/ledger.rs#tighten]] as before. Migration changes the store file in place: migrate a copy first when the original must be kept.
+
+### One row per record
+
+A row is unique by `(instance_id, record_seq)`: the gateway process and its own number for the record ([[src/metering/request_log.rs#RequestLog#next_record_seq]]). The same record handed over twice is stored once.
+
+`request_id` is indexed but not unique: a trusted service may send the same ID again, and a retry is a new request with a new row. The request log writes each record once ([[src/metering/request_log.rs#Recorder#write]]), so a request gets one row whether it was answered, refused or dropped.
+
+### Recorded at the gateway
+
+[[src/metering/request_log.rs#Recorder#write]] hands each record to [[src/ledger.rs#Ledger#record_request]] as it is written: hub, `/mcp`, direct `/v1` MCP calls, refusals and incomplete requests alike. No second recorder or request ID exists.
+
+The handover never waits, so no response is held for the store. Identity comes only from verified claims ([[src/metering/request_log.rs#note_caller]]): a request refused before a token was checked has NULL `caller`, `org_id`, `sub` and `via`. A caller-sent `x-request-id` is kept as `client_request_id` only. The record's `ledger` field says `queued`, `queue_full` or `writer_down`; with the ledger off it is absent and nothing else changes.
+
+### Drops and failures are counted
+
+Request records may hold at most half the queue, so they cannot crowd out tool-call evidence. A record that does not fit, finds the writer gone, or is in a batch that fails to commit is not stored, and is counted.
+
+Each drop is counted by reason in `/admin/ledger/status` (`http_requests`: queued, accepted, committed, duplicates ignored, dropped by reason, commit failed) and written as a `ledger.request_gap` row with its count and time range. These rows are kept apart from `ledger.gap`, so a work's coverage counts tool calls only. A record is pending from `queued` until its batch commits (durable); after a crash, pending records are unknown and the next start writes `ledger.recovered`. A drop after the writer stopped is only in the counters (`dropped_not_yet_written`). Coverage is never claimed complete for request records.
+
+### Reading and isolation
+
+[[src/ledger.rs#Ledger#read_requests]] returns keyset pages of stored records. It is not mounted on any route: who may read which records is not decided yet (whether users may read their own records and deployers their apps' records).
+
+The organisation is always the token's. A user gets only its own `(org, sub)` rows, and an admin its organisation's rows. Rows without a verified identity are instance-wide and returned only to an admin that asks for them; nobody else sees them.

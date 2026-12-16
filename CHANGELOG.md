@@ -9,6 +9,8 @@
 - **Agents see the ID in MCP replies too**: in a JSON-RPC error's `data` (`request_id`, `client_request_id`) on `/mcp` and the hub, and in the `_meta` of hub `tools/call` results (`amoeba/request_id`, `amoeba/client_request_id`).
 - **Approvals carry the ID.** The confirm-before-write approver gets `request_id` and, when deciding, `asked_request_id` (sealed into the request state); `GET /admin/flow` events carry both.
 - **One record per API request, refusals included**: who called, which services and MCP tools, the outcome (`ok`, `rejected` with the existing rejection reason, `app_error`, `mcp_error`, `error`), wake time, upstream time and total time. The newest 1,000 are kept in memory and each is logged as an `amoeba_request` JSON line; no headers, bodies, query strings, tool arguments or tokens are recorded. The `amoeba_usage_telemetry` line is unchanged apart from a new `request_id` field.
+- **MCP errors are seen on direct calls too.** A `POST` to an MCP app through `/v1/<service>/...` that answers with HTTP success is read (up to 1 MiB, passed on as it arrives, bytes unchanged) for JSON-RPC errors and `isError` results, batches included; such a record is `mcp_error` with `reason` `jsonrpc-error`, `tool-error`, `batch-partial` or `batch-error`. New record fields: `mcp_check` (`checked`, `no-reply`, `stream`, `too-large`, `not-jsonrpc`, `incomplete`; only `checked` means the result is known) and `mcp_replies` (counts only).
+- **A request that ends without a response still gets one record**: outcome `incomplete`, status 499, reason `no-response`.
 
 ### Work ledger
 
@@ -17,6 +19,9 @@
 - **Gaps stay visible**: every call is numbered before it is queued, refused calls are written as `ledger.gap` rows, and `ledger.stopped` / `ledger.recovered` mark clean and unclean stops, so a work's coverage can say `possibly_incomplete`.
 - **`GET /ledger?work_id=`** returns one work's events in pages to its owner or to an admin of the same organisation; any other work gets the same 404. Queue and instance counters are at `GET /admin/ledger/status` (admin only).
 - On Unix the store's files are kept at mode 0600 and links are refused; the schema is versioned with `PRAGMA user_version` (1), and newer or unknown stores are refused unchanged. Test-only controls exist only in builds with the `ledger-test-hooks` feature. New dependency: `rusqlite` (bundled SQLite).
+
+- Ledger schema 2: with `[ledger]` on, every request record is also stored in `http_requests`, through the same writer and bounded queue, without waiting. Schema 1 stores are migrated in place; drops and failed commits are counted (`/admin/ledger/status`, `ledger.request_gap`). Not readable over HTTP yet; no retention or pruning.
+- MCP replies read through `/v1` share a 32 MiB budget; past it a reply is passed on unread with `mcp_check` `over-budget`. A request cancelled while its token is checked is now recorded once.
 
 ## 0.2.0 — 2026-12-15
 

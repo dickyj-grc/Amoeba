@@ -518,6 +518,9 @@ async fn proxy_request(
             .map_err(|_| StatusCode::BAD_REQUEST)?;
         let names = tools::tool_calls(&body);
         request_log::note_tools(&names);
+        if is_mcp_service(service_cfg) {
+            request_log::note_mcp_call();
+        }
         if inspects {
             called_tools = names;
         }
