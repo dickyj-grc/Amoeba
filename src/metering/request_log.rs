@@ -31,10 +31,13 @@ use axum::{
     middleware::Next,
     response::Response,
 };
+use futures_util::Stream;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::VecDeque;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// The correlation header, read from the caller and set on every response.
@@ -54,8 +57,12 @@ pub const DEFAULT_CAPACITY: usize = 1000;
 const MAX_NAMES: usize = 8;
 /// Longest tool name kept; names come from the caller's request body.
 const MAX_NAME_LEN: usize = 128;
-/// Largest gateway-built JSON-RPC reply read to tell an MCP error.
+/// Largest JSON-RPC reply read to tell an MCP error: a gateway-built one on
+/// `/mcp` and the hub, or an MCP app's own through `/v1`.
 const MAX_INSPECT_BYTES: u64 = 1024 * 1024;
+/// The `status` of a request that ended without a response, after nginx's
+/// "client closed request"; no response with it is ever sent.
+pub const NO_RESPONSE_STATUS: u16 = 499;
 /// Set by the proxy on its refusals ([`crate::routing::proxy`]).
 const REJECTION_REASON_HEADER: &str = "x-amoeba-rejection-reason";
 
@@ -168,6 +175,66 @@ pub enum Outcome {
     McpError,
     /// The gateway failed without a rejection reason (such as a 502).
     Error,
+    /// The request ended before its response headers were ready: the client
+    /// went away, or the handler stopped. No response was sent.
+    Incomplete,
+}
+
+/// Whether an MCP reply with HTTP success was read for JSON-RPC and tool
+/// errors. Anything but `checked` means its result is not known: HTTP
+/// success alone never says the tool succeeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum McpCheck {
+    /// The whole JSON body was read: `mcp_replies` has what it held.
+    Checked,
+    /// Nothing to read: 202 or 204, or an empty body (a notification).
+    NoReply,
+    /// A streamed reply (SSE), passed on unread.
+    Stream,
+    /// Larger than the inspection limit (1 MiB), passed on unread.
+    TooLarge,
+    /// Not a JSON-RPC response: another content type, bad JSON, or JSON of
+    /// another shape.
+    NotJsonrpc,
+    /// The body did not reach its end: the client left, or the app's stream
+    /// broke, while it was being passed on.
+    Incomplete,
+}
+
+/// What a checked reply held: one JSON-RPC response, or a batch of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct McpReplies {
+    /// Whether the reply was a batch (a JSON array).
+    pub batch: bool,
+    /// JSON-RPC responses in the reply.
+    pub replies: u32,
+    /// Responses with a JSON-RPC `error`.
+    pub jsonrpc_errors: u32,
+    /// Results marked `isError: true` (a tool's own failure).
+    pub tool_errors: u32,
+}
+
+impl McpReplies {
+    /// The record's `reason` for an MCP error, if the reply holds one:
+    /// `jsonrpc-error` or `tool-error` when every failure is of that kind,
+    /// `batch-partial` when a batch also has successes, `batch-error` when a
+    /// batch fails with both kinds.
+    pub fn error_reason(&self) -> Option<&'static str> {
+        let failed = self.jsonrpc_errors + self.tool_errors;
+        if failed == 0 {
+            return None;
+        }
+        Some(if self.batch && failed < self.replies {
+            "batch-partial"
+        } else if self.tool_errors == 0 {
+            "jsonrpc-error"
+        } else if self.jsonrpc_errors == 0 {
+            "tool-error"
+        } else {
+            "batch-error"
+        })
+    }
 }
 
 /// One external request. Written when the response headers are ready, so a
@@ -208,6 +275,12 @@ pub struct Record {
     pub total_ms: u64,
     /// Proxy calls made for this request (several for `/mcp` and the hub).
     pub calls: u32,
+    /// For an MCP reply with HTTP success (`/mcp`, the hub, or a `POST` to
+    /// an MCP app through `/v1`): whether its body was read. Absent for
+    /// everything else.
+    pub mcp_check: Option<McpCheck>,
+    /// What a `checked` reply held.
+    pub mcp_replies: Option<McpReplies>,
 }
 
 /// The outcome of one proxy call.
@@ -231,6 +304,9 @@ struct Facts {
     /// Whether the proxy call now running reached the app.
     forwarded: bool,
     last_call: Option<CallResult>,
+    /// Whether the request is a `POST` to an MCP app, whose reply is
+    /// JSON-RPC.
+    mcp_call: bool,
 }
 
 /// The request being handled: its ID and what handlers learned about it.
@@ -373,6 +449,12 @@ pub fn note_forwarded() {
     with_facts(|f| f.forwarded = true);
 }
 
+/// Marks the request as a `POST` to an MCP app, so a direct `/v1` reply
+/// is read for MCP errors.
+pub fn note_mcp_call() {
+    with_facts(|f| f.mcp_call = true);
+}
+
 /// Starts one proxy call.
 pub fn begin_call() {
     with_facts(|f| {
@@ -447,18 +529,80 @@ pub fn route_kind(path: &str) -> Option<&'static str> {
     }
 }
 
-/// The kind of MCP error in a JSON-RPC reply, if any.
+/// The kind of MCP error in a JSON-RPC reply or batch, if any (see
+/// [`McpReplies::error_reason`]).
 pub fn jsonrpc_error_kind(body: &[u8]) -> Option<&'static str> {
-    error_kind(&serde_json::from_slice(body).ok()?)
+    inspect_reply(&serde_json::from_slice(body).ok()?)
+        .1?
+        .error_reason()
 }
 
-fn error_kind(reply: &Value) -> Option<&'static str> {
-    if reply.get("error").is_some() {
-        Some("jsonrpc-error")
-    } else if reply.pointer("/result/isError") == Some(&Value::Bool(true)) {
-        Some("tool-error")
+/// Reads a parsed reply body: one JSON-RPC response or a non-empty batch of
+/// them. Each must be an object with `result` or `error`; anything else
+/// makes the whole reply `not-jsonrpc`, so it is never counted as success.
+fn inspect_reply(reply: &Value) -> (McpCheck, Option<McpReplies>) {
+    let (batch, items) = match reply {
+        Value::Array(items) if !items.is_empty() => (true, items.as_slice()),
+        Value::Object(_) => (false, std::slice::from_ref(reply)),
+        _ => return (McpCheck::NotJsonrpc, None),
+    };
+    let mut found = McpReplies {
+        batch,
+        ..McpReplies::default()
+    };
+    for item in items {
+        let Some(item) = item.as_object() else {
+            return (McpCheck::NotJsonrpc, None);
+        };
+        if item.contains_key("error") {
+            found.jsonrpc_errors += 1;
+        } else if let Some(result) = item.get("result") {
+            if result.get("isError") == Some(&Value::Bool(true)) {
+                found.tool_errors += 1;
+            }
+        } else {
+            return (McpCheck::NotJsonrpc, None);
+        }
+        found.replies += 1;
+    }
+    (McpCheck::Checked, Some(found))
+}
+
+fn inspect_bytes(body: &[u8]) -> (McpCheck, Option<McpReplies>) {
+    match serde_json::from_slice::<Value>(body) {
+        Ok(reply) => inspect_reply(&reply),
+        Err(_) => (McpCheck::NotJsonrpc, None),
+    }
+}
+
+/// How an MCP reply's body can be read, from its headers alone.
+enum ReplyBody {
+    /// JSON within the limit, or of unknown length: read it as it passes.
+    Json,
+    /// Nothing to read, or not readable: the check is already known.
+    Known(McpCheck),
+}
+
+fn reply_body(status: StatusCode, headers: &HeaderMap) -> ReplyBody {
+    let length = headers
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    let content_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if status == StatusCode::ACCEPTED || status == StatusCode::NO_CONTENT || length == Some(0) {
+        ReplyBody::Known(McpCheck::NoReply)
+    } else if content_type.starts_with("text/event-stream") {
+        ReplyBody::Known(McpCheck::Stream)
+    } else if !content_type.starts_with("application/json") {
+        ReplyBody::Known(McpCheck::NotJsonrpc)
+    } else if length.is_some_and(|n| n > MAX_INSPECT_BYTES) {
+        ReplyBody::Known(McpCheck::TooLarge)
     } else {
-        None
+        ReplyBody::Json
     }
 }
 
@@ -488,27 +632,34 @@ pub fn add_ids_to_error(reply: &mut Value, ids: &RequestIds) -> bool {
 async fn annotate_jsonrpc(
     response: Response,
     ids: &RequestIds,
-) -> (Response, Option<&'static str>) {
+) -> (Response, McpCheck, Option<McpReplies>) {
     let is_json = response
         .headers()
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("application/json"));
-    let fits = response
-        .body()
-        .size_hint()
-        .exact()
-        .is_some_and(|n| n <= MAX_INSPECT_BYTES);
-    if !is_json || !fits {
-        return (response, None);
+    let size = response.body().size_hint().exact();
+    if !is_json {
+        let check = match reply_body(response.status(), response.headers()) {
+            ReplyBody::Known(check) => check,
+            ReplyBody::Json => McpCheck::NotJsonrpc,
+        };
+        return (response, check, None);
+    }
+    if !size.is_some_and(|n| n <= MAX_INSPECT_BYTES) {
+        return (response, McpCheck::TooLarge, None);
     }
     let (mut parts, body) = response.into_parts();
     match axum::body::to_bytes(body, MAX_INSPECT_BYTES as usize).await {
         Ok(bytes) => {
             let Ok(mut reply) = serde_json::from_slice::<Value>(&bytes) else {
-                return (Response::from_parts(parts, Body::from(bytes)), None);
+                return (
+                    Response::from_parts(parts, Body::from(bytes)),
+                    McpCheck::NotJsonrpc,
+                    None,
+                );
             };
-            let kind = error_kind(&reply);
+            let (check, replies) = inspect_reply(&reply);
             let bytes = if add_ids_to_error(&mut reply, ids)
                 && let Ok(changed) = serde_json::to_vec(&reply)
             {
@@ -518,14 +669,18 @@ async fn annotate_jsonrpc(
             } else {
                 bytes
             };
-            (Response::from_parts(parts, Body::from(bytes)), kind)
+            (
+                Response::from_parts(parts, Body::from(bytes)),
+                check,
+                replies,
+            )
         }
         // An in-memory body does not fail to read; if one did, the client
         // would have got the same error.
         Err(_) => {
             let mut response = Response::from_parts(parts, Body::empty());
             *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-            (response, None)
+            (response, McpCheck::Incomplete, None)
         }
     }
 }
@@ -573,9 +728,13 @@ fn classify(
     if let Some(call) = &last_call
         && call.forwarded
     {
-        // The app answered; any rejection header on it is the app's.
+        // The app answered; any rejection header on it is the app's. A
+        // JSON-RPC or tool error in a read MCP reply makes HTTP success an
+        // MCP error.
         return if is_error(status) {
             (Outcome::AppError, None)
+        } else if let Some(kind) = mcp_error {
+            (Outcome::McpError, Some(kind.to_string()))
         } else {
             (Outcome::Ok, None)
         };
@@ -653,13 +812,215 @@ fn emit(record: &Record) {
         upstream_ms = ?record.upstream_ms,
         total_ms = record.total_ms,
         calls = record.calls,
+        mcp_check = record.mcp_check.map(McpCheck::as_str).unwrap_or(""),
+        mcp_replies = record.mcp_replies.map(|r| r.replies),
+        mcp_jsonrpc_errors = record.mcp_replies.map(|r| r.jsonrpc_errors),
+        mcp_tool_errors = record.mcp_replies.map(|r| r.tool_errors),
         "request"
     );
 }
 
+impl McpCheck {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            McpCheck::Checked => "checked",
+            McpCheck::NoReply => "no-reply",
+            McpCheck::Stream => "stream",
+            McpCheck::TooLarge => "too-large",
+            McpCheck::NotJsonrpc => "not-jsonrpc",
+            McpCheck::Incomplete => "incomplete",
+        }
+    }
+}
+
+/// What the response headers said, kept for a record written later.
+struct Head {
+    status: StatusCode,
+    header_reason: Option<String>,
+    total_ms: u64,
+}
+
+/// Writes the request's one record. It is written when the outcome is known
+/// or, if the request is dropped first, by `Drop` as `incomplete`; either
+/// way exactly once, so a request never has two records or none.
+struct Recorder {
+    state: Arc<AppState>,
+    ids: RequestIds,
+    ctx: RequestContext,
+    at_ms: u64,
+    method: String,
+    route: &'static str,
+    started: Instant,
+    written: bool,
+}
+
+impl Recorder {
+    fn mcp_reply_from_app(&self) -> bool {
+        let facts = self.ctx.facts();
+        facts.mcp_call && facts.last_call.as_ref().is_some_and(|c| c.forwarded)
+    }
+
+    fn finish(&mut self, head: &Head, check: Option<McpCheck>, replies: Option<McpReplies>) {
+        let facts = std::mem::take(&mut *self.ctx.facts());
+        let composed = matches!(self.route, "mcp" | "hub");
+        let mcp_error = replies.and_then(|r| r.error_reason());
+        let (outcome, reason) = classify(
+            head.status,
+            head.header_reason.clone(),
+            facts.last_call.clone(),
+            mcp_error,
+            composed,
+        );
+        self.write(
+            facts,
+            head.status.as_u16(),
+            outcome,
+            reason,
+            head.total_ms,
+            check,
+            replies,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write(
+        &mut self,
+        facts: Facts,
+        status: u16,
+        outcome: Outcome,
+        reason: Option<String>,
+        total_ms: u64,
+        mcp_check: Option<McpCheck>,
+        mcp_replies: Option<McpReplies>,
+    ) {
+        if std::mem::replace(&mut self.written, true) {
+            return;
+        }
+        let record = Record {
+            request_id: self.ids.request_id.clone(),
+            client_request_id: self.ids.client_request_id.clone(),
+            request_id_source: self.ids.source,
+            at_ms: self.at_ms,
+            method: std::mem::take(&mut self.method),
+            route: self.route,
+            caller: facts.caller,
+            org: facts.org,
+            services: facts.services,
+            operation: facts.operation,
+            tools: facts.tools,
+            status,
+            outcome,
+            reason,
+            wake_ms: facts.wake_ms,
+            upstream_ms: facts.upstream_ms,
+            total_ms,
+            calls: facts.calls,
+            mcp_check,
+            mcp_replies,
+        };
+        emit(&record);
+        self.state.requests.push(record);
+    }
+}
+
+impl Drop for Recorder {
+    /// The request was dropped before its response headers: the client went
+    /// away (hyper drops the handler), or the handler stopped.
+    fn drop(&mut self) {
+        if self.written {
+            return;
+        }
+        let facts = std::mem::take(&mut *self.ctx.facts());
+        let total_ms = millis(self.started);
+        self.write(
+            facts,
+            NO_RESPONSE_STATUS,
+            Outcome::Incomplete,
+            Some("no-response".into()),
+            total_ms,
+            None,
+            None,
+        );
+    }
+}
+
+/// An MCP app's JSON reply on its way to the client through `/v1`: each
+/// chunk is passed on as it arrives, and a copy of up to 1 MiB is kept to
+/// read once the body ends. The record is written then, or as `incomplete`
+/// when the body breaks or is dropped first.
+struct Observed<S> {
+    inner: S,
+    /// The bytes so far; `None` once over the limit.
+    copy: Option<Vec<u8>>,
+    /// The `content-length` the app declared, if any: the body is complete
+    /// once that much has passed, even if the server never asks for more.
+    declared: Option<u64>,
+    passed: u64,
+    pending: Option<(Recorder, Head)>,
+}
+
+impl<S> Observed<S> {
+    fn end(&mut self, check: McpCheck, replies: Option<McpReplies>) {
+        if let Some((mut recorder, head)) = self.pending.take() {
+            recorder.finish(&head, Some(check), replies);
+        }
+    }
+
+    /// The body is complete: read the copy.
+    fn complete(&mut self) {
+        let (check, replies) = match self.copy.take() {
+            Some(copy) if copy.is_empty() => (McpCheck::NoReply, None),
+            Some(copy) => inspect_bytes(&copy),
+            None => (McpCheck::TooLarge, None),
+        };
+        self.end(check, replies);
+    }
+}
+
+impl<S> Stream for Observed<S>
+where
+    S: Stream<Item = Result<Bytes, axum::Error>> + Unpin,
+{
+    type Item = Result<Bytes, axum::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = &mut *self;
+        let item = match Pin::new(&mut this.inner).poll_next(cx) {
+            Poll::Ready(item) => item,
+            Poll::Pending => return Poll::Pending,
+        };
+        match &item {
+            Some(Ok(chunk)) => {
+                if let Some(copy) = &mut this.copy {
+                    if copy.len() as u64 + chunk.len() as u64 > MAX_INSPECT_BYTES {
+                        this.copy = None;
+                    } else {
+                        copy.extend_from_slice(chunk);
+                    }
+                }
+                this.passed = this.passed.saturating_add(chunk.len() as u64);
+                if this.declared == Some(this.passed) {
+                    this.complete();
+                }
+            }
+            Some(Err(_)) => this.end(McpCheck::Incomplete, None),
+            None => this.complete(),
+        }
+        Poll::Ready(item)
+    }
+}
+
+impl<S> Drop for Observed<S> {
+    fn drop(&mut self) {
+        self.end(McpCheck::Incomplete, None);
+    }
+}
+
 /// The outermost layer: every response gets exactly one `x-request-id`, and
 /// every API request one record in [`AppState::requests`] and one
-/// `amoeba_request` log line.
+/// `amoeba_request` log line, written once: when the response headers are
+/// ready, after the body for an MCP app's JSON reply through `/v1`, or as
+/// `incomplete` when the request is dropped first.
 pub async fn request_record(
     State(state): State<Arc<AppState>>,
     mut req: Request,
@@ -674,49 +1035,72 @@ pub async fn request_record(
     let header = HeaderValue::from_str(&ids.request_id).expect("request IDs are header-safe");
     // Handlers see the main ID only; the caller's own is in the context.
     req.headers_mut().insert(REQUEST_ID_HEADER, header.clone());
-    let method = req.method().to_string();
     let route = route_kind(req.uri().path());
 
     let ctx = RequestContext::new(&ids);
+    // From here the request has its record, even if it is dropped.
+    let mut recorder = route.map(|route| Recorder {
+        state: state.clone(),
+        ids: ids.clone(),
+        ctx: ctx.clone(),
+        at_ms,
+        method: req.method().to_string(),
+        route,
+        started,
+        written: false,
+    });
     let mut response = CURRENT.scope(ctx.clone(), next.run(req)).await;
 
-    let mut mcp_error = None;
+    let mut inspected = None;
     if matches!(route, Some("mcp" | "hub")) {
-        (response, mcp_error) = annotate_jsonrpc(response, &ids).await;
+        let (annotated, check, replies) = annotate_jsonrpc(response, &ids).await;
+        response = annotated;
+        inspected = Some((check, replies));
     }
     // Replaces any ID an app sent: the client sees the gateway's.
     response.headers_mut().insert(REQUEST_ID_HEADER, header);
 
-    let Some(route) = route else {
+    let Some(mut recorder) = recorder.take() else {
         return response;
     };
     let status = response.status();
-    let header_reason = rejection_reason(response.headers());
-    let facts = std::mem::take(&mut *ctx.facts());
-    let composed = matches!(route, "mcp" | "hub");
-    let (outcome, reason) = classify(status, header_reason, facts.last_call, mcp_error, composed);
-    let record = Record {
-        request_id: ids.request_id,
-        client_request_id: ids.client_request_id,
-        request_id_source: ids.source,
-        at_ms,
-        method,
-        route,
-        caller: facts.caller,
-        org: facts.org,
-        services: facts.services,
-        operation: facts.operation,
-        tools: facts.tools,
-        status: status.as_u16(),
-        outcome,
-        reason,
-        wake_ms: facts.wake_ms,
-        upstream_ms: facts.upstream_ms,
+    let head = Head {
+        status,
+        header_reason: rejection_reason(response.headers()),
         total_ms: millis(started),
-        calls: facts.calls,
     };
-    emit(&record);
-    state.requests.push(record);
+    if !status.is_success() {
+        recorder.finish(&head, None, None);
+        return response;
+    }
+    if let Some((check, replies)) = inspected {
+        recorder.finish(&head, Some(check), replies);
+        return response;
+    }
+    if recorder.route == "proxy" && recorder.mcp_reply_from_app() {
+        match reply_body(status, response.headers()) {
+            ReplyBody::Known(check) => recorder.finish(&head, Some(check), None),
+            ReplyBody::Json => {
+                // Read as it passes, never held: the record waits for the end.
+                let (parts, body) = response.into_parts();
+                let declared = parts
+                    .headers
+                    .get(CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<u64>().ok());
+                let observed = Observed {
+                    inner: body.into_data_stream(),
+                    copy: Some(Vec::new()),
+                    declared,
+                    passed: 0,
+                    pending: Some((recorder, head)),
+                };
+                return Response::from_parts(parts, Body::from_stream(observed));
+            }
+        }
+        return response;
+    }
+    recorder.finish(&head, None, None);
     response
 }
 
@@ -889,6 +1273,159 @@ mod tests {
             None
         );
         assert_eq!(jsonrpc_error_kind(b"not json"), None);
+    }
+
+    #[test]
+    fn reads_single_and_batch_replies() {
+        let read = |v: Value| inspect_reply(&v);
+        let replies = |batch, replies, jsonrpc_errors, tool_errors| {
+            (
+                McpCheck::Checked,
+                Some(McpReplies {
+                    batch,
+                    replies,
+                    jsonrpc_errors,
+                    tool_errors,
+                }),
+            )
+        };
+        let ok = serde_json::json!({"jsonrpc":"2.0","id":1,"result":{"content":[]}});
+        let tool = serde_json::json!({"jsonrpc":"2.0","id":2,"result":{"isError":true}});
+        let rpc = serde_json::json!({"jsonrpc":"2.0","id":3,"error":{"code":-32602}});
+        assert_eq!(read(ok.clone()), replies(false, 1, 0, 0));
+        assert_eq!(read(tool.clone()), replies(false, 1, 0, 1));
+        assert_eq!(read(rpc.clone()), replies(false, 1, 1, 0));
+        assert_eq!(
+            read(serde_json::json!([ok, tool, rpc])),
+            replies(true, 3, 1, 1)
+        );
+        // `isError` that is not exactly `true` is not a tool error.
+        assert_eq!(
+            read(serde_json::json!({"id":1,"result":{"isError":"true"}})),
+            replies(false, 1, 0, 0)
+        );
+        // Not JSON-RPC: never counted as success.
+        for other in [
+            serde_json::json!([]),
+            serde_json::json!([ok.clone(), "x"]),
+            serde_json::json!({"jsonrpc":"2.0","id":1}),
+            serde_json::json!("text"),
+            serde_json::json!(null),
+        ] {
+            assert_eq!(read(other.clone()), (McpCheck::NotJsonrpc, None), "{other}");
+        }
+        assert_eq!(inspect_bytes(b"{not json"), (McpCheck::NotJsonrpc, None));
+    }
+
+    #[test]
+    fn mcp_error_reasons_tell_batches_apart() {
+        let r = |batch, replies, jsonrpc_errors, tool_errors| {
+            McpReplies {
+                batch,
+                replies,
+                jsonrpc_errors,
+                tool_errors,
+            }
+            .error_reason()
+        };
+        assert_eq!(r(false, 1, 0, 0), None);
+        assert_eq!(r(false, 1, 1, 0), Some("jsonrpc-error"));
+        assert_eq!(r(false, 1, 0, 1), Some("tool-error"));
+        assert_eq!(r(true, 3, 0, 0), None);
+        assert_eq!(r(true, 3, 1, 0), Some("batch-partial"));
+        assert_eq!(r(true, 3, 1, 1), Some("batch-partial"));
+        assert_eq!(r(true, 2, 2, 0), Some("jsonrpc-error"));
+        assert_eq!(r(true, 2, 0, 2), Some("tool-error"));
+        assert_eq!(r(true, 2, 1, 1), Some("batch-error"));
+        assert_eq!(
+            jsonrpc_error_kind(br#"[{"id":1,"result":{}},{"id":2,"error":{}}]"#),
+            Some("batch-partial")
+        );
+    }
+
+    #[test]
+    fn reply_headers_decide_what_can_be_read() {
+        let check = |status: u16, headers: &[(&str, &str)]| {
+            let mut map = HeaderMap::new();
+            for (name, value) in headers {
+                map.insert(
+                    axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                    HeaderValue::from_str(value).unwrap(),
+                );
+            }
+            match reply_body(StatusCode::from_u16(status).unwrap(), &map) {
+                ReplyBody::Json => None,
+                ReplyBody::Known(check) => Some(check),
+            }
+        };
+        let json = ("content-type", "application/json");
+        assert_eq!(
+            check(200, &[json]),
+            None,
+            "chunked JSON is read as it passes"
+        );
+        assert_eq!(check(200, &[json, ("content-length", "1048576")]), None);
+        assert_eq!(
+            check(200, &[("content-type", "application/json; charset=utf-8")]),
+            None
+        );
+        assert_eq!(
+            check(200, &[json, ("content-length", "1048577")]),
+            Some(McpCheck::TooLarge)
+        );
+        assert_eq!(
+            check(200, &[("content-type", "text/event-stream")]),
+            Some(McpCheck::Stream)
+        );
+        assert_eq!(check(202, &[json]), Some(McpCheck::NoReply));
+        assert_eq!(check(204, &[]), Some(McpCheck::NoReply));
+        assert_eq!(
+            check(200, &[json, ("content-length", "0")]),
+            Some(McpCheck::NoReply)
+        );
+        assert_eq!(
+            check(200, &[("content-type", "text/html")]),
+            Some(McpCheck::NotJsonrpc)
+        );
+        assert_eq!(check(200, &[]), Some(McpCheck::NotJsonrpc));
+    }
+
+    #[test]
+    fn a_read_mcp_error_makes_direct_success_an_mcp_error() {
+        let forwarded = Some(CallResult {
+            status: 200,
+            forwarded: true,
+            reason: None,
+        });
+        assert_eq!(
+            classify(
+                StatusCode::OK,
+                None,
+                forwarded.clone(),
+                Some("tool-error"),
+                false
+            ),
+            (Outcome::McpError, Some("tool-error".into()))
+        );
+        assert_eq!(
+            classify(StatusCode::OK, None, forwarded, None, false),
+            (Outcome::Ok, None)
+        );
+        // An HTTP error from the app stays the app's, whatever its body.
+        assert_eq!(
+            classify(
+                StatusCode::BAD_REQUEST,
+                None,
+                Some(CallResult {
+                    status: 400,
+                    forwarded: true,
+                    reason: None
+                }),
+                Some("jsonrpc-error"),
+                false
+            ),
+            (Outcome::AppError, None)
+        );
     }
 
     #[test]

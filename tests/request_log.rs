@@ -8,8 +8,8 @@ use amoeba::auth::jwt::local_engine;
 use amoeba::auth::revocation::RevocationStore;
 use amoeba::auth::{AuthMode, Claims, JwtEngine};
 use amoeba::metering::request_log::{
-    IdSource, MAX_REQUEST_ID_LEN, META_CLIENT_REQUEST_ID, META_REQUEST_ID, Outcome,
-    REQUEST_ID_HEADER, Record, RequestLog, request_record,
+    IdSource, MAX_REQUEST_ID_LEN, META_CLIENT_REQUEST_ID, META_REQUEST_ID, McpCheck, McpReplies,
+    NO_RESPONSE_STATUS, Outcome, REQUEST_ID_HEADER, Record, RequestLog, request_record,
 };
 use amoeba::routing::confirm::{ApprovalRequest, Approver, Begin, Mode, SelfConfirm, Verdict};
 use amoeba::routing::hub;
@@ -18,7 +18,7 @@ use amoeba::routing::proxy::{proxy_handler, proxy_handler_root};
 use amoeba::state::AppState;
 use axum::{
     Json, Router,
-    body::Body,
+    body::{Body, Bytes},
     http::{HeaderMap, StatusCode},
     middleware,
     response::{IntoResponse, Response},
@@ -64,8 +64,19 @@ fn tools() -> Vec<Value> {
 fn upstream(seen: Seen, stream_gate: Arc<tokio::sync::Notify>) -> Router {
     let echo_seen = seen.clone();
     let mcp_seen = seen.clone();
+    let scripted_seen = seen.clone();
     let mcp_gate = stream_gate.clone();
     Router::new()
+        .route(
+            "/scripted",
+            post(move |headers: HeaderMap, body: Bytes| {
+                let seen = scripted_seen.clone();
+                async move {
+                    note(&seen, &headers);
+                    scripted_reply(serde_json::from_slice(&body).unwrap()).await
+                }
+            }),
+        )
         .route(
             "/echo",
             any(move |headers: HeaderMap| {
@@ -176,6 +187,108 @@ fn sse_error_body(id: Value, gate: Option<Arc<tokio::sync::Notify>>) -> Body {
     Body::from_stream(events)
 }
 
+// ---- a scripted MCP app, for replies read through `/v1` ----
+
+/// What the scripted app answers to one JSON-RPC request, picked by its
+/// `params.arguments.reply`.
+fn scripted_answer(req: &Value) -> Value {
+    let id = req["id"].clone();
+    match req["params"]["arguments"]["reply"].as_str().unwrap_or("ok") {
+        "tool-error" | "chunked-error" => json!({"jsonrpc":"2.0","id":id,
+            "result":{"isError":true,"content":[{"type":"text","text":"result-secret-222"}]}}),
+        "rpc-error" => json!({"jsonrpc":"2.0","id":id,
+            "error":{"code":-32602,"message":"unknown tool"}}),
+        _ => json!({"jsonrpc":"2.0","id":id,
+            "result":{"content":[{"type":"text","text":"result-secret-222"}]}}),
+    }
+}
+
+/// A large tool error: read, it would count as an MCP error.
+fn big_error(len: usize) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":7,"result":{{"isError":true,"content":[{{"type":"text","text":"{}"}}]}}}}"#,
+        "x".repeat(len)
+    )
+}
+
+/// The exact bytes the scripted app sends for `req`.
+fn scripted_bytes(req: &Value) -> Vec<u8> {
+    let reply = req["params"]["arguments"]["reply"].as_str().unwrap_or("ok");
+    match (req, reply) {
+        (Value::Array(batch), _) => {
+            serde_json::to_vec(&batch.iter().map(scripted_answer).collect::<Vec<_>>()).unwrap()
+        }
+        (_, "malformed") => b"{not json".to_vec(),
+        (_, "html") => b"<p>hello</p>".to_vec(),
+        (_, "big") => big_error(1_200_000).into_bytes(),
+        (_, "chunked-big") => big_error(1_400_000).into_bytes(),
+        (_, "accepted") => Vec::new(),
+        (_, "sse") => format!(
+            "event: message
+data: {}
+
+",
+            scripted_answer(&json!({"id":7,"params":{"arguments":{"reply":"rpc-error"}}}))
+        )
+        .into_bytes(),
+        _ => serde_json::to_vec(&scripted_answer(req)).unwrap(),
+    }
+}
+
+/// The scripted app's response: its bytes, with the headers the scenario
+/// calls for (a length, none for chunked, or a stream).
+async fn scripted_reply(req: Value) -> Response {
+    let bytes = scripted_bytes(&req);
+    let reply = req["params"]["arguments"]["reply"]
+        .as_str()
+        .unwrap_or("ok")
+        .to_string();
+    let json = |body: Body| {
+        Response::builder()
+            .header("content-type", "application/json")
+            .body(body)
+            .unwrap()
+    };
+    // Two chunks and no length: the body is read as it passes.
+    let chunked = |bytes: Vec<u8>| {
+        let half = bytes.len() / 2;
+        let parts = vec![
+            Ok::<_, std::io::Error>(bytes[..half].to_vec()),
+            Ok(bytes[half..].to_vec()),
+        ];
+        Body::from_stream(futures_util::stream::iter(parts))
+    };
+    match reply.as_str() {
+        "html" => Response::builder()
+            .header("content-type", "text/html")
+            .body(Body::from(bytes))
+            .unwrap(),
+        "accepted" => Response::builder()
+            .status(StatusCode::ACCEPTED)
+            .body(Body::empty())
+            .unwrap(),
+        "sse" => Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from(bytes))
+            .unwrap(),
+        "chunked-error" | "chunked-big" => json(chunked(bytes)),
+        "slow-headers" => {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            json(Body::from(bytes))
+        }
+        // The first half, then nothing: the client leaves mid-body.
+        "slow-body" => {
+            let half = bytes[..bytes.len() / 2].to_vec();
+            let stream = futures_util::stream::once(async move { Ok::<_, std::io::Error>(half) })
+                .chain(futures_util::stream::pending());
+            json(Body::from_stream(stream))
+        }
+        _ => json(Body::from(bytes)),
+    }
+}
+
+use futures_util::StreamExt as _;
+
 struct Gateway {
     port: u16,
     state: Arc<AppState>,
@@ -239,6 +352,13 @@ async fn spawn_with(engine: Arc<JwtEngine>) -> Gateway {
                     "permissions": { "add": ["analyst"], "tool:delete_invoice": ["admin"] },
                     "tools": { "approved": approved }
                 },
+                // An MCP app reached directly through `/v1`.
+                "scripted": {
+                    "placement": running,
+                    "container": { "image": "not-started-in-this-test" },
+                    "interface": { "type": "mcp", "path": "/scripted" },
+                    "permissions": { "add": ["analyst"] }
+                },
                 // Asleep, and its image cannot start here.
                 "sleepy": {
                     "placement": { "type": "vm", "ip": "127.0.0.1", "port": 1, "cooldown_seconds": 60 },
@@ -257,7 +377,7 @@ async fn spawn_with(engine: Arc<JwtEngine>) -> Gateway {
         None,
     );
     state.confirm.set_mode(Mode::Ask);
-    for name in ["web", "bank", "limited", "finance", "sleepy"] {
+    for name in ["web", "bank", "limited", "finance", "scripted", "sleepy"] {
         state.set_app_state(name, Arc::new(AppLifecycleState::ready()));
     }
     state.tool_index.update("finance", &tools());
@@ -935,6 +1055,8 @@ fn the_log_keeps_only_the_newest_records() {
             upstream_ms: None,
             total_ms: 0,
             calls: 1,
+            mcp_check: None,
+            mcp_replies: None,
         });
     }
     let ids: Vec<_> = log.recent().into_iter().map(|r| r.request_id).collect();
@@ -1284,4 +1406,402 @@ async fn an_sse_jsonrpc_error_keeps_its_bytes_and_the_request_id() {
     let seen = gw.seen();
     assert!(!seen.is_empty());
     assert!(seen.iter().all(|s| *s == id), "{seen:?}");
+}
+
+// ---- MCP replies read through `/v1` ----
+
+/// A JSON-RPC `tools/call` naming the scripted reply.
+fn scripted_call(id: u64, reply: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+           "params":{"name":"lookup","arguments":{"reply":reply,"customer":"argument-secret-111"}}})
+}
+
+/// The one record written since `before`, waiting for it: a read MCP reply
+/// is recorded once its body has passed, just after the client has it.
+async fn wait_new(gw: &Gateway, before: usize) -> Record {
+    for _ in 0..250 {
+        if gw.records().len() > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    one_new(gw, before)
+}
+
+/// Sends `body` to the scripted app through `/v1`; returns the response's
+/// status, its one ID, its exact bytes and the record.
+async fn scripted(gw: &Gateway, body: &Value) -> (StatusCode, String, Vec<u8>, Record) {
+    let before = gw.records().len();
+    let res = reqwest::Client::new()
+        .post(gw.url("/v1/scripted/scripted"))
+        .bearer_auth(token(&["analyst"]))
+        .header(REQUEST_ID_HEADER, TRACE_ID)
+        .header("accept", "application/json, text/event-stream")
+        .json(body)
+        .send()
+        .await
+        .unwrap();
+    let status = res.status();
+    let id = only_id(res.headers());
+    let bytes = res.bytes().await.unwrap().to_vec();
+    let record = wait_new(gw, before).await;
+    (status, id, bytes, record)
+}
+
+fn counts(batch: bool, replies: u32, jsonrpc_errors: u32, tool_errors: u32) -> Option<McpReplies> {
+    Some(McpReplies {
+        batch,
+        replies,
+        jsonrpc_errors,
+        tool_errors,
+    })
+}
+
+/// A scripted call and what its record must say.
+type Case = (
+    Value,
+    u16,
+    Outcome,
+    Option<&'static str>,
+    McpCheck,
+    Option<McpReplies>,
+);
+
+// @lat: [[gateway#Request records#MCP replies through v1 are read]]
+#[tokio::test]
+async fn direct_mcp_replies_are_read_without_changing_their_bytes() {
+    let gw = spawn().await;
+    // (request, status, outcome, reason, check, counts)
+    let cases: Vec<Case> = vec![
+        (
+            scripted_call(7, "ok"),
+            200,
+            Outcome::Ok,
+            None,
+            McpCheck::Checked,
+            counts(false, 1, 0, 0),
+        ),
+        (
+            scripted_call(7, "tool-error"),
+            200,
+            Outcome::McpError,
+            Some("tool-error"),
+            McpCheck::Checked,
+            counts(false, 1, 0, 1),
+        ),
+        (
+            scripted_call(7, "rpc-error"),
+            200,
+            Outcome::McpError,
+            Some("jsonrpc-error"),
+            McpCheck::Checked,
+            counts(false, 1, 1, 0),
+        ),
+        // Chunked, with no length: read as it passes.
+        (
+            scripted_call(7, "chunked-error"),
+            200,
+            Outcome::McpError,
+            Some("tool-error"),
+            McpCheck::Checked,
+            counts(false, 1, 0, 1),
+        ),
+        // Not read: the result is unknown, so never a verified success.
+        (
+            scripted_call(7, "malformed"),
+            200,
+            Outcome::Ok,
+            None,
+            McpCheck::NotJsonrpc,
+            None,
+        ),
+        (
+            scripted_call(7, "html"),
+            200,
+            Outcome::Ok,
+            None,
+            McpCheck::NotJsonrpc,
+            None,
+        ),
+        (
+            scripted_call(7, "big"),
+            200,
+            Outcome::Ok,
+            None,
+            McpCheck::TooLarge,
+            None,
+        ),
+        (
+            scripted_call(7, "chunked-big"),
+            200,
+            Outcome::Ok,
+            None,
+            McpCheck::TooLarge,
+            None,
+        ),
+        (
+            scripted_call(7, "sse"),
+            200,
+            Outcome::Ok,
+            None,
+            McpCheck::Stream,
+            None,
+        ),
+        (
+            scripted_call(7, "accepted"),
+            202,
+            Outcome::Ok,
+            None,
+            McpCheck::NoReply,
+            None,
+        ),
+    ];
+    for (body, status, outcome, reason, check, replies) in cases {
+        let label = body["params"]["arguments"]["reply"].clone();
+        let seen_before = gw.seen().len();
+        let (got_status, id, bytes, record) = scripted(&gw, &body).await;
+        assert_eq!(got_status.as_u16(), status, "{label}");
+        // Byte for byte what the app sent: no ID is written into the body.
+        assert!(bytes == scripted_bytes(&body), "{label}: body changed");
+        assert!(is_uuid_v4(&id), "{label}: {id}");
+        assert_eq!(record.request_id, id, "{label}");
+        assert_eq!(
+            record.client_request_id.as_deref(),
+            Some(TRACE_ID),
+            "{label}"
+        );
+        assert_eq!(
+            &gw.seen()[seen_before..],
+            std::slice::from_ref(&id),
+            "{label}: one ID upstream"
+        );
+        assert_eq!(record.route, "proxy", "{label}");
+        assert_eq!(record.services, ["scripted"], "{label}");
+        assert_eq!(record.tools, ["lookup"], "{label}");
+        assert_eq!(record.status, status, "{label}");
+        assert_eq!(record.outcome, outcome, "{label}");
+        assert_eq!(record.reason.as_deref(), reason, "{label}");
+        assert_eq!(record.mcp_check, Some(check), "{label}");
+        assert_eq!(record.mcp_replies, replies, "{label}");
+        assert_eq!(record.calls, 1, "{label}");
+        assert!(record.upstream_ms.is_some(), "{label}");
+        assert_eq!(record.wake_ms, None, "{label}: the app was awake");
+    }
+}
+
+// @lat: [[gateway#Request records#Batches]]
+#[tokio::test]
+async fn batch_replies_tell_mixed_results_apart() {
+    let gw = spawn().await;
+    let batch = |replies: &[&str]| {
+        Value::Array(
+            replies
+                .iter()
+                .enumerate()
+                .map(|(i, r)| scripted_call(i as u64 + 1, r))
+                .collect(),
+        )
+    };
+    for (replies, outcome, reason, found) in [
+        (vec!["ok", "ok"], Outcome::Ok, None, counts(true, 2, 0, 0)),
+        (
+            vec!["ok", "tool-error", "rpc-error"],
+            Outcome::McpError,
+            Some("batch-partial"),
+            counts(true, 3, 1, 1),
+        ),
+        (
+            vec!["rpc-error", "rpc-error"],
+            Outcome::McpError,
+            Some("jsonrpc-error"),
+            counts(true, 2, 2, 0),
+        ),
+        (
+            vec!["tool-error", "rpc-error"],
+            Outcome::McpError,
+            Some("batch-error"),
+            counts(true, 2, 1, 1),
+        ),
+    ] {
+        let body = batch(&replies);
+        let (status, id, bytes, record) = scripted(&gw, &body).await;
+        assert_eq!(status, StatusCode::OK, "{replies:?}");
+        assert!(bytes == scripted_bytes(&body), "{replies:?}: body changed");
+        assert_eq!(record.request_id, id);
+        assert_eq!(record.outcome, outcome, "{replies:?}");
+        assert_eq!(record.reason.as_deref(), reason, "{replies:?}");
+        assert_eq!(record.mcp_check, Some(McpCheck::Checked), "{replies:?}");
+        assert_eq!(record.mcp_replies, found, "{replies:?}");
+        assert_eq!(record.calls, 1, "one HTTP request, one call");
+    }
+}
+
+// @lat: [[gateway#Request records#MCP replies through v1 are read]]
+#[tokio::test]
+async fn refusals_and_other_routes_are_not_read() {
+    let gw = spawn().await;
+    // No token, and a role without access: the gateway refuses, the app is
+    // not reached, and the record says why without an MCP check.
+    for (token, status, reason) in [
+        (None, 401, "unauthorized"),
+        (Some(token(&["user"])), 403, "role"),
+    ] {
+        let before = gw.records().len();
+        let seen = gw.seen().len();
+        let mut req = reqwest::Client::new()
+            .post(gw.url("/v1/scripted/scripted"))
+            .header(REQUEST_ID_HEADER, TRACE_ID)
+            .json(&scripted_call(7, "tool-error"));
+        if let Some(token) = &token {
+            req = req.bearer_auth(token);
+        }
+        let res = req.send().await.unwrap();
+        assert_eq!(res.status().as_u16(), status);
+        let id = only_id(res.headers());
+        let record = one_new(&gw, before);
+        assert_eq!(record.request_id, id);
+        assert_eq!(record.outcome, Outcome::Rejected);
+        assert_eq!(record.reason.as_deref(), Some(reason));
+        assert_eq!(record.mcp_check, None);
+        assert_eq!(gw.seen().len(), seen, "the app was not reached");
+    }
+    // A plain app's reply is never read, and is recorded at its headers.
+    let before = gw.records().len();
+    let res = gw.get("/v1/web/echo", Some(&token(&["user"])), None).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let record = one_new(&gw, before);
+    assert_eq!(record.outcome, Outcome::Ok);
+    assert_eq!(record.mcp_check, None);
+    // The hub's reply is built in memory and checked as before.
+    let before = gw.records().len();
+    let (_, reply) = gw
+        .rpc(
+            hub::HUB_PATH,
+            &["analyst"],
+            "tools/call",
+            json!({"name":"call_tool","arguments":{"service":"finance","tool":"search_invoices","arguments":{}}}),
+        )
+        .await;
+    assert!(reply.get("result").is_some(), "{reply}");
+    let record = one_new(&gw, before);
+    assert_eq!(record.outcome, Outcome::Ok);
+    assert_eq!(record.mcp_check, Some(McpCheck::Checked));
+    assert_eq!(record.mcp_replies, counts(false, 1, 0, 0));
+}
+
+// @lat: [[gateway#Request records#Requests that end without a response]]
+#[tokio::test]
+async fn a_client_that_leaves_before_the_headers_gets_one_incomplete_record() {
+    let gw = spawn().await;
+    let before = gw.records().len();
+    let sent = reqwest::Client::builder()
+        .timeout(Duration::from_millis(300))
+        .build()
+        .unwrap()
+        .post(gw.url("/v1/scripted/scripted"))
+        .bearer_auth(token(&["analyst"]))
+        .header(REQUEST_ID_HEADER, TRACE_ID)
+        .json(&scripted_call(7, "slow-headers"))
+        .send()
+        .await;
+    assert!(sent.is_err_and(|e| e.is_timeout()), "the client gave up");
+    let record = wait_new(&gw, before).await;
+    assert_eq!(record.outcome, Outcome::Incomplete);
+    assert_eq!(record.status, NO_RESPONSE_STATUS);
+    assert_eq!(record.reason.as_deref(), Some("no-response"));
+    assert_eq!(record.mcp_check, None);
+    assert_eq!(record.client_request_id.as_deref(), Some(TRACE_ID));
+    // The app got the same ID the record holds.
+    assert_eq!(gw.seen().last(), Some(&record.request_id));
+    assert_eq!(record.services, ["scripted"]);
+    assert_eq!(record.tools, ["lookup"]);
+    // The app answers later: still exactly one record.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(gw.records().len(), before + 1, "{:#?}", gw.records());
+}
+
+// @lat: [[gateway#Request records#Requests that end without a response]]
+#[tokio::test]
+async fn a_client_that_leaves_mid_body_gets_one_unchecked_record() {
+    let gw = spawn().await;
+    let before = gw.records().len();
+    let mut res = reqwest::Client::new()
+        .post(gw.url("/v1/scripted/scripted"))
+        .bearer_auth(token(&["analyst"]))
+        .json(&scripted_call(7, "slow-body"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let id = only_id(res.headers());
+    // The first half arrives at once: the body is passed on, not held.
+    let first = tokio::time::timeout(Duration::from_secs(5), res.chunk())
+        .await
+        .expect("the first half is not held back")
+        .unwrap()
+        .unwrap();
+    let whole = scripted_bytes(&scripted_call(7, "slow-body"));
+    assert_eq!(&first[..], &whole[..whole.len() / 2]);
+    // Not recorded yet: the outcome is not known.
+    assert_eq!(gw.records().len(), before);
+    drop(res);
+    let record = wait_new(&gw, before).await;
+    assert_eq!(record.request_id, id);
+    assert_eq!(record.status, 200);
+    assert_eq!(record.outcome, Outcome::Ok);
+    assert_eq!(record.mcp_check, Some(McpCheck::Incomplete));
+    assert_eq!(record.mcp_replies, None);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(gw.records().len(), before + 1);
+}
+
+// @lat: [[gateway#Request records#No secrets]]
+#[tokio::test]
+async fn read_mcp_replies_leave_no_arguments_or_results_in_records() {
+    let log = captured_log();
+    let gw = spawn().await;
+    let analyst = token(&["analyst"]);
+    let mut ids = Vec::new();
+    for reply in ["ok", "tool-error", "rpc-error"] {
+        let res = reqwest::Client::new()
+            .post(gw.url("/v1/scripted/scripted?api_key=query-secret-333"))
+            .bearer_auth(&analyst)
+            .header("x-api-key", "header-secret-444")
+            .json(&scripted_call(7, reply))
+            .send()
+            .await
+            .unwrap();
+        ids.push(only_id(res.headers()));
+        let body = res.bytes().await.unwrap();
+        assert!(!body.is_empty());
+    }
+    for id in &ids {
+        for _ in 0..250 {
+            if gw.records().iter().any(|r| &r.request_id == id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let records = serde_json::to_string(&gw.records()).unwrap();
+    let lines = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    for secret in [
+        analyst.as_str(),
+        "argument-secret-111",
+        "result-secret-222",
+        "query-secret-333",
+        "header-secret-444",
+        "unknown tool",
+    ] {
+        assert!(!records.contains(secret), "record holds {secret}");
+        assert!(!lines.contains(secret), "log holds {secret}");
+    }
+    for id in &ids {
+        let ours: Vec<_> = lines
+            .lines()
+            .filter(|l| l.contains(id.as_str()) && l.contains(r#""target":"amoeba_request""#))
+            .collect();
+        assert_eq!(ours.len(), 1, "{id}: {ours:#?}");
+        assert!(ours[0].contains(r#""mcp_check":"checked""#), "{}", ours[0]);
+    }
 }

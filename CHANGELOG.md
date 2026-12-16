@@ -9,6 +9,8 @@
 - **Agents see the ID in MCP replies too**: in a JSON-RPC error's `data` (`request_id`, `client_request_id`) on `/mcp` and the hub, and in the `_meta` of hub `tools/call` results (`amoeba/request_id`, `amoeba/client_request_id`).
 - **Approvals carry the ID.** The confirm-before-write approver gets `request_id` and, when deciding, `asked_request_id` (sealed into the request state); `GET /admin/flow` events carry both.
 - **One record per API request, refusals included**: who called, which services and MCP tools, the outcome (`ok`, `rejected` with the existing rejection reason, `app_error`, `mcp_error`, `error`), wake time, upstream time and total time. The newest 1,000 are kept in memory and each is logged as an `amoeba_request` JSON line; no headers, bodies, query strings, tool arguments or tokens are recorded. The `amoeba_usage_telemetry` line is unchanged apart from a new `request_id` field.
+- **MCP errors are seen on direct calls too.** A `POST` to an MCP app through `/v1/<service>/...` that answers with HTTP success is read (up to 1 MiB, passed on as it arrives, bytes unchanged) for JSON-RPC errors and `isError` results, batches included; such a record is `mcp_error` with `reason` `jsonrpc-error`, `tool-error`, `batch-partial` or `batch-error`. New record fields: `mcp_check` (`checked`, `no-reply`, `stream`, `too-large`, `not-jsonrpc`, `incomplete`; only `checked` means the result is known) and `mcp_replies` (counts only).
+- **A request that ends without a response still gets one record**: outcome `incomplete`, status 499, reason `no-response`.
 
 ### Work ledger
 

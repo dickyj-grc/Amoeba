@@ -219,7 +219,7 @@ The record's `reason` is the proxy's existing `x-amoeba-rejection-reason` (`role
 
 ### Outcomes
 
-`outcome` is `ok`, `rejected` (by the gateway), `app_error` (the app answered 4xx or 5xx), `mcp_error` (an `/mcp` or hub reply with a JSON-RPC error or `isError`) or `error`.
+`outcome` is `ok`, `rejected` (by the gateway), `app_error` (the app answered 4xx or 5xx), `mcp_error` (a read MCP reply with a JSON-RPC error or `isError`), `error` or `incomplete` (no response was sent).
 
 A rejection header on a response the app sent is the app's and does not count as the gateway's refusal. The record also holds the caller and org from the verified token, the services and MCP tool names (never arguments), the operation, `wake_ms` (time waking a sleeping app), `upstream_ms` (time until the app's response headers), `total_ms` and the number of proxy calls.
 
@@ -227,13 +227,35 @@ A rejection header on a response the app sent is the app's and does not count as
 
 `/mcp` and `/mcp/hub` call the proxy in-process for each app they reach, in the same task, so all those calls fill one record and send one ID upstream.
 
-Their outcome is that of the reply the client got: an error reply after a refused call says why (`rejected`, `reason: tool`), and a `tools/list` that reached a failing app but answered still counts as `ok`. Their JSON reply is built in memory, so it is read to tell an MCP error; a direct `/v1` call's body is never read.
+Their outcome is that of the reply the client got: an error reply after a refused call says why (`rejected`, `reason: tool`), and a `tools/list` that reached a failing app but answered still counts as `ok`. Their JSON reply is built in memory, so it is read to tell an MCP error, and `mcp_check` is `checked`.
 
 ### Streams are not held
 
 The record is written when the response headers are ready, so an SSE or other streamed body passes through as before.
 
-Its timings end at the headers: the bytes and how long a stream stays open are not recorded.
+Its timings end at the headers: the bytes and how long a stream stays open are not recorded. The one exception, an MCP app's JSON reply through `/v1`, is below; its body is still passed on as it arrives.
+
+### MCP replies through v1 are read
+
+A `POST` to an MCP app through `/v1/<service>/...` that the app answers with HTTP success is read for JSON-RPC errors and `isError` results, without holding or changing its bytes.
+
+[[src/metering/request_log.rs#request_record]] passes the body on chunk by chunk and keeps a copy of at most 1 MiB; when the body ends (or its declared `content-length` has passed), the copy is read and the record written: `mcp_error` with `reason` `jsonrpc-error` or `tool-error`, else `ok`. Unlike `/mcp` and the hub, no ID is added to the body. [[src/routing/proxy.rs#proxy_handler]] marks the call with [[src/metering/request_log.rs#note_mcp_call]].
+
+`outcome` stays about HTTP and the gateway; `mcp_check` says whether the MCP result is known ([[src/metering/request_log.rs#McpCheck]]): `checked`, `no-reply` (202, 204 or an empty body), `stream` (SSE, unread), `too-large` (over 1 MiB), `not-jsonrpc` (another content type, bad JSON, or another shape) or `incomplete` (the body did not reach its end). Only `checked` without errors is a verified success: an `ok` record with any other check is HTTP success with an unknown tool result. Refusals, app HTTP errors and non-MCP apps have no `mcp_check`.
+
+`wake_ms`, `upstream_ms` and `total_ms` still end at the response headers; only the record's writing waits for the body.
+
+### Batches
+
+A JSON-RPC batch reply (an array) is counted response by response in `mcp_replies`: `replies`, `jsonrpc_errors`, `tool_errors` and `batch`.
+
+[[src/metering/request_log.rs#McpReplies#error_reason]] names the outcome: `batch-partial` when some responses failed and some did not, `batch-error` when all failed with both kinds, else `jsonrpc-error` or `tool-error`. An empty array, or an element that is not a response object, makes the reply `not-jsonrpc`. Batches reach an app only through `/v1`: `/mcp` and the hub refuse them.
+
+### Requests that end without a response
+
+A request dropped before its response headers, because the client went away or the handler stopped, still gets exactly one record: `outcome` `incomplete`, `status` 499, `reason` `no-response`.
+
+The record is owned by a guard created as soon as the request has its IDs; whichever comes first, the answer or the drop, writes it, and the other does nothing. The guard cannot tell a client that left from a handler that stopped, so the reason says only that no response was sent. Cancellation during the ID check itself (before the guard) is not recorded. A client that leaves while an MCP reply through `/v1` is being read gets one record with the response's status and `mcp_check` `incomplete`.
 
 ### Streamed MCP errors keep their bytes
 
@@ -243,7 +265,7 @@ The gateway's own `/mcp` never streams to its client: it reads the app's stream 
 
 ### No secrets
 
-The record has fields only for the values above: no headers, bodies, query strings, tool arguments or tokens can reach it or its log line.
+The record has fields only for the values above: no headers, bodies, query strings, tool arguments or tokens can reach it or its log line. A read MCP reply leaves only counts in it, never the result's content or an error's message.
 
 Tool names come from the caller's body and are capped in length and number.
 
