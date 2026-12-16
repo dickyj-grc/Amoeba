@@ -64,7 +64,7 @@ impl JwtEngine {
         roles: &[String],
         ttl: Duration,
     ) -> Result<(String, Claims), String> {
-        self.issue_with_kind(sub, org_id, roles, ttl, None)
+        self.issue_with_kind(sub, org_id, roles, ttl, None, false)
     }
 
     /// A personal token (`POST /auth/mcp-token`) marked with its `kind`.
@@ -76,7 +76,28 @@ impl JwtEngine {
         ttl: Duration,
         kind: &str,
     ) -> Result<(String, Claims), String> {
-        self.issue_with_kind(sub, org_id, roles, ttl, Some(kind))
+        self.issue_with_kind(sub, org_id, roles, ttl, Some(kind), false)
+    }
+
+    /// A service token (`POST /admin/apps/<name>/token`). With
+    /// `request_id_authority`, its caller's `x-request-id` becomes the main
+    /// request ID ([`Claims::may_set_request_id`]); only an admin asks for it.
+    pub fn issue_service_token(
+        &self,
+        sub: &str,
+        org_id: Option<&str>,
+        roles: &[String],
+        ttl: Duration,
+        request_id_authority: bool,
+    ) -> Result<(String, Claims), String> {
+        self.issue_with_kind(
+            sub,
+            org_id,
+            roles,
+            ttl,
+            Some("service"),
+            request_id_authority,
+        )
     }
 
     fn issue_with_kind(
@@ -86,6 +107,7 @@ impl JwtEngine {
         roles: &[String],
         ttl: Duration,
         kind: Option<&str>,
+        request_id_authority: bool,
     ) -> Result<(String, Claims), String> {
         let AuthMode::LocalJwt { secret } = &self.mode else {
             return Err("issue_token is only supported in local HMAC mode".to_string());
@@ -105,6 +127,7 @@ impl JwtEngine {
             exp,
             jti: uuid::Uuid::new_v4().to_string(),
             kind: kind.map(String::from),
+            request_id_authority,
             ..Default::default()
         };
 

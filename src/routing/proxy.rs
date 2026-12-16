@@ -14,6 +14,7 @@ use crate::lifecycle::container::{
     cold_start_max_wait, is_occupying_capacity, now_unix, readiness_budget, wait_for_start,
     wait_until_ready,
 };
+use crate::metering::request_log;
 use crate::metering::telemetry::emit_usage_telemetry;
 use crate::routing::{ratelimit, resource_metadata, websocket};
 use crate::state::AppState;
@@ -169,6 +170,8 @@ fn forward_client_headers(
         if !is_hop_by_hop(name)
             && name != HOST
             && name != AUTHORIZATION
+            // Set from the request's record instead (request_log).
+            && name.as_str() != request_log::REQUEST_ID_HEADER
             && !is_gateway_identity_header(name)
             && !(service_cfg.local_upstream && name == ORIGIN)
         {
@@ -303,7 +306,22 @@ pub async fn proxy_handler_root(
     proxy_handler(state, Path((service_name, String::new())), peer, req).await
 }
 
+/// Every call to an app, direct or from `/mcp` and the hub. Each call is
+/// noted in the request's record ([`request_log`]); a refusal is told by its
+/// `x-amoeba-rejection-reason`.
 pub async fn proxy_handler(
+    state: State<Arc<AppState>>,
+    path: Path<(String, String)>,
+    peer: Option<ConnectInfo<SocketAddr>>,
+    req: Request,
+) -> Result<Response, StatusCode> {
+    request_log::begin_call();
+    let result = proxy_request(state, path, peer, req).await;
+    request_log::end_call(&result);
+    result
+}
+
+async fn proxy_request(
     State(state): State<Arc<AppState>>,
     Path((service_name, subpath)): Path<(String, String)>,
     peer: Option<ConnectInfo<SocketAddr>>,
@@ -325,6 +343,7 @@ pub async fn proxy_handler(
             .ok_or(StatusCode::NOT_FOUND)?
     };
     let service_cfg = &service_cfg;
+    request_log::note_service(&service_name);
 
     // 1.5. Fail fast if the app is known but not yet ready. This prevents the
     // first request from blocking on a slow or failing image pull.
@@ -414,9 +433,14 @@ pub async fn proxy_handler(
         }
     };
 
+    if let Some(claims) = &claims {
+        request_log::note_caller(claims);
+    }
+
     // 3. Classify Operation: the service's operation_rules (method + subpath),
     // else the HTTP-method mapping.
     let operation = resolve_operation(service_cfg, req.method().as_str(), &subpath);
+    request_log::note_operation(operation);
 
     // 4. ACL Check. Public services skip this. Otherwise the service's access
     // form (tenant-unaware, single-tenant, or per-org maps) selects the role list.
@@ -480,17 +504,23 @@ pub async fn proxy_handler(
 
     // MCP tool calls: each needs the roles of its `tool:<name>` (or `tool:*`)
     // entry too. The body is read here only for services that use tool rules
-    // or pinned tools, and forwarded unchanged below.
+    // or pinned tools, and for MCP apps to note the tool names in the
+    // request record; it is forwarded unchanged below.
     let mut early_body: Option<axum::body::Bytes> = None;
     let mut called_tools: Vec<String> = Vec::new();
+    let inspects = tools::inspects_tool_calls(service_cfg);
     if req.method() == axum::http::Method::POST
         && !websocket::is_websocket_upgrade(req.headers())
-        && tools::inspects_tool_calls(service_cfg)
+        && (inspects || is_mcp_service(service_cfg))
     {
         let body = axum::body::to_bytes(std::mem::take(req.body_mut()), 10 * 1024 * 1024)
             .await
             .map_err(|_| StatusCode::BAD_REQUEST)?;
-        called_tools = tools::tool_calls(&body);
+        let names = tools::tool_calls(&body);
+        request_log::note_tools(&names);
+        if inspects {
+            called_tools = names;
+        }
         early_body = Some(body);
         if let Some(claims) = &claims {
             for tool in &called_tools {
@@ -712,7 +742,10 @@ pub async fn proxy_handler(
             .boxed()
         });
 
-        match wait_for_start(start, cold_start_max_wait()).await {
+        let waking = Instant::now();
+        let started = wait_for_start(start, cold_start_max_wait()).await;
+        request_log::note_wake(waking);
+        match started {
             Some(ColdStart::Ready) => {}
             Some(ColdStart::StartFailed(_)) => {
                 return Ok(rejection(
@@ -782,6 +815,12 @@ pub async fn proxy_handler(
 
     // 6.5. Forward client headers before consuming the body.
     outbound_req = forward_client_headers(outbound_req, req.headers(), service_cfg);
+    // The request's main ID, also on the calls `/mcp` and the hub make for
+    // it. A caller's own `x-request-id` was dropped above and never reaches
+    // the app as the ID.
+    if let Some(id) = request_log::current_request_id() {
+        outbound_req = outbound_req.header(request_log::REQUEST_ID_HEADER, id);
+    }
 
     // The caller's org and user come from the verified token, never from
     // headers the client supplied (those were dropped above).
@@ -837,6 +876,7 @@ pub async fn proxy_handler(
             format!("{host}:{port}")
         };
         let session = WsSession(guard);
+        let handshake = Instant::now();
         let result = websocket::tunnel(
             &host,
             port,
@@ -847,8 +887,10 @@ pub async fn proxy_handler(
             session,
         )
         .await;
+        request_log::note_upstream(handshake);
         return match result {
             Ok(response) => {
+                request_log::note_forwarded();
                 if let Some((session, target, flags)) = &flow_record {
                     state.flow.record(session, target, *flags);
                 }
@@ -880,10 +922,13 @@ pub async fn proxy_handler(
     outbound_req = outbound_req.body(body_bytes);
 
     // 8. Execute Forward Proxy Request
+    let sending = Instant::now();
     let response = outbound_req.send().await;
+    request_log::note_upstream(sending);
 
     match response {
         Ok(res) => {
+            request_log::note_forwarded();
             let status = res.status();
             if status.is_success()
                 && let Some((session, target, flags)) = &flow_record

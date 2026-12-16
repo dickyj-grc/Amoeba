@@ -169,6 +169,90 @@ Each signed-in user (or client address, for public services) may make 600 reques
 
 After five failed sign-ins for an account (or twenty from one address) in fifteen minutes, `POST /auth/login` answers 429 with `Retry-After`, even for the right password; a success clears the account's count.
 
+## Request records
+
+Every external request gets an `x-request-id` on its response and, for the API, one record of who called what and how it ended, refusals included.
+
+[[src/metering/request_log.rs#request_record]] is the outermost layer of the router. It runs the request with a task-local context that [[src/routing/proxy.rs#proxy_handler]] and the auth checks fill in, then sets the ID and writes the record to [[src/metering/request_log.rs#RequestLog]] and as an `amoeba_request` log line. The usage line of forwarded calls (`amoeba_usage_telemetry`) is kept and now carries `request_id`.
+
+### Request IDs
+
+Amoeba always makes its own request ID, a UUID v4. A caller's valid `x-request-id` cannot replace it and is kept apart as `client_request_id`.
+
+[[src/metering/request_log.rs#assign_request_ids]] picks them. A caller's value counts only as exactly one header of 1 to 128 letters, digits, `.`, `_`, `:` or `-` ([[src/metering/request_log.rs#is_valid_request_id]]); an empty, long, oddly-charactered or repeated one is dropped. The main ID is the one every response carries (exactly once: an app's own `x-request-id` is replaced), the one sent to the app on every call made for the request (the caller's raw header is never forwarded), and the one in the record, the log line, the usage line and approvals. `client_request_id` is in the record, the log line and the MCP replies below, never upstream. Neither is checked for uniqueness or grants anything. The gateway has no CORS layer: the same-origin console reads the header, and cross-origin browsers stay unable to call the API, as before.
+
+### Trusted services
+
+Only a trusted service token, such as a trusted workflow service's, sets the main ID with its own `x-request-id`: a service token an admin issued with `request_id_authority`.
+
+The request's bearer token must verify (signature, expiry, revocation) and pass [[src/auth/mod.rs#Claims#may_set_request_id]]: the signed `request_id_authority` claim on a `service` token that is not delegated, OAuth or limited to services. Nothing else makes a caller trusted: not a header, a token's label, an unverified identity, a personal or IdP token, or an app acting for a trusted caller. Without a valid ID of its own, a trusted service gets Amoeba's like anyone, and the record's `request_id_source` says which applied (`amoeba` or `trusted_service`).
+
+### Issuing a trusted token
+
+`POST /admin/apps/<name>/token` with `"request_id_authority": true` mints a trusted token; only an admin may ask, though a deployer may issue ordinary tokens for its own apps.
+
+[[src/auth/jwt.rs#JwtEngine#issue_service_token]] signs the claim into the token, so a caller cannot add it; the token list shows which tokens hold it, and revoking one ends its trust at once. IdP (JWKS) mode issues no service tokens, so there no caller can set the main ID.
+
+### IdP tokens cannot claim authority
+
+In JWKS mode an IdP token that verifies still cannot set the main ID, even when it carries `request_id_authority` and `kind: "service"` claims.
+
+[[src/auth/claims_map.rs#ClaimMapping#to_claims]] builds Amoeba's claims from the mapped subject, org, roles, expiry and token id only; every other claim is ignored, so the token authenticates with its own roles, and the caller's ID stays `client_request_id`. Amoeba's own service tokens, trusted ones included, are refused with 401 in this mode, because only keys from the IdP's JWKS verify. Tested with a synthetic key, not a real provider.
+
+### IDs agents see
+
+Besides the header, an agent sees the IDs in MCP replies: a JSON-RPC error's `data` on `/mcp` and the hub, and the `_meta` of every hub `tools/call` result.
+
+The layer adds `request_id` and `client_request_id` to an error's `data` ([[src/metering/request_log.rs#add_ids_to_error]]), making it an object when absent and leaving a `data` of another shape as it is. The hub adds `amoeba/request_id` and `amoeba/client_request_id` to its results' `_meta` ([[src/metering/request_log.rs#add_ids_to_result]]), leaving the tool's content unchanged; `/mcp` results pass through untouched. Only JSON replies held in memory (up to 1 MiB) are changed; a streamed (SSE) reply has the header only.
+
+### Approvals carry the ID
+
+Confirm-before-write approvals carry the request ID, so an external approver, such as a workflow service, can show exactly which call it approved.
+
+[[src/routing/confirm.rs#ApprovalRequest]] gives the approval hook `request_id`: in `begin`, the request that asked; in `decide`, the retry that runs the call once approved, which is the ID the app then receives. `decide` also gets `asked_request_id`, the asking request's ID, sealed into the `requestState` so a client cannot change it and kept across "still pending" rounds. The approval records of `GET /admin/flow` ([[src/routing/flow.rs#Event]]) carry the same two IDs.
+
+### Refusals are recorded
+
+A refusal gets the same header and one record as an answered request: 401, 403, 404, 429, a failed or pending cold start, and any other answer the gateway gives itself.
+
+The record's `reason` is the proxy's existing `x-amoeba-rejection-reason` (`role`, `tool`, `rate-limit`, `driver-start-failed`, ...), else one named after the status (`unauthorized`, `not-found`). Health probes and the web console get the header but no record, so they cannot push requests out of the log.
+
+### Outcomes
+
+`outcome` is `ok`, `rejected` (by the gateway), `app_error` (the app answered 4xx or 5xx), `mcp_error` (an `/mcp` or hub reply with a JSON-RPC error or `isError`) or `error`.
+
+A rejection header on a response the app sent is the app's and does not count as the gateway's refusal. The record also holds the caller and org from the verified token, the services and MCP tool names (never arguments), the operation, `wake_ms` (time waking a sleeping app), `upstream_ms` (time until the app's response headers), `total_ms` and the number of proxy calls.
+
+### One record for MCP and hub calls
+
+`/mcp` and `/mcp/hub` call the proxy in-process for each app they reach, in the same task, so all those calls fill one record and send one ID upstream.
+
+Their outcome is that of the reply the client got: an error reply after a refused call says why (`rejected`, `reason: tool`), and a `tools/list` that reached a failing app but answered still counts as `ok`. Their JSON reply is built in memory, so it is read to tell an MCP error; a direct `/v1` call's body is never read.
+
+### Streams are not held
+
+The record is written when the response headers are ready, so an SSE or other streamed body passes through as before.
+
+Its timings end at the headers: the bytes and how long a stream stays open are not recorded.
+
+### Streamed MCP errors keep their bytes
+
+An app's JSON-RPC error streamed as SSE through `/v1/<service>/mcp` reaches the client byte for byte; the request ID is in the response header only.
+
+The gateway's own `/mcp` never streams to its client: it reads the app's stream to its end ([[src/routing/installed_mcp.rs#parse_rpc_body]] takes the last `data:` message) and answers in JSON, with the app's error as an `isError` tool result. That reply carries the same one ID in its header, the record says `mcp_error` with reason `tool-error`, and the app received the same ID.
+
+### No secrets
+
+The record has fields only for the values above: no headers, bodies, query strings, tool arguments or tokens can reach it or its log line.
+
+Tool names come from the caller's body and are capped in length and number.
+
+### Bounded log
+
+[[src/metering/request_log.rs#RequestLog]] keeps the newest 1,000 records in memory, oldest out first, for the Activity page and metrics to read later.
+
+Nothing is written to disk; a restart empties it. The log line is the durable copy.
+
 ## Calls for the caller
 
 An app that declares `calls` gets `x-amoeba-caller-token` on each request: the caller's identity, usable only on those services, so a downstream service checks the original caller's roles.

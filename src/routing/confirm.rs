@@ -216,6 +216,17 @@ pub struct ApprovalRequest {
     pub arguments: Value,
     /// Why the call is risky, as shown to the user.
     pub why: String,
+    /// The request being decided ([`crate::metering::request_log`]): the one
+    /// that asked in [`Approver::begin`], the retry that runs the call once
+    /// approved in [`Approver::decide`]. The same ID the agent, the app and
+    /// the request record see.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// In [`Approver::decide`]: the request that first asked, sealed into the
+    /// state the client sent back, so an external approver can show exactly
+    /// which call it approved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_request_id: Option<String>,
 }
 
 impl ApprovalRequest {
@@ -562,6 +573,8 @@ pub async fn gate(
         tool: call.tool.map(str::to_string),
         arguments: call.arguments.clone(),
         why: risk.why(),
+        request_id: crate::metering::request_log::current_request_id(),
+        asked_request_id: None,
     };
     let approver = confirmations.approver();
     let mut event = risk.event("asked");
@@ -609,6 +622,15 @@ fn ask(
     if let Some(ticket) = ticket {
         payload["ticket"] = json!(ticket);
     }
+    // The request that first asked, kept across "still pending" rounds. The
+    // state is sealed, so a client cannot change which call it names.
+    if let Some(asked) = request
+        .asked_request_id
+        .as_ref()
+        .or(request.request_id.as_ref())
+    {
+        payload["request_id"] = json!(asked);
+    }
     let sealed = state.mcp_state.seal(attempt.binding, &payload, CONFIRM_TTL);
     mcp_protocol::input_required(
         attempt.ctx,
@@ -652,10 +674,16 @@ async fn answer(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
+        request_id: crate::metering::request_log::current_request_id(),
+        asked_request_id: sealed
+            .get("request_id")
+            .and_then(Value::as_str)
+            .map(str::to_string),
     };
     let approver = state.confirm.approver();
     let mut event = Event::new(&session, &call.target(), "declined", reason);
     event.approver = Some(approver.name().to_string());
+    event.asked_request_id = request.asked_request_id.clone();
 
     // Withdrawing is always the user's to do, whoever approves.
     if reply.get("action").and_then(Value::as_str) != Some("accept") {
@@ -779,6 +807,8 @@ mod tests {
             tool: Some("send".into()),
             arguments: json!({"recipient": "x@example.com", "text": "a".repeat(1000)}),
             why: "It can send data out.".into(),
+            request_id: None,
+            asked_request_id: None,
         };
         let prompt = request.prompt();
         assert!(prompt.contains("'send' on 'mailer'"));
@@ -816,6 +846,8 @@ mod tests {
             tool: None,
             arguments: json!({}),
             why: "w".into(),
+            request_id: None,
+            asked_request_id: None,
         };
         assert!(matches!(
             SelfConfirm.begin(&request).await,
