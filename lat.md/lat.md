@@ -15,3 +15,4 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[database]] — The database service: approved tables and queries over PostgreSQL with per-role column masking, guardrails and MCP tools.
 - [[ops]] — Running a gateway for real: encrypted backup and restore of its state, and `amoeba-admin doctor`.
 - [[conformance]] — The official MCP conformance suite in CI against `/mcp` and `/mcp/hub`: baseline, auth proxy, published results.
+- [[access-catalog]] — Planned: a generic who × resource × action editor fed by per-service catalogs (static, endpoint, query, OpenAPI, MCP), external services and per-role credentials.
