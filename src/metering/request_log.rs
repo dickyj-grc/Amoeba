@@ -238,6 +238,7 @@ struct Facts {
 pub struct RequestContext {
     id: Arc<str>,
     client_id: Option<Arc<str>>,
+    source: IdSource,
     facts: Arc<Mutex<Facts>>,
 }
 
@@ -250,6 +251,7 @@ impl RequestContext {
         RequestContext {
             id: Arc::from(ids.request_id.as_str()),
             client_id: ids.client_request_id.as_deref().map(Arc::from),
+            source: ids.source,
             facts: Arc::default(),
         }
     }
@@ -266,6 +268,17 @@ fn with_facts(f: impl FnOnce(&mut Facts)) {
 /// The current request's ID, inside [`request_record`].
 pub fn current_request_id() -> Option<String> {
     CURRENT.try_with(|ctx| ctx.id.to_string()).ok()
+}
+
+/// Who chose the current request's ID, for the ledger's request-ID
+/// provenance (`request_id_source`): `amoeba` or `trusted_service`.
+pub fn current_request_id_source() -> Option<&'static str> {
+    CURRENT
+        .try_with(|ctx| match ctx.source {
+            IdSource::Amoeba => "amoeba",
+            IdSource::TrustedService => "trusted_service",
+        })
+        .ok()
 }
 
 /// The current request's `client_request_id`, if the caller sent one.

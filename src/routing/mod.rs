@@ -8,6 +8,7 @@ pub mod flow;
 pub mod health;
 pub mod hub;
 pub mod installed_mcp;
+pub mod ledger_routes;
 pub mod mcp_origin;
 pub mod mcp_protocol;
 pub mod oauth;

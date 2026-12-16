@@ -3,6 +3,7 @@ pub mod auth;
 pub mod bootstrap;
 pub mod capacity;
 pub mod config;
+pub mod ledger;
 pub mod lifecycle;
 pub mod metering;
 pub mod net;

@@ -51,6 +51,8 @@ tower-http = { version = "0.5", features = ["trace", "fs"] }
 argon2 = "0.5"
 rand_core = { version = "0.6", features = ["getrandom"] }
 uuid = { version = "1", features = ["v4"] }
+# The work ledger: SQLite only; the exact `rusqlite` pin is provisional.
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
 bollard = "0.17"
 base64 = "0.22"
 # Signing the identity token apps receive (x-amoeba-identity).
@@ -61,6 +63,12 @@ sha2 = "0.10"
 hmac = "0.12"
 # Parsing hosts in the SSRF guard and comparing redirect URIs (already used by reqwest).
 url = "2"
+
+[features]
+# Ledger test-only controls (test clock offset, slowed writer) for the
+# acceptance harness and tests. Release builds never enable it, so these
+# controls cannot be switched on by configuration in production.
+ledger-test-hooks = []
 
 [dev-dependencies]
 tokio-tungstenite = "0.24"
