@@ -241,7 +241,7 @@ A `POST` to an MCP app through `/v1/<service>/...` that the app answers with HTT
 
 [[src/metering/request_log.rs#request_record]] passes the body on chunk by chunk and keeps a copy of at most 1 MiB; when the body ends (or its declared `content-length` has passed), the copy is read and the record written: `mcp_error` with `reason` `jsonrpc-error` or `tool-error`, else `ok`. Unlike `/mcp` and the hub, no ID is added to the body. [[src/routing/proxy.rs#proxy_handler]] marks the call with [[src/metering/request_log.rs#note_mcp_call]].
 
-`outcome` stays about HTTP and the gateway; `mcp_check` says whether the MCP result is known ([[src/metering/request_log.rs#McpCheck]]): `checked`, `no-reply` (202, 204 or an empty body), `stream` (SSE, unread), `too-large` (over 1 MiB), `not-jsonrpc` (another content type, bad JSON, or another shape) or `incomplete` (the body did not reach its end). Only `checked` without errors is a verified success: an `ok` record with any other check is HTTP success with an unknown tool result. Refusals, app HTTP errors and non-MCP apps have no `mcp_check`.
+`outcome` stays about HTTP and the gateway; `mcp_check` says whether the MCP result is known ([[src/metering/request_log.rs#McpCheck]]): `checked`, `no-reply` (202, 204 or an empty body), `stream` (SSE, unread), `too-large` (over 1 MiB), `over-budget` (passed on unread because the gateway-wide [[src/metering/request_log.rs#MAX_INSPECT_TOTAL_BYTES]], 32 MiB for all copies at once, was in use), `not-jsonrpc` (another content type, bad JSON, or another shape) or `incomplete` (the body did not reach its end). Only `checked` without errors is a verified success: an `ok` record with any other check is HTTP success with an unknown tool result. Refusals, app HTTP errors and non-MCP apps have no `mcp_check`.
 
 `wake_ms`, `upstream_ms` and `total_ms` still end at the response headers; only the record's writing waits for the body.
 
@@ -255,7 +255,7 @@ A JSON-RPC batch reply (an array) is counted response by response in `mcp_replie
 
 A request dropped before its response headers, because the client went away or the handler stopped, still gets exactly one record: `outcome` `incomplete`, `status` 499, `reason` `no-response`.
 
-The record is owned by a guard created as soon as the request has its IDs; whichever comes first, the answer or the drop, writes it, and the other does nothing. The guard cannot tell a client that left from a handler that stopped, so the reason says only that no response was sent. Cancellation during the ID check itself (before the guard) is not recorded. A client that leaves while an MCP reply through `/v1` is being read gets one record with the response's status and `mcp_check` `incomplete`.
+The record is owned by a guard; whichever comes first, the answer or the drop, writes it, and the other does nothing. The guard cannot tell a client that left from a handler that stopped, so the reason says only that no response was sent. The guard exists before the ID check, holding a fresh Amoeba ID until the check settles the real ones, so cancellation during the check is recorded once too (under that fresh ID, with no caller ID). This path has no test hook and is untested. A client that leaves while an MCP reply through `/v1` is being read gets one record with the response's status and `mcp_check` `incomplete`.
 
 ### Streamed MCP errors keep their bytes
 

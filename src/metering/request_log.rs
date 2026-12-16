@@ -36,6 +36,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::VecDeque;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -60,6 +61,11 @@ const MAX_NAME_LEN: usize = 128;
 /// Largest JSON-RPC reply read to tell an MCP error: a gateway-built one on
 /// `/mcp` and the hub, or an MCP app's own through `/v1`.
 const MAX_INSPECT_BYTES: u64 = 1024 * 1024;
+/// Bytes all MCP replies read through `/v1` may hold at once. Each reply
+/// keeps at most [`MAX_INSPECT_BYTES`]; past this total, a reply is passed
+/// on unread (`over-budget`) instead of growing the gateway's memory with the
+/// number of open requests.
+pub const MAX_INSPECT_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 /// The `status` of a request that ended without a response, after nginx's
 /// "client closed request"; no response with it is ever sent.
 pub const NO_RESPONSE_STATUS: u16 = 499;
@@ -103,6 +109,15 @@ pub enum IdSource {
     Amoeba,
     /// A trusted service token sent it ([`Claims::may_set_request_id`]).
     TrustedService,
+}
+
+impl IdSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            IdSource::Amoeba => "amoeba",
+            IdSource::TrustedService => "trusted_service",
+        }
+    }
 }
 
 /// The IDs of one request.
@@ -180,6 +195,19 @@ pub enum Outcome {
     Incomplete,
 }
 
+impl Outcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Outcome::Ok => "ok",
+            Outcome::Rejected => "rejected",
+            Outcome::AppError => "app_error",
+            Outcome::McpError => "mcp_error",
+            Outcome::Error => "error",
+            Outcome::Incomplete => "incomplete",
+        }
+    }
+}
+
 /// Whether an MCP reply with HTTP success was read for JSON-RPC and tool
 /// errors. Anything but `checked` means its result is not known: HTTP
 /// success alone never says the tool succeeded.
@@ -194,6 +222,9 @@ pub enum McpCheck {
     Stream,
     /// Larger than the inspection limit (1 MiB), passed on unread.
     TooLarge,
+    /// Passed on unread: the gateway's total inspection budget
+    /// ([`MAX_INSPECT_TOTAL_BYTES`]) was in use by other replies.
+    OverBudget,
     /// Not a JSON-RPC response: another content type, bad JSON, or JSON of
     /// another shape.
     NotJsonrpc,
@@ -281,6 +312,11 @@ pub struct Record {
     pub mcp_check: Option<McpCheck>,
     /// What a `checked` reply held.
     pub mcp_replies: Option<McpReplies>,
+    /// What the work ledger did with this record when it was written:
+    /// `queued` (pending until the writer commits it), `queue_full` or
+    /// `writer_down` (dropped, counted as a `ledger.request_gap`). Absent
+    /// when the ledger is off.
+    pub ledger: Option<&'static str>,
 }
 
 /// The outcome of one proxy call.
@@ -295,6 +331,9 @@ struct CallResult {
 struct Facts {
     caller: Option<String>,
     org: Option<String>,
+    /// The verified subject and acting app, kept apart for the ledger.
+    sub: Option<String>,
+    via: Option<String>,
     services: Vec<String>,
     operation: Option<String>,
     tools: Vec<String>,
@@ -349,12 +388,7 @@ pub fn current_request_id() -> Option<String> {
 /// Who chose the current request's ID, for the ledger's request-ID
 /// provenance (`request_id_source`): `amoeba` or `trusted_service`.
 pub fn current_request_id_source() -> Option<&'static str> {
-    CURRENT
-        .try_with(|ctx| match ctx.source {
-            IdSource::Amoeba => "amoeba",
-            IdSource::TrustedService => "trusted_service",
-        })
-        .ok()
+    CURRENT.try_with(|ctx| ctx.source.as_str()).ok()
 }
 
 /// The current request's `client_request_id`, if the caller sent one.
@@ -395,9 +429,12 @@ pub fn note_caller(claims: &Claims) {
         None => claims.sub.clone(),
     };
     let org = claims.org_id.clone();
+    let (sub, via) = (claims.sub.clone(), claims.via.clone());
     with_facts(|f| {
         f.caller = Some(caller);
         f.org = org;
+        f.sub = Some(sub);
+        f.via = via;
     });
 }
 
@@ -753,6 +790,9 @@ fn status_of(call: &CallResult) -> StatusCode {
 pub struct RequestLog {
     capacity: usize,
     records: Mutex<VecDeque<Record>>,
+    /// Numbers each record of this process once, for the ledger's
+    /// `(instance_id, record_seq)` key.
+    next_seq: AtomicU64,
 }
 
 impl Default for RequestLog {
@@ -767,11 +807,17 @@ impl RequestLog {
         RequestLog {
             capacity,
             records: Mutex::new(VecDeque::with_capacity(capacity)),
+            next_seq: AtomicU64::new(0),
         }
     }
 
     pub fn capacity(&self) -> usize {
         self.capacity
+    }
+
+    /// The next record number of this process, from 1.
+    pub fn next_record_seq(&self) -> u64 {
+        self.next_seq.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     fn lock(&self) -> MutexGuard<'_, VecDeque<Record>> {
@@ -816,6 +862,7 @@ fn emit(record: &Record) {
         mcp_replies = record.mcp_replies.map(|r| r.replies),
         mcp_jsonrpc_errors = record.mcp_replies.map(|r| r.jsonrpc_errors),
         mcp_tool_errors = record.mcp_replies.map(|r| r.tool_errors),
+        ledger = record.ledger.unwrap_or(""),
         "request"
     );
 }
@@ -827,6 +874,7 @@ impl McpCheck {
             McpCheck::NoReply => "no-reply",
             McpCheck::Stream => "stream",
             McpCheck::TooLarge => "too-large",
+            McpCheck::OverBudget => "over-budget",
             McpCheck::NotJsonrpc => "not-jsonrpc",
             McpCheck::Incomplete => "incomplete",
         }
@@ -845,6 +893,7 @@ struct Head {
 /// way exactly once, so a request never has two records or none.
 struct Recorder {
     state: Arc<AppState>,
+    record_seq: u64,
     ids: RequestIds,
     ctx: RequestContext,
     at_ms: u64,
@@ -917,7 +966,15 @@ impl Recorder {
             calls: facts.calls,
             mcp_check,
             mcp_replies,
+            ledger: None,
         };
+        // The same one record, stored by the work ledger when it is on; the
+        // queue never blocks, so the response is never held for it.
+        let mut record = record;
+        if let Some(ledger) = self.state.ledger.get() {
+            record.ledger =
+                Some(ledger.record_request(self.record_seq, &record, facts.sub, facts.via));
+        }
         emit(&record);
         self.state.requests.push(record);
     }
@@ -944,14 +1001,53 @@ impl Drop for Recorder {
     }
 }
 
+/// Bytes held by MCP reply copies at once, across all requests.
+pub struct InspectBudget {
+    in_use: AtomicU64,
+    limit: u64,
+}
+
+impl InspectBudget {
+    pub const fn new(limit: u64) -> Self {
+        InspectBudget {
+            in_use: AtomicU64::new(0),
+            limit,
+        }
+    }
+
+    /// Takes `n` bytes if they fit; false (nothing taken) otherwise.
+    pub fn try_take(&self, n: u64) -> bool {
+        self.in_use
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                cur.checked_add(n).filter(|total| *total <= self.limit)
+            })
+            .is_ok()
+    }
+
+    pub fn give_back(&self, n: u64) {
+        self.in_use.fetch_sub(n, Ordering::AcqRel);
+    }
+
+    pub fn in_use(&self) -> u64 {
+        self.in_use.load(Ordering::Acquire)
+    }
+}
+
+/// The gateway's one inspection budget.
+pub static INSPECT_BUDGET: InspectBudget = InspectBudget::new(MAX_INSPECT_TOTAL_BYTES);
+
 /// An MCP app's JSON reply on its way to the client through `/v1`: each
 /// chunk is passed on as it arrives, and a copy of up to 1 MiB is kept to
 /// read once the body ends. The record is written then, or as `incomplete`
 /// when the body breaks or is dropped first.
 struct Observed<S> {
     inner: S,
-    /// The bytes so far; `None` once over the limit.
+    /// The bytes so far; `None` once over the limit or the budget.
     copy: Option<Vec<u8>>,
+    /// Bytes of [`INSPECT_BUDGET`] this copy holds.
+    reserved: u64,
+    /// The copy was given up because the budget was in use.
+    over_budget: bool,
     /// The `content-length` the app declared, if any: the body is complete
     /// once that much has passed, even if the server never asks for more.
     declared: Option<u64>,
@@ -961,8 +1057,35 @@ struct Observed<S> {
 
 impl<S> Observed<S> {
     fn end(&mut self, check: McpCheck, replies: Option<McpReplies>) {
+        self.release();
         if let Some((mut recorder, head)) = self.pending.take() {
             recorder.finish(&head, Some(check), replies);
+        }
+    }
+
+    /// Drops the copy and gives its bytes back to the budget.
+    fn release(&mut self) {
+        self.copy = None;
+        INSPECT_BUDGET.give_back(std::mem::take(&mut self.reserved));
+    }
+
+    /// Keeps `chunk` in the copy if it fits the per-reply limit and the
+    /// gateway's budget; gives the copy up otherwise.
+    fn keep(&mut self, chunk: &[u8]) {
+        let Some(copy) = &self.copy else {
+            return;
+        };
+        let n = chunk.len() as u64;
+        if copy.len() as u64 + n > MAX_INSPECT_BYTES {
+            self.release();
+        } else if INSPECT_BUDGET.try_take(n) {
+            self.reserved += n;
+            if let Some(copy) = &mut self.copy {
+                copy.extend_from_slice(chunk);
+            }
+        } else {
+            self.over_budget = true;
+            self.release();
         }
     }
 
@@ -971,6 +1094,7 @@ impl<S> Observed<S> {
         let (check, replies) = match self.copy.take() {
             Some(copy) if copy.is_empty() => (McpCheck::NoReply, None),
             Some(copy) => inspect_bytes(&copy),
+            None if self.over_budget => (McpCheck::OverBudget, None),
             None => (McpCheck::TooLarge, None),
         };
         self.end(check, replies);
@@ -991,13 +1115,7 @@ where
         };
         match &item {
             Some(Ok(chunk)) => {
-                if let Some(copy) = &mut this.copy {
-                    if copy.len() as u64 + chunk.len() as u64 > MAX_INSPECT_BYTES {
-                        this.copy = None;
-                    } else {
-                        copy.extend_from_slice(chunk);
-                    }
-                }
+                this.keep(chunk);
                 this.passed = this.passed.saturating_add(chunk.len() as u64);
                 if this.declared == Some(this.passed) {
                     this.complete();
@@ -1031,24 +1149,37 @@ pub async fn request_record(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis().try_into().unwrap_or(u64::MAX))
         .unwrap_or(0);
-    let ids = assign_request_ids(&state.jwt_engine, req.headers()).await;
-    let header = HeaderValue::from_str(&ids.request_id).expect("request IDs are header-safe");
-    // Handlers see the main ID only; the caller's own is in the context.
-    req.headers_mut().insert(REQUEST_ID_HEADER, header.clone());
     let route = route_kind(req.uri().path());
-
-    let ctx = RequestContext::new(&ids);
-    // From here the request has its record, even if it is dropped.
+    // The record exists before the token check that settles the IDs, so a
+    // request dropped during that check is still recorded once. Until then
+    // it holds a fresh Amoeba ID, which nothing else has seen, and no
+    // caller-supplied ID.
+    let provisional = RequestIds {
+        request_id: new_request_id(),
+        client_request_id: None,
+        source: IdSource::Amoeba,
+    };
     let mut recorder = route.map(|route| Recorder {
         state: state.clone(),
-        ids: ids.clone(),
-        ctx: ctx.clone(),
+        record_seq: state.requests.next_record_seq(),
+        ctx: RequestContext::new(&provisional),
+        ids: provisional,
         at_ms,
         method: req.method().to_string(),
         route,
         started,
         written: false,
     });
+    let ids = assign_request_ids(&state.jwt_engine, req.headers()).await;
+    let header = HeaderValue::from_str(&ids.request_id).expect("request IDs are header-safe");
+    // Handlers see the main ID only; the caller's own is in the context.
+    req.headers_mut().insert(REQUEST_ID_HEADER, header.clone());
+
+    let ctx = RequestContext::new(&ids);
+    if let Some(recorder) = &mut recorder {
+        recorder.ids = ids.clone();
+        recorder.ctx = ctx.clone();
+    }
     let mut response = CURRENT.scope(ctx.clone(), next.run(req)).await;
 
     let mut inspected = None;
@@ -1091,6 +1222,8 @@ pub async fn request_record(
                 let observed = Observed {
                     inner: body.into_data_stream(),
                     copy: Some(Vec::new()),
+                    reserved: 0,
+                    over_budget: false,
                     declared,
                     passed: 0,
                     pending: Some((recorder, head)),
@@ -1426,6 +1559,20 @@ mod tests {
             ),
             (Outcome::AppError, None)
         );
+    }
+
+    #[test]
+    fn the_inspection_budget_is_bounded_and_given_back() {
+        let budget = InspectBudget::new(10);
+        assert!(budget.try_take(6));
+        assert!(!budget.try_take(5), "over the total: nothing taken");
+        assert_eq!(budget.in_use(), 6);
+        assert!(budget.try_take(4));
+        assert!(!budget.try_take(1));
+        budget.give_back(6);
+        assert!(budget.try_take(5));
+        assert_eq!(budget.in_use(), 9);
+        assert!(!budget.try_take(u64::MAX), "no overflow");
     }
 
     #[test]

@@ -1057,6 +1057,7 @@ fn the_log_keeps_only_the_newest_records() {
             calls: 1,
             mcp_check: None,
             mcp_replies: None,
+            ledger: None,
         });
     }
     let ids: Vec<_> = log.recent().into_iter().map(|r| r.request_id).collect();
@@ -1804,4 +1805,151 @@ async fn read_mcp_replies_leave_no_arguments_or_results_in_records() {
         assert_eq!(ours.len(), 1, "{id}: {ours:#?}");
         assert!(ours[0].contains(r#""mcp_check":"checked""#), "{}", ours[0]);
     }
+}
+
+/// The work ledger, on, for `gw`: a synthetic store in the test directory.
+fn ledger_on(gw: &Gateway) -> Arc<amoeba::ledger::Ledger> {
+    let l = amoeba::ledger::Ledger::open(amoeba::ledger::LedgerSettings {
+        path: gw
+            ._dir
+            .path()
+            .join("ledger.sqlite")
+            .to_str()
+            .unwrap()
+            .to_string(),
+        environment: "test-isolated".into(),
+        data_class: "synthetic_test".into(),
+        queue_capacity: 64,
+        durable_wait_ms: 2000,
+        idle_gap_ms: 1_800_000,
+        allow_test_clock: false,
+        allow_test_hooks: false,
+        test_writer_delay_ms: 0,
+    })
+    .unwrap();
+    assert!(gw.state.ledger.set(l.clone()).is_ok());
+    l
+}
+
+// @lat: [[ledger#HTTP request records#Recorded at the gateway]]
+#[tokio::test]
+async fn direct_mcp_refused_and_incomplete_requests_are_stored_as_recorded() {
+    let gw = spawn().await;
+    let ledger = ledger_on(&gw);
+    // A tool error read from a direct MCP reply.
+    let (_, error_id, _, error) = scripted(&gw, &scripted_call(7, "tool-error")).await;
+    assert_eq!(error.ledger, Some("queued"));
+    // Refused before any token was checked.
+    let before = gw.records().len();
+    let res = reqwest::Client::new()
+        .post(gw.url("/v1/scripted/scripted"))
+        .json(&scripted_call(8, "ok"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let refused = wait_new(&gw, before).await;
+    // The client leaves before the headers.
+    let before = gw.records().len();
+    let sent = reqwest::Client::builder()
+        .timeout(Duration::from_millis(300))
+        .build()
+        .unwrap()
+        .post(gw.url("/v1/scripted/scripted"))
+        .bearer_auth(token(&["analyst"]))
+        .json(&scripted_call(9, "slow-headers"))
+        .send()
+        .await;
+    assert!(sent.is_err());
+    let incomplete = wait_new(&gw, before).await;
+    assert_eq!(incomplete.outcome, Outcome::Incomplete);
+    // The app answers later: still one record, so one row.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let records = gw.records();
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r.request_id == incomplete.request_id)
+            .count(),
+        1
+    );
+    ledger.shutdown();
+    assert_eq!(
+        ledger.admin_status()["http_requests"]["committed"],
+        records.len()
+    );
+
+    let db = rusqlite::Connection::open_with_flags(
+        gw._dir.path().join("ledger.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    type Row = (
+        i64,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        String,
+    );
+    let row = |id: &str| -> (i64, Row) {
+        db.query_row(
+            "SELECT count(*), status, outcome, reason, mcp_check, sub, mcp_tool_errors, client_request_id, route
+             FROM http_requests WHERE request_id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))),
+        )
+        .unwrap()
+    };
+    let (n, e) = row(&error_id);
+    assert_eq!(n, 1);
+    assert_eq!(
+        e,
+        (
+            200,
+            "mcp_error".into(),
+            Some("tool-error".into()),
+            Some("checked".into()),
+            Some("alice".into()),
+            Some(1),
+            Some(TRACE_ID.into()),
+            "proxy".into()
+        )
+    );
+    let (n, r) = row(&refused.request_id);
+    assert_eq!(n, 1);
+    assert_eq!(
+        (r.0, r.1.as_str(), r.4.clone()),
+        (401, "rejected", None),
+        "no identity invented"
+    );
+    let (n, i) = row(&incomplete.request_id);
+    assert_eq!(n, 1);
+    assert_eq!(
+        (i.0, i.1.as_str(), i.2.as_deref(), i.3.clone()),
+        (
+            i64::from(NO_RESPONSE_STATUS),
+            "incomplete",
+            Some("no-response"),
+            None
+        )
+    );
+    // Arguments and results stay out of the store.
+    let mut bytes = Vec::new();
+    for f in ["ledger.sqlite", "ledger.sqlite-wal", "ledger.sqlite-shm"] {
+        bytes.extend(std::fs::read(gw._dir.path().join(f)).unwrap_or_default());
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(!text.contains("argument-secret-111") && !text.contains("result-secret-222"));
+}
+
+// @lat: [[ledger#HTTP request records#Recorded at the gateway]]
+#[tokio::test]
+async fn with_the_ledger_off_records_say_nothing_about_it() {
+    let gw = spawn().await;
+    let (_, _, _, record) = scripted(&gw, &scripted_call(7, "ok")).await;
+    assert_eq!(record.ledger, None);
+    assert!(gw.state.ledger.get().is_none());
 }

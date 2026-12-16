@@ -22,6 +22,13 @@
 //!   answers `pending`. The tool result is never withheld or changed.
 //! - Hashes: no argument or result hashes; neither is stored in any form.
 //!
+//! Schema 2 adds `http_requests`: the request log's one
+//! record per HTTP request ([`crate::metering::request_log::Record`]), stored
+//! by the same writer thread through the same bounded queue. It is kept apart
+//! from `ledger_events` (tool calls, Work IDs, markers): a request record is
+//! not evidence of work, and its rows never join a work. No retention or
+//! pruning exists yet (production policy is undecided).
+//!
 //! Evidence gaps do not depend on the queue alone: every hub call gets an
 //! `ingress_seq` before it is queued (holes in the store are calls that were
 //! not recorded), refused calls are counted per `(org, sub)` outside the queue
@@ -52,7 +59,7 @@ pub const TEST_CLOCK_ENV: &str = "AMOEBA_LEDGER_TEST_CLOCK_OFFSET_MS";
 /// The schema this build writes, kept in `PRAGMA user_version`. A store with
 /// a higher version is refused untouched; a lower one is migrated forward
 /// in one transaction, step by step, never by dropping or recreating data.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 /// Mode of the database and of its `-wal` / `-shm` files (SQLite creates
 /// those with the database file's mode).
 pub const STORE_FILE_MODE: u32 = 0o600;
@@ -92,7 +99,8 @@ fn default_idle_gap() -> i64 {
     1_800_000
 }
 
-const SCHEMA: &str = r#"
+/// Schema 1: tool-call events, works and markers.
+const SCHEMA_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS ledger_events (
     seq                 INTEGER PRIMARY KEY,
     event_id            TEXT    NOT NULL UNIQUE,
@@ -149,6 +157,72 @@ CREATE INDEX IF NOT EXISTS ix_work_owner ON work_orders (org_id, owner_sub, last
 
 CREATE TABLE IF NOT EXISTS ledger_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 "#;
+
+/// Schema 2 adds the HTTP request records, one row per record the request
+/// log writes. `request_id` is not unique: a trusted service may send the
+/// same ID again, and a retry is a new request. What makes a row unique is
+/// `(instance_id, record_seq)`: the gateway process and its own number for
+/// the record. Identity columns are NULL when no token was verified; nothing
+/// is ever inferred for them. Names only: no bodies, arguments, results,
+/// queries, headers or tokens.
+const SCHEMA_V2_ADD: &str = r#"
+CREATE TABLE IF NOT EXISTS http_requests (
+    seq                 INTEGER PRIMARY KEY,
+    instance_id         TEXT    NOT NULL,
+    record_seq          INTEGER NOT NULL,
+    request_id          TEXT    NOT NULL,
+    client_request_id   TEXT,
+    request_id_source   TEXT    NOT NULL,
+    occurred_at_ms      INTEGER NOT NULL,
+    time_trust          TEXT    NOT NULL,
+    method              TEXT    NOT NULL,
+    route               TEXT    NOT NULL,
+    caller              TEXT,
+    org_id              TEXT,
+    sub                 TEXT,
+    via                 TEXT,
+    services            TEXT    NOT NULL,
+    operation           TEXT,
+    tools               TEXT    NOT NULL,
+    status              INTEGER NOT NULL,
+    outcome             TEXT    NOT NULL,
+    reason              TEXT,
+    wake_ms             INTEGER,
+    upstream_ms         INTEGER,
+    total_ms            INTEGER NOT NULL,
+    calls               INTEGER NOT NULL,
+    mcp_check           TEXT,
+    mcp_batch           INTEGER,
+    mcp_replies         INTEGER,
+    mcp_jsonrpc_errors  INTEGER,
+    mcp_tool_errors     INTEGER,
+    environment         TEXT    NOT NULL,
+    data_class          TEXT    NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_requests_record ON http_requests (instance_id, record_seq);
+CREATE INDEX IF NOT EXISTS ix_requests_owner ON http_requests (org_id, sub, seq);
+CREATE INDEX IF NOT EXISTS ix_requests_request_id ON http_requests (request_id);
+CREATE TRIGGER IF NOT EXISTS http_requests_no_update BEFORE UPDATE ON http_requests
+    BEGIN SELECT RAISE(ABORT, 'http_requests is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS http_requests_no_delete BEFORE DELETE ON http_requests
+    BEGIN SELECT RAISE(ABORT, 'http_requests is append-only'); END;
+"#;
+
+/// The SQL that creates schema `version` from nothing, as this build knows
+/// it; `None` for a version it does not know. Public for migration tests.
+pub fn schema_sql(version: i64) -> Option<String> {
+    match version {
+        1 => Some(SCHEMA_V1.to_string()),
+        2 => Some(format!("{SCHEMA_V1}{SCHEMA_V2_ADD}")),
+        _ => None,
+    }
+}
+
+/// Request records may take at most this share of the queue, so a burst of
+/// HTTP requests cannot push hub tool calls (Work ID evidence) out of it.
+fn request_capacity(queue_capacity: usize) -> i64 {
+    (queue_capacity / 2).max(1) as i64
+}
 
 /// One hub `tools/call` as the gateway saw it: names and outcome only, never
 /// arguments, results, prompts or tokens.
@@ -226,9 +300,52 @@ struct Submission {
     reply: oneshot::Sender<Result<Committed, String>>,
 }
 
+/// One HTTP request record on its way to `http_requests`.
+struct RequestSubmission {
+    record_seq: u64,
+    occurred_at_ms: i64,
+    time_trust: &'static str,
+    record: crate::metering::request_log::Record,
+    sub: Option<String>,
+    via: Option<String>,
+}
+
 enum Msg {
     Call(Box<Submission>),
+    Request(Box<RequestSubmission>),
     Shutdown,
+}
+
+/// HTTP request records that were not stored, by reason, outside the queue.
+/// Written as `ledger.request_gap` rows: kept apart from `ledger.gap`, which
+/// counts tool calls and decides a work's coverage.
+#[derive(Default)]
+struct RequestGaps(HashMap<&'static str, GapAcc>);
+
+impl RequestGaps {
+    fn add(&mut self, reason: &'static str, at_ms: i64) {
+        let acc = self.0.entry(reason).or_insert(GapAcc {
+            count: 0,
+            first_ms: at_ms,
+            last_ms: at_ms,
+        });
+        acc.count += 1;
+        acc.first_ms = acc.first_ms.min(at_ms);
+        acc.last_ms = acc.last_ms.max(at_ms);
+    }
+
+    fn merge(&mut self, other: RequestGaps) {
+        for (reason, acc) in other.0 {
+            let e = self.0.entry(reason).or_insert(GapAcc { count: 0, ..acc });
+            e.count += acc.count;
+            e.first_ms = e.first_ms.min(acc.first_ms);
+            e.last_ms = e.last_ms.max(acc.last_ms);
+        }
+    }
+
+    fn total(&self) -> u64 {
+        self.0.values().map(|a| a.count).sum()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -313,6 +430,13 @@ struct Counters {
     failed: AtomicU64,
     gap_rows: AtomicU64,
     batches: AtomicU64,
+    requests_accepted: AtomicU64,
+    requests_committed: AtomicU64,
+    requests_duplicate: AtomicU64,
+    requests_queue_full: AtomicU64,
+    requests_writer_down: AtomicU64,
+    requests_commit_failed: AtomicU64,
+    request_gap_rows: AtomicU64,
 }
 
 pub struct Ledger {
@@ -324,6 +448,8 @@ pub struct Ledger {
     clock_offset_ms: i64,
     writer_delay_ms: u64,
     gaps: Arc<Mutex<GapBook>>,
+    request_gaps: Arc<Mutex<RequestGaps>>,
+    requests_queued: Arc<AtomicI64>,
     counters: Arc<Counters>,
     readers: Mutex<Vec<Connection>>,
     writer: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -364,6 +490,8 @@ impl Ledger {
         let (tx, rx) = std::sync::mpsc::sync_channel(settings.queue_capacity);
         let queued = Arc::new(AtomicI64::new(0));
         let gaps = Arc::new(Mutex::new(GapBook::default()));
+        let request_gaps = Arc::new(Mutex::new(RequestGaps::default()));
+        let requests_queued = Arc::new(AtomicI64::new(0));
         let counters = Arc::new(Counters::default());
         let ingress = Arc::new(AtomicU64::new(0));
         let writer = {
@@ -372,6 +500,8 @@ impl Ledger {
                 rx,
                 queued: queued.clone(),
                 gaps: gaps.clone(),
+                request_gaps: request_gaps.clone(),
+                requests_queued: requests_queued.clone(),
                 counters: counters.clone(),
                 instance_id: instance_id.clone(),
                 ingress: ingress.clone(),
@@ -397,6 +527,8 @@ impl Ledger {
             clock_offset_ms,
             writer_delay_ms,
             gaps,
+            request_gaps,
+            requests_queued,
             counters,
             readers: Mutex::new(readers),
             writer: Mutex::new(Some(writer)),
@@ -492,6 +624,140 @@ impl Ledger {
         }
     }
 
+    /// Queues one HTTP request record for `http_requests`, without waiting:
+    /// the response is never held for the store. Returns what happened to it
+    /// here: `queued` (pending; `durable` once the writer commits, see
+    /// `/admin/ledger/status`), or `queue_full` / `writer_down` (dropped and
+    /// counted as a `ledger.request_gap`). `sub` and `via` come from verified
+    /// claims only; `None` when no token was verified.
+    pub fn record_request(
+        &self,
+        record_seq: u64,
+        record: &crate::metering::request_log::Record,
+        sub: Option<String>,
+        via: Option<String>,
+    ) -> &'static str {
+        let (occurred_at_ms, time_trust) = (
+            i64::try_from(record.at_ms).unwrap_or(i64::MAX) + self.clock_offset_ms,
+            self.ledger_now().1,
+        );
+        let cap = request_capacity(self.settings.queue_capacity);
+        let drop = |reason: &'static str, counter: &AtomicU64| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            lock(&self.request_gaps).add(reason, occurred_at_ms);
+            reason
+        };
+        if self.requests_queued.fetch_add(1, Ordering::SeqCst) >= cap {
+            self.requests_queued.fetch_sub(1, Ordering::SeqCst);
+            return drop("queue_full", &self.counters.requests_queue_full);
+        }
+        let msg = Msg::Request(Box::new(RequestSubmission {
+            record_seq,
+            occurred_at_ms,
+            time_trust,
+            record: record.clone(),
+            sub,
+            via,
+        }));
+        match self.tx.try_send(msg) {
+            Ok(()) => {
+                self.counters
+                    .requests_accepted
+                    .fetch_add(1, Ordering::Relaxed);
+                "queued"
+            }
+            Err(e) => {
+                self.requests_queued.fetch_sub(1, Ordering::SeqCst);
+                match e {
+                    TrySendError::Full(_) => drop("queue_full", &self.counters.requests_queue_full),
+                    TrySendError::Disconnected(_) => {
+                        drop("writer_down", &self.counters.requests_writer_down)
+                    }
+                }
+            }
+        }
+    }
+
+    /// One keyset page of stored HTTP request records for the caller in
+    /// `claims`. Not mounted on any route yet: who may read which records is
+    /// not decided yet. The org is always the token's; a
+    /// non-admin gets only rows of its own `(org, sub)`; an admin gets its
+    /// org's rows. Rows without a verified identity (`org_id` NULL: refusals
+    /// before a token was checked) are instance-wide and only returned to an
+    /// admin that asks for them with `include_unattributed`.
+    pub fn read_requests(
+        &self,
+        claims: &Claims,
+        is_admin: bool,
+        include_unattributed: bool,
+        after: i64,
+        limit: usize,
+    ) -> Result<Value, String> {
+        let Some(org) = claims.org_id.clone() else {
+            return Ok(json!({"items": [], "next_after": null}));
+        };
+        let owner = (!is_admin).then(|| claims.sub.clone());
+        let unattributed = is_admin && include_unattributed;
+        let items = self
+            .with_reader(|conn| {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT seq, request_id, client_request_id, request_id_source, occurred_at_ms, time_trust,
+                            method, route, caller, org_id, sub, via, services, operation, tools, status, outcome,
+                            reason, wake_ms, upstream_ms, total_ms, calls, mcp_check, mcp_batch, mcp_replies,
+                            mcp_jsonrpc_errors, mcp_tool_errors, instance_id, record_seq
+                     FROM http_requests
+                     WHERE seq > ?1
+                       AND ((org_id = ?2 AND (?3 IS NULL OR sub = ?3)) OR (?4 AND org_id IS NULL))
+                     ORDER BY seq LIMIT ?5",
+                )?;
+                stmt.query_map(
+                    params![after, org, owner, unattributed, (limit + 1) as i64],
+                    |r| {
+                        let list = |i: usize| -> rusqlite::Result<Value> {
+                            Ok(serde_json::from_str(&r.get::<_, String>(i)?).unwrap_or(Value::Null))
+                        };
+                        let seq: i64 = r.get(0)?;
+                        Ok((
+                            seq,
+                            json!({
+                                "seq": seq, "request_id": r.get::<_, String>(1)?,
+                                "client_request_id": r.get::<_, Option<String>>(2)?,
+                                "request_id_source": r.get::<_, String>(3)?,
+                                "occurred_at_ms": r.get::<_, i64>(4)?, "time_trust": r.get::<_, String>(5)?,
+                                "method": r.get::<_, String>(6)?, "route": r.get::<_, String>(7)?,
+                                "caller": r.get::<_, Option<String>>(8)?, "org_id": r.get::<_, Option<String>>(9)?,
+                                "sub": r.get::<_, Option<String>>(10)?, "via": r.get::<_, Option<String>>(11)?,
+                                "services": list(12)?, "operation": r.get::<_, Option<String>>(13)?,
+                                "tools": list(14)?, "status": r.get::<_, i64>(15)?,
+                                "outcome": r.get::<_, String>(16)?, "reason": r.get::<_, Option<String>>(17)?,
+                                "wake_ms": r.get::<_, Option<i64>>(18)?, "upstream_ms": r.get::<_, Option<i64>>(19)?,
+                                "total_ms": r.get::<_, i64>(20)?, "calls": r.get::<_, i64>(21)?,
+                                "mcp_check": r.get::<_, Option<String>>(22)?,
+                                "mcp_batch": r.get::<_, Option<i64>>(23)?.map(|b| b != 0),
+                                "mcp_replies": r.get::<_, Option<i64>>(24)?,
+                                "mcp_jsonrpc_errors": r.get::<_, Option<i64>>(25)?,
+                                "mcp_tool_errors": r.get::<_, Option<i64>>(26)?,
+                                "instance_id": r.get::<_, String>(27)?, "record_seq": r.get::<_, i64>(28)?,
+                            }),
+                        ))
+                    },
+                )?
+                .collect::<rusqlite::Result<Vec<(i64, Value)>>>()
+            })
+            .map_err(|e| format!("ledger read: {e}"))?;
+        let mut items = items;
+        let next_after = if items.len() > limit {
+            items.truncate(limit);
+            items.last().map(|(s, _)| *s)
+        } else {
+            None
+        };
+        Ok(json!({
+            "items": items.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
+            "next_after": next_after,
+        }))
+    }
+
     /// Drains the queue, writes the clean-shutdown marker and stops the writer.
     pub fn shutdown(&self) {
         let _ = self.tx.send(Msg::Shutdown);
@@ -529,6 +795,15 @@ impl Ledger {
                 "rejected_writer_down": g(&c.rejected_writer_down), "durable_timeouts": g(&c.durable_timeouts),
                 "committed": g(&c.committed), "commit_failed": g(&c.failed), "gap_rows_written": g(&c.gap_rows),
                 "batches": g(&c.batches), "unrecorded_not_yet_written": in_memory,
+            },
+            "http_requests": {
+                "queued": self.requests_queued.load(Ordering::SeqCst).max(0),
+                "capacity": request_capacity(self.settings.queue_capacity),
+                "accepted": g(&c.requests_accepted), "committed": g(&c.requests_committed),
+                "duplicates_ignored": g(&c.requests_duplicate),
+                "dropped_queue_full": g(&c.requests_queue_full), "dropped_writer_down": g(&c.requests_writer_down),
+                "commit_failed": g(&c.requests_commit_failed), "gap_rows_written": g(&c.request_gap_rows),
+                "dropped_not_yet_written": lock(&self.request_gaps).total(),
             },
             "durability": {"journal_mode": self.durability.0, "synchronous": self.durability.1},
             "scope": SCOPE,
@@ -686,15 +961,16 @@ fn refuse_newer(version: i64) -> Result<(), String> {
 }
 
 /// Creates schema [`SCHEMA_VERSION`] in an empty store, adopts an unversioned
-/// store only if it is exactly that schema (pre-release stores), checks a
-/// current one, and refuses anything else without changing it. All of it in
-/// one IMMEDIATE transaction, so two starts cannot race.
+/// store only if it is exactly schema 1 (pre-release stores), migrates a
+/// schema 1 store forward, checks a current one, and refuses anything else
+/// without changing it. All of it in one IMMEDIATE transaction, so two starts
+/// cannot race and a failed step leaves the store as it was.
 fn ensure_schema(conn: &Connection) -> Result<(), String> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
         .map_err(db_err)?;
     let version = user_version(&tx)?;
     refuse_newer(version)?;
-    match version {
+    let from = match version {
         0 => {
             let objects: i64 = tx
                 .query_row(
@@ -704,31 +980,46 @@ fn ensure_schema(conn: &Connection) -> Result<(), String> {
                 )
                 .map_err(db_err)?;
             if objects == 0 {
-                tx.execute_batch(SCHEMA).map_err(db_err)?;
+                tx.execute_batch(&schema_sql(SCHEMA_VERSION).expect("current schema"))
+                    .map_err(db_err)?;
+                SCHEMA_VERSION
             } else {
-                check_shape(&tx).map_err(|d| {
+                check_shape(&tx, 1).map_err(|d| {
                     format!(
                         "ledger: the existing unversioned store does not match schema \
-                         {SCHEMA_VERSION} ({d}); it was not changed"
+                         1 ({d}); it was not changed"
                     )
                 })?;
-                tracing::info!(
-                    "ledger: unversioned store matches schema {SCHEMA_VERSION}; recording the version"
-                );
+                tracing::info!("ledger: unversioned store matches schema 1; adopting it");
+                1
             }
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)
-                .map_err(db_err)?;
         }
-        // A later schema adds one arm per step here (1 => migrate to 2, ...),
-        // inside this transaction, never dropping or recreating data.
-        SCHEMA_VERSION => check_shape(&tx).map_err(|d| {
-            format!("ledger: the store says schema {version} but its objects differ ({d}); it was not used")
-        })?,
+        1 | SCHEMA_VERSION => {
+            check_shape(&tx, version).map_err(|d| {
+                format!(
+                    "ledger: the store says schema {version} but its objects differ ({d}); \
+                     it was not changed"
+                )
+            })?;
+            version
+        }
         other => {
             return Err(format!(
                 "ledger: the store has an invalid schema version {other}; it was not changed"
             ));
         }
+    };
+    // Forward steps, one per version, never dropping or recreating data.
+    if from < 2 {
+        tx.execute_batch(SCHEMA_V2_ADD).map_err(db_err)?;
+        tracing::info!("ledger: schema 1 migrated to 2 (http_requests added)");
+    }
+    if from != SCHEMA_VERSION || version != SCHEMA_VERSION {
+        check_shape(&tx, SCHEMA_VERSION).map_err(|d| {
+            format!("ledger: migration to schema {SCHEMA_VERSION} did not give its shape ({d}); it was not changed")
+        })?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+            .map_err(db_err)?;
     }
     tx.commit().map_err(db_err)
 }
@@ -774,11 +1065,12 @@ fn schema_shape(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     Ok(out)
 }
 
-/// `Ok` when `conn` holds exactly the objects [`SCHEMA`] creates; otherwise
-/// the first difference, for the error message.
-fn check_shape(conn: &Connection) -> Result<(), String> {
+/// `Ok` when `conn` holds exactly the objects schema `version` creates
+/// ([`schema_sql`]); otherwise the first difference, for the error message.
+fn check_shape(conn: &Connection, version: i64) -> Result<(), String> {
+    let sql = schema_sql(version).ok_or_else(|| format!("unknown schema {version}"))?;
     let fresh = Connection::open_in_memory().map_err(|e| e.to_string())?;
-    fresh.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+    fresh.execute_batch(&sql).map_err(|e| e.to_string())?;
     let want = schema_shape(&fresh).map_err(|e| e.to_string())?;
     let have = schema_shape(conn).map_err(|e| e.to_string())?;
     if want == have {
@@ -1111,11 +1403,27 @@ fn start_instance(
     Ok(())
 }
 
+/// Puts one queued message where the writer handles it.
+fn sort(
+    m: Msg,
+    batch: &mut Vec<Submission>,
+    requests: &mut Vec<RequestSubmission>,
+    stopping: &mut bool,
+) {
+    match m {
+        Msg::Call(s) => batch.push(*s),
+        Msg::Request(r) => requests.push(*r),
+        Msg::Shutdown => *stopping = true,
+    }
+}
+
 struct Writer {
     conn: Connection,
     rx: Receiver<Msg>,
     queued: Arc<AtomicI64>,
     gaps: Arc<Mutex<GapBook>>,
+    request_gaps: Arc<Mutex<RequestGaps>>,
+    requests_queued: Arc<AtomicI64>,
     counters: Arc<Counters>,
     instance_id: String,
     ingress: Arc<AtomicU64>,
@@ -1130,42 +1438,46 @@ impl Writer {
         let mut stopping = false;
         while !stopping {
             let mut batch = Vec::new();
+            let mut requests = Vec::new();
             match self.rx.recv_timeout(Duration::from_secs(1)) {
-                Ok(Msg::Call(s)) => batch.push(*s),
-                Ok(Msg::Shutdown) => stopping = true,
+                Ok(m) => sort(m, &mut batch, &mut requests, &mut stopping),
                 Err(RecvTimeoutError::Timeout) => {}
                 // Every sender is gone without a Shutdown: not a clean stop,
                 // so the marker stays "0" and the next start records it.
                 Err(RecvTimeoutError::Disconnected) => {
-                    self.commit(batch);
+                    self.commit(batch, requests);
                     return;
                 }
             }
-            while batch.len() < MAX_BATCH {
+            while batch.len() + requests.len() < MAX_BATCH {
                 match self.rx.try_recv() {
-                    Ok(Msg::Call(s)) => batch.push(*s),
-                    Ok(Msg::Shutdown) => stopping = true,
+                    Ok(m) => sort(m, &mut batch, &mut requests, &mut stopping),
                     Err(_) => break,
                 }
             }
-            if batch.is_empty() && lock(&self.gaps).is_empty() {
+            if batch.is_empty()
+                && requests.is_empty()
+                && lock(&self.gaps).is_empty()
+                && lock(&self.request_gaps).0.is_empty()
+            {
                 continue;
             }
-            if self.writer_delay_ms > 0 && !batch.is_empty() {
+            if self.writer_delay_ms > 0 && !(batch.is_empty() && requests.is_empty()) {
                 std::thread::sleep(Duration::from_millis(self.writer_delay_ms));
             }
-            self.commit(batch);
+            self.commit(batch, requests);
         }
         // Anything queued after Shutdown is still written before the marker.
-        let rest: Vec<Submission> = self
-            .rx
-            .try_iter()
-            .filter_map(|m| match m {
-                Msg::Call(s) => Some(*s),
-                Msg::Shutdown => None,
-            })
-            .collect();
-        self.commit(rest);
+        let mut rest = Vec::new();
+        let mut rest_requests = Vec::new();
+        for m in self.rx.try_iter() {
+            match m {
+                Msg::Call(s) => rest.push(*s),
+                Msg::Request(r) => rest_requests.push(*r),
+                Msg::Shutdown => {}
+            }
+        }
+        self.commit(rest, rest_requests);
         // The last ingress number issued: refused calls after the last stored
         // one are holes below this mark (a crash leaves no mark; the
         // ledger.recovered row covers that interval instead).
@@ -1190,7 +1502,7 @@ impl Writer {
         ) {
             tracing::error!(error = %e, "ledger stop marker not written");
         }
-        let clean = if lock(&self.gaps).is_empty() {
+        let clean = if lock(&self.gaps).is_empty() && lock(&self.request_gaps).0.is_empty() {
             "1"
         } else {
             "0"
@@ -1202,25 +1514,39 @@ impl Writer {
         let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
     }
 
-    fn commit(&mut self, batch: Vec<Submission>) {
+    fn commit(&mut self, batch: Vec<Submission>, requests: Vec<RequestSubmission>) {
         let gaps = std::mem::take(&mut *lock(&self.gaps));
-        if batch.is_empty() && gaps.is_empty() {
+        let request_gaps = std::mem::take(&mut *lock(&self.request_gaps));
+        if batch.is_empty() && gaps.is_empty() && requests.is_empty() && request_gaps.0.is_empty() {
             return;
         }
         let result = commit_batch(
             &mut self.conn,
             &batch,
             &gaps,
+            &requests,
+            &request_gaps,
             &self.instance_id,
             &self.settings,
             self.clock_offset_ms,
         );
         self.counters.batches.fetch_add(1, Ordering::Relaxed);
         self.queued.fetch_sub(batch.len() as i64, Ordering::SeqCst);
+        self.requests_queued
+            .fetch_sub(requests.len() as i64, Ordering::SeqCst);
         match result {
-            Ok(done) => {
+            Ok((done, inserted)) => {
                 let rows = gaps.by_owner.len() as u64 + u64::from(gaps.unattributed.is_some());
                 self.counters.gap_rows.fetch_add(rows, Ordering::Relaxed);
+                self.counters
+                    .request_gap_rows
+                    .fetch_add(request_gaps.0.len() as u64, Ordering::Relaxed);
+                self.counters
+                    .requests_committed
+                    .fetch_add(inserted, Ordering::Relaxed);
+                self.counters
+                    .requests_duplicate
+                    .fetch_add(requests.len() as u64 - inserted, Ordering::Relaxed);
                 for (s, c) in batch.into_iter().zip(done) {
                     self.counters.committed.fetch_add(1, Ordering::Relaxed);
                     let _ = s.reply.send(Ok(c));
@@ -1228,7 +1554,18 @@ impl Writer {
             }
             Err(e) => {
                 // Rolled back as a whole: nothing of it is stored. Every call in it
-                // becomes a gap of its owner, written with the next commit.
+                // becomes a gap of its owner, and every request record a request
+                // gap, written with the next commit.
+                {
+                    let mut req_book = lock(&self.request_gaps);
+                    req_book.merge(request_gaps);
+                    for r in &requests {
+                        self.counters
+                            .requests_commit_failed
+                            .fetch_add(1, Ordering::Relaxed);
+                        req_book.add("commit_failed", r.occurred_at_ms);
+                    }
+                }
                 let mut book = lock(&self.gaps);
                 book.merge(gaps);
                 for s in batch {
@@ -1247,14 +1584,17 @@ impl Writer {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn commit_batch(
     conn: &mut Connection,
     batch: &[Submission],
     gaps: &GapBook,
+    requests: &[RequestSubmission],
+    request_gaps: &RequestGaps,
     instance_id: &str,
     s: &LedgerSettings,
     offset: i64,
-) -> rusqlite::Result<Vec<Committed>> {
+) -> rusqlite::Result<(Vec<Committed>, u64)> {
     let tx = conn.transaction()?;
     let trust = if offset == 0 {
         "witnessed"
@@ -1334,8 +1674,85 @@ fn commit_batch(
             predecessor_work_id: predecessor,
         });
     }
+    for (reason, acc) in &request_gaps.0 {
+        insert_marker(
+            &tx,
+            "ledger.request_gap",
+            instance_id,
+            s,
+            now,
+            trust,
+            None,
+            None,
+            Some(reason),
+            Some(*acc),
+            None,
+        )?;
+    }
+    let mut inserted = 0u64;
+    for r in requests {
+        inserted += insert_request(&tx, r, instance_id, s)? as u64;
+    }
     tx.commit()?;
-    Ok(out)
+    Ok((out, inserted))
+}
+
+fn as_i64(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+/// One `http_requests` row; 0 when this `(instance_id, record_seq)` is
+/// already stored (never twice), else 1.
+fn insert_request(
+    tx: &Connection,
+    r: &RequestSubmission,
+    instance_id: &str,
+    s: &LedgerSettings,
+) -> rusqlite::Result<usize> {
+    let rec = &r.record;
+    let names = |v: &[String]| serde_json::to_string(v).unwrap_or_else(|_| "[]".into());
+    let replies = rec.mcp_replies;
+    tx.prepare_cached(
+        "INSERT INTO http_requests (instance_id, record_seq, request_id, client_request_id, request_id_source,
+            occurred_at_ms, time_trust, method, route, caller, org_id, sub, via, services, operation, tools,
+            status, outcome, reason, wake_ms, upstream_ms, total_ms, calls, mcp_check, mcp_batch, mcp_replies,
+            mcp_jsonrpc_errors, mcp_tool_errors, environment, data_class)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,
+            ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
+         ON CONFLICT (instance_id, record_seq) DO NOTHING",
+    )?
+    .execute(params![
+        instance_id,
+        as_i64(r.record_seq),
+        rec.request_id,
+        rec.client_request_id,
+        rec.request_id_source.as_str(),
+        r.occurred_at_ms,
+        r.time_trust,
+        rec.method,
+        rec.route,
+        rec.caller,
+        rec.org,
+        r.sub,
+        r.via,
+        names(&rec.services),
+        rec.operation,
+        names(&rec.tools),
+        i64::from(rec.status),
+        rec.outcome.as_str(),
+        rec.reason,
+        rec.wake_ms.map(as_i64),
+        rec.upstream_ms.map(as_i64),
+        as_i64(rec.total_ms),
+        i64::from(rec.calls),
+        rec.mcp_check.map(|c| c.as_str()),
+        replies.map(|m| i64::from(m.batch)),
+        replies.map(|m| i64::from(m.replies)),
+        replies.map(|m| i64::from(m.jsonrpc_errors)),
+        replies.map(|m| i64::from(m.tool_errors)),
+        s.environment,
+        s.data_class,
+    ])
 }
 
 /// Work association, in the writer so concurrent calls cannot race.

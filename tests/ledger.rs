@@ -890,21 +890,80 @@ fn store_files_are_private_and_unsafe_paths_are_refused() {
     assert!(open_and_close(&s5).unwrap_err().contains("not a symlink"));
 }
 
+/// A schema 1 store as pre-release builds wrote them: made from the schema 1
+/// SQL, with one start and one clean stop, at `user_version` `version`.
+fn prerelease_store(path: &str, version: i64) {
+    let c = rusqlite::Connection::open(path).unwrap();
+    c.execute_batch(&amoeba::ledger::schema_sql(1).unwrap())
+        .unwrap();
+    for (kind, at) in [("ledger.started", 1_000), ("ledger.stopped", 2_000)] {
+        c.execute(
+            "INSERT INTO ledger_events (event_id, kind, instance_id, occurred_at_ms, time_trust,
+                content_trust, environment, data_class)
+             VALUES (?1, ?2, 'prerelease-instance', ?3, 'witnessed', 'witnessed', 'prerelease', 'synthetic_test')",
+            rusqlite::params![format!("prerelease-{kind}"), kind, at],
+        )
+        .unwrap();
+    }
+    c.execute(
+        "INSERT INTO ledger_meta (key, value) VALUES ('clean_shutdown', '1')",
+        [],
+    )
+    .unwrap();
+    c.pragma_update(None, "user_version", version).unwrap();
+}
+
+/// Every stored row of `table`, in order, as text.
+fn dump(path: &str, table: &str) -> Vec<String> {
+    let c = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap();
+    let mut stmt = c
+        .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
+        .unwrap();
+    let n = stmt.column_count();
+    stmt.query_map([], |r| {
+        let mut row = Vec::new();
+        for i in 0..n {
+            row.push(match r.get_ref(i)? {
+                rusqlite::types::ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
+                other => format!("{other:?}"),
+            });
+        }
+        Ok(row.join("|"))
+    })
+    .unwrap()
+    .collect::<rusqlite::Result<_>>()
+    .unwrap()
+}
+
+/// The schema objects of a store, as SQLite keeps them.
+fn objects(path: &str) -> Vec<String> {
+    let c = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap();
+    let mut stmt = c
+        .prepare("SELECT type || ' ' || name || ': ' || coalesce(sql, '') FROM sqlite_master ORDER BY type, name")
+        .unwrap();
+    stmt.query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
 // @lat: [[ledger#Schema version]]
 #[test]
 fn schema_version_is_recorded_adopted_or_refused_without_changes() {
-    // Fresh store: schema 1.
+    // Fresh store: the current schema, 2.
     let dir = tempfile::tempdir().unwrap();
     let s = settings(dir.path(), 16, 0);
     open_and_close(&s).unwrap();
     assert_eq!(store_version(&s.path), amoeba::ledger::SCHEMA_VERSION);
-    assert_eq!(amoeba::ledger::SCHEMA_VERSION, 1);
+    assert_eq!(amoeba::ledger::SCHEMA_VERSION, 2);
 
-    // A pre-release store (same objects, user_version 0) is adopted, its rows kept.
-    {
-        let c = rusqlite::Connection::open(&s.path).unwrap();
-        c.pragma_update(None, "user_version", 0).unwrap();
-    }
+    // A pre-release store (schema 1 objects, user_version 0, with rows) is
+    // adopted and migrated, its rows kept.
+    let dir = tempfile::tempdir().unwrap();
+    let s = settings(dir.path(), 16, 0);
+    prerelease_store(&s.path, 0);
     let rows = |p: &str| -> i64 {
         let c =
             rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -915,7 +974,7 @@ fn schema_version_is_recorded_adopted_or_refused_without_changes() {
     let before = rows(&s.path);
     assert!(before >= 2); // ledger.started + ledger.stopped
     open_and_close(&s).unwrap();
-    assert_eq!(store_version(&s.path), 1);
+    assert_eq!(store_version(&s.path), 2);
     assert!(rows(&s.path) >= before + 2); // nothing lost; the new start and stop added
 
     // Refused, byte for byte unchanged: a newer version, an invalid version,
@@ -964,6 +1023,22 @@ fn schema_version_is_recorded_adopted_or_refused_without_changes() {
         "does not match schema",
     );
     refused(
+        "ledger, schema 1 with an extra object",
+        &|c| {
+            c.execute_batch("PRAGMA user_version = 1; DROP TABLE http_requests; CREATE TABLE extra (x INTEGER);")
+                .unwrap()
+        },
+        "objects differ",
+    );
+    refused(
+        "ledger, schema 2 without a trigger",
+        &|c| {
+            c.execute_batch("DROP TRIGGER http_requests_no_delete")
+                .unwrap()
+        },
+        "objects differ",
+    );
+    refused(
         "foreign database",
         &|c| {
             c.execute_batch("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO notes (body) VALUES ('keep me');").unwrap()
@@ -991,4 +1066,464 @@ fn release_builds_refuse_test_controls_before_touching_the_store() {
         !std::path::Path::new(&s.path).exists(),
         "no store file was created"
     );
+}
+
+// ---------------------------------------------------------------- HTTP request records
+
+/// Waits until `sql` (one integer) reaches `want`, reading the store alone.
+async fn wait_count(path: &std::path::Path, sql: &str, want: i64) -> i64 {
+    let mut got = -1;
+    for _ in 0..250 {
+        if let Ok(c) =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            && let Ok(n) = c.query_row(sql, [], |r| r.get::<_, i64>(0))
+        {
+            got = n;
+            if n >= want {
+                return n;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    got
+}
+
+// @lat: [[ledger#HTTP request records#Migration]]
+#[cfg(unix)]
+#[test]
+fn schema_1_stores_migrate_in_place_keeping_rows_and_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = settings(dir.path(), 16, 0);
+    prerelease_store(&s.path, 1);
+    set_mode(std::path::Path::new(&s.path), 0o644);
+    let events = dump(&s.path, "ledger_events");
+    let meta = dump(&s.path, "ledger_meta");
+    let l = Ledger::open(s.clone()).unwrap();
+    // While open: database, WAL and SHM are all owner-only.
+    for f in ["", "-wal", "-shm"] {
+        assert_eq!(
+            mode_of(std::path::Path::new(&format!("{}{f}", s.path))),
+            0o600,
+            "{f}"
+        );
+    }
+    l.shutdown();
+    drop(l);
+    assert_eq!(store_version(&s.path), 2);
+    // Every schema 1 row is still there, unchanged, before the new ones.
+    let after = dump(&s.path, "ledger_events");
+    assert_eq!(after[..events.len()], events[..]);
+    assert_eq!(dump(&s.path, "ledger_meta").len(), meta.len());
+    assert!(dump(&s.path, "http_requests").is_empty());
+    // Same objects as a store made fresh at schema 2.
+    let fresh = tempfile::tempdir().unwrap();
+    let f = settings(fresh.path(), 16, 0);
+    open_and_close(&f).unwrap();
+    assert_eq!(objects(&s.path), objects(&f.path));
+    // A second start finds schema 2 and changes nothing about it.
+    open_and_close(&s).unwrap();
+    assert_eq!(objects(&s.path), objects(&f.path));
+    assert_eq!(mode_of(std::path::Path::new(&s.path)), 0o600);
+}
+
+/// A record as the request log writes it, for direct ledger tests.
+fn record(
+    request_id: &str,
+    org: Option<&str>,
+    caller: Option<&str>,
+) -> amoeba::metering::request_log::Record {
+    use amoeba::metering::request_log::{IdSource, Outcome, Record};
+    Record {
+        request_id: request_id.into(),
+        client_request_id: None,
+        request_id_source: IdSource::Amoeba,
+        at_ms: 1_765_000_000_000,
+        method: "POST".into(),
+        route: "hub",
+        caller: caller.map(str::to_string),
+        org: org.map(str::to_string),
+        services: vec!["stub".into()],
+        operation: None,
+        tools: vec!["echo".into()],
+        status: 200,
+        outcome: Outcome::Ok,
+        reason: None,
+        wake_ms: None,
+        upstream_ms: Some(3),
+        total_ms: 4,
+        calls: 1,
+        mcp_check: None,
+        mcp_replies: None,
+        ledger: None,
+    }
+}
+
+// @lat: [[ledger#HTTP request records#One row per record]]
+#[tokio::test]
+async fn request_records_are_stored_once_even_when_their_id_repeats() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = Ledger::open(settings(dir.path(), 64, 0)).unwrap();
+    let r = record("same-id", Some("org-a"), Some("alice"));
+    // The same record handed over twice: stored once.
+    assert_eq!(
+        l.record_request(1, &r, Some("alice".into()), None),
+        "queued"
+    );
+    assert_eq!(
+        l.record_request(1, &r, Some("alice".into()), None),
+        "queued"
+    );
+    // Another record with the same request ID (a trusted retry): its own row.
+    assert_eq!(
+        l.record_request(2, &r, Some("alice".into()), None),
+        "queued"
+    );
+    l.shutdown();
+    let status = l.admin_status();
+    assert_eq!(status["http_requests"]["committed"], 2);
+    assert_eq!(status["http_requests"]["duplicates_ignored"], 1);
+    // After the writer stopped, a record is dropped and says so.
+    assert_eq!(
+        l.record_request(3, &r, Some("alice".into()), None),
+        "writer_down"
+    );
+    assert_eq!(l.admin_status()["http_requests"]["dropped_writer_down"], 1);
+    let path = dir.path().join("ledger.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let (rows, ids): (i64, i64) = db
+        .query_row(
+            "SELECT count(*), count(DISTINCT record_seq) FROM http_requests WHERE request_id = 'same-id'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((rows, ids), (2, 2));
+    assert!(
+        db.execute("DELETE FROM http_requests", []).is_err(),
+        "append-only"
+    );
+    assert!(
+        db.execute("UPDATE http_requests SET outcome = 'x'", [])
+            .is_err(),
+        "append-only"
+    );
+}
+
+// @lat: [[ledger#HTTP request records#Reading and isolation]]
+#[tokio::test]
+async fn stored_requests_are_read_per_owner_and_tenant() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = Ledger::open(settings(dir.path(), 64, 0)).unwrap();
+    let rows = [
+        ("a1", Some("org-a"), Some("alice")),
+        ("a2", Some("org-a"), Some("bob")),
+        ("b1", Some("org-b"), Some("carol")),
+        ("anon", None, None),
+    ];
+    for (n, (id, org, sub)) in rows.iter().enumerate() {
+        let r = record(id, *org, *sub);
+        assert_eq!(
+            l.record_request(n as u64 + 1, &r, sub.map(str::to_string), None),
+            "queued"
+        );
+    }
+    l.shutdown();
+    let claims = |sub: &str, org: Option<&str>| amoeba::auth::Claims {
+        sub: sub.into(),
+        org_id: org.map(str::to_string),
+        ..Default::default()
+    };
+    let ids = |page: Value| -> Vec<String> {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["request_id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let read = |c: &amoeba::auth::Claims, admin, anon| {
+        ids(l.read_requests(c, admin, anon, 0, 50).unwrap())
+    };
+    let alice = claims("alice", Some("org-a"));
+    assert_eq!(read(&alice, false, false), ["a1"]);
+    assert_eq!(
+        read(&alice, false, true),
+        ["a1"],
+        "no unattributed rows for a user"
+    );
+    let admin_a = claims("root", Some("org-a"));
+    assert_eq!(read(&admin_a, true, false), ["a1", "a2"]);
+    assert_eq!(read(&admin_a, true, true), ["a1", "a2", "anon"]);
+    let admin_b = claims("root", Some("org-b"));
+    assert_eq!(read(&admin_b, true, false), ["b1"]);
+    assert!(
+        read(&claims("x", None), true, true).is_empty(),
+        "no org, nothing"
+    );
+    // Keyset pages: complete, no duplicates.
+    let first = l.read_requests(&admin_a, true, true, 0, 2).unwrap();
+    let after = first["next_after"].as_i64().unwrap();
+    let second = l.read_requests(&admin_a, true, true, after, 2).unwrap();
+    assert_eq!(ids(first), ["a1", "a2"]);
+    assert_eq!(ids(second.clone()), ["anon"]);
+    assert!(second["next_after"].is_null());
+}
+
+// @lat: [[ledger#HTTP request records#Recorded at the gateway]]
+#[tokio::test]
+async fn hub_requests_and_refusals_are_stored_beside_their_tool_events() {
+    let gw = spawn(Some((1024, 0))).await;
+    let alice = gw.use_token("alice", "org-a", &["user"]);
+    let call = gw.call(&alice.token, None).await;
+    assert_eq!(call.ack(), "durable");
+    // No token: refused before any identity is known.
+    let res = reqwest::Client::new()
+        .post(gw.url(hub::HUB_PATH))
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 401);
+    let refused_id = res.headers()["x-request-id"].to_str().unwrap().to_string();
+    let path = gw.dir.path().join("ledger.sqlite");
+    assert_eq!(
+        wait_count(&path, "SELECT count(*) FROM http_requests", 2).await,
+        2
+    );
+    let records = gw.state.requests.recent();
+    assert!(
+        records.iter().all(|r| r.ledger == Some("queued")),
+        "{records:#?}"
+    );
+    let db =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    // The hub call: one request row and its tool event, joined by the ID.
+    let (route, outcome, check, sub, org, tool_kind, tool): (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+    ) = db
+        .query_row(
+            "SELECT h.route, h.outcome, h.mcp_check, h.sub, h.org_id, e.kind, e.tool
+             FROM http_requests h JOIN ledger_events e ON e.request_id = h.request_id
+             WHERE h.request_id = ?1",
+            [&call.request_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        (route.as_str(), outcome.as_str(), check.as_deref()),
+        ("hub", "ok", Some("checked"))
+    );
+    assert_eq!(
+        (sub.as_deref(), org.as_deref()),
+        (Some("alice"), Some("org-a"))
+    );
+    assert_eq!((tool_kind.as_str(), tool.as_str()), ("tool_call", "echo"));
+    // The refusal: stored with no identity at all, nothing invented.
+    let (status, outcome, reason, caller, sub, org): (i64, String, Option<String>, Option<String>, Option<String>, Option<String>) = db
+        .query_row(
+            "SELECT status, outcome, reason, caller, sub, org_id FROM http_requests WHERE request_id = ?1",
+            [&refused_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )
+        .unwrap();
+    assert_eq!((status, outcome.as_str()), (401, "rejected"));
+    assert_eq!(reason.as_deref(), Some("unauthorized"));
+    assert_eq!((caller, sub, org), (None, None, None));
+    // Not a work: request rows never join one.
+    let in_work: i64 = db
+        .query_row(
+            "SELECT count(*) FROM ledger_events WHERE request_id = ?1",
+            [&refused_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(in_work, 0);
+}
+
+// @lat: [[ledger#HTTP request records#Recorded at the gateway]]
+#[tokio::test]
+async fn stored_requests_survive_a_restart_and_hold_no_payloads() {
+    let gw = spawn(Some((1024, 0))).await;
+    let alice = gw.use_token("alice", "org-a", &["user"]);
+    gw.call(&alice.token, None).await;
+    gw.hub(
+        &alice.token,
+        json!({"name":"search_tools","arguments":{"query": QUERY_CANARY}}),
+        Some("caller-trace-1"),
+    )
+    .await;
+    let path = gw.dir.path().join("ledger.sqlite");
+    assert_eq!(
+        wait_count(&path, "SELECT count(*) FROM http_requests", 2).await,
+        2
+    );
+    let before = dump(path.to_str().unwrap(), "http_requests");
+    let ledger = gw.state.ledger.get().unwrap().clone();
+    ledger.shutdown();
+    // A new process: the rows are still there, unchanged, and the stop was clean.
+    let l = Ledger::open(settings(gw.dir.path(), 64, 0)).unwrap();
+    l.shutdown();
+    assert_eq!(dump(path.to_str().unwrap(), "http_requests"), before);
+    let recovered: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM ledger_events WHERE kind = 'ledger.recovered'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(recovered, 0);
+    assert!(
+        before.iter().any(|r| r.contains("caller-trace-1")),
+        "client_request_id kept"
+    );
+    let mut bytes = Vec::new();
+    for f in ["ledger.sqlite", "ledger.sqlite-wal", "ledger.sqlite-shm"] {
+        bytes.extend(std::fs::read(gw.dir.path().join(f)).unwrap_or_default());
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    for needle in [
+        ARG_CANARY,
+        QUERY_CANARY,
+        RESULT_CANARY,
+        alice.token.as_str(),
+        SECRET,
+    ] {
+        assert!(
+            !text.contains(needle),
+            "found a payload or secret in the store"
+        );
+    }
+}
+
+// @lat: [[ledger#HTTP request records#Drops and failures are counted]]
+#[tokio::test]
+async fn a_failed_commit_is_counted_and_written_as_a_request_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = Ledger::open(settings(dir.path(), 64, 0)).unwrap();
+    let path = dir.path().join("ledger.sqlite");
+    // Another writer makes the next insert fail (a stand-in for a disk error).
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_requests BEFORE INSERT ON http_requests
+             BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END;",
+        )
+        .unwrap();
+    let r = record("will-fail", Some("org-a"), Some("alice"));
+    assert_eq!(
+        l.record_request(1, &r, Some("alice".into()), None),
+        "queued"
+    );
+    for _ in 0..250 {
+        if l.admin_status()["http_requests"]["commit_failed"] == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(l.admin_status()["http_requests"]["commit_failed"], 1);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TRIGGER fail_requests")
+        .unwrap();
+    let ok = record("after", Some("org-a"), Some("alice"));
+    assert_eq!(
+        l.record_request(2, &ok, Some("alice".into()), None),
+        "queued"
+    );
+    l.shutdown();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let (gap, reason): (i64, String) = db
+        .query_row(
+            "SELECT gap_count, reason FROM ledger_events WHERE kind = 'ledger.request_gap'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((gap, reason.as_str()), (1, "commit_failed"));
+    let stored: Vec<String> = db
+        .prepare("SELECT request_id FROM http_requests")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(stored, ["after"]);
+    // Tool-call coverage is not touched by request gaps.
+    let tool_gaps: i64 = db
+        .query_row(
+            "SELECT count(*) FROM ledger_events WHERE kind = 'ledger.gap'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tool_gaps, 0);
+}
+
+// @lat: [[ledger#HTTP request records#Drops and failures are counted]]
+#[cfg(feature = "ledger-test-hooks")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_request_queue_drops_records_and_counts_every_one() {
+    let dir = tempfile::tempdir().unwrap();
+    // Capacity 4: at most 2 request records queued; the writer is slowed.
+    let l = Ledger::open(settings(dir.path(), 4, 300)).unwrap();
+    let mut queued = 0;
+    let mut dropped = 0;
+    for n in 0..20u64 {
+        let r = record(&format!("r{n}"), Some("org-a"), Some("alice"));
+        match l.record_request(n + 1, &r, Some("alice".into()), None) {
+            "queued" => queued += 1,
+            "queue_full" => dropped += 1,
+            other => panic!("{other}"),
+        }
+    }
+    assert!(dropped > 0, "the request share of the queue filled");
+    // Hub tool calls still have room: request records never take it all.
+    let alice = amoeba::auth::Claims {
+        sub: "alice".into(),
+        org_id: Some("org-a".into()),
+        kind: Some("use".into()),
+        jti: "j".into(),
+        ..Default::default()
+    };
+    let ev = amoeba::ledger::call_event(
+        l.ingress(),
+        &alice,
+        "call_tool",
+        &json!({"service":"stub","tool":"echo"}),
+        "ok",
+        None,
+    );
+    assert_ne!(l.record(ev).await.ack, "not_recorded");
+    l.shutdown();
+    let status = l.admin_status();
+    assert_eq!(status["http_requests"]["committed"], queued);
+    assert_eq!(status["http_requests"]["dropped_queue_full"], dropped);
+    let db = rusqlite::Connection::open(dir.path().join("ledger.sqlite")).unwrap();
+    let (rows, gaps): (i64, i64) = db
+        .query_row(
+            "SELECT (SELECT count(*) FROM http_requests),
+                    (SELECT coalesce(sum(gap_count), 0) FROM ledger_events WHERE kind = 'ledger.request_gap')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(rows + gaps, 20, "stored + counted drops = records");
 }

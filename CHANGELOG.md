@@ -20,6 +20,9 @@
 - **`GET /ledger?work_id=`** returns one work's events in pages to its owner or to an admin of the same organisation; any other work gets the same 404. Queue and instance counters are at `GET /admin/ledger/status` (admin only).
 - On Unix the store's files are kept at mode 0600 and links are refused; the schema is versioned with `PRAGMA user_version` (1), and newer or unknown stores are refused unchanged. Test-only controls exist only in builds with the `ledger-test-hooks` feature. New dependency: `rusqlite` (bundled SQLite).
 
+- Ledger schema 2: with `[ledger]` on, every request record is also stored in `http_requests`, through the same writer and bounded queue, without waiting. Schema 1 stores are migrated in place; drops and failed commits are counted (`/admin/ledger/status`, `ledger.request_gap`). Not readable over HTTP yet; no retention or pruning.
+- MCP replies read through `/v1` share a 32 MiB budget; past it a reply is passed on unread with `mcp_check` `over-budget`. A request cancelled while its token is checked is now recorded once.
+
 ## 0.2.0 — 2026-12-15
 
 Install any MCP server by name, safe upgrades with automatic rollback, sign in with company identity providers, 1-Click VM images, and benchmarks.
