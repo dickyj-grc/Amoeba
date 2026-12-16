@@ -10,6 +10,14 @@
 - **Approvals carry the ID.** The confirm-before-write approver gets `request_id` and, when deciding, `asked_request_id` (sealed into the request state); `GET /admin/flow` events carry both.
 - **One record per API request, refusals included**: who called, which services and MCP tools, the outcome (`ok`, `rejected` with the existing rejection reason, `app_error`, `mcp_error`, `error`), wake time, upstream time and total time. The newest 1,000 are kept in memory and each is logged as an `amoeba_request` JSON line; no headers, bodies, query strings, tool arguments or tokens are recorded. The `amoeba_usage_telemetry` line is unchanged apart from a new `request_id` field.
 
+### Work ledger
+
+- **An optional SQLite work ledger for hub `tools/call`**, off unless the config has a `[ledger]` table. SQLite is its only store: one writer thread, WAL and `synchronous=FULL`, and a bounded queue that never blocks the call. Each call gets one append-only row with the organisation, owner and credential from verified claims, the request IDs, service and tool names, and an outcome that tells calls the app answered from calls the gateway refused; arguments, queries, results and tokens are never stored.
+- **Work IDs.** A credential's calls within the idle gap form one work, keyed by organisation and owner; a new credential opens a new work that names its predecessor. Hub results carry `amoeba/ledger`, `amoeba/work_id` and `amoeba/work_resolution` in `_meta`, and the response an `x-amoeba-ledger` ack (`durable`, `pending` or `not_recorded`).
+- **Gaps stay visible**: every call is numbered before it is queued, refused calls are written as `ledger.gap` rows, and `ledger.stopped` / `ledger.recovered` mark clean and unclean stops, so a work's coverage can say `possibly_incomplete`.
+- **`GET /ledger?work_id=`** returns one work's events in pages to its owner or to an admin of the same organisation; any other work gets the same 404. Queue and instance counters are at `GET /admin/ledger/status` (admin only).
+- On Unix the store's files are kept at mode 0600 and links are refused; the schema is versioned with `PRAGMA user_version` (1), and newer or unknown stores are refused unchanged. Test-only controls exist only in builds with the `ledger-test-hooks` feature. New dependency: `rusqlite` (bundled SQLite).
+
 ## 0.2.0 — 2026-12-15
 
 Install any MCP server by name, safe upgrades with automatic rollback, sign in with company identity providers, 1-Click VM images, and benchmarks.

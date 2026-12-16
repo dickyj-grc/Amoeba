@@ -42,6 +42,8 @@ pub struct AppState {
     /// Amoeba's own OAuth authorization server, when `[oauth]` is enabled;
     /// set once at startup.
     pub oauth: std::sync::OnceLock<Arc<crate::oauth::OAuthServer>>,
+    /// The work ledger, when `[ledger]` is configured.
+    pub ledger: std::sync::OnceLock<Arc<crate::ledger::Ledger>>,
     /// `[[auth.providers]]`: sign-in with an identity provider and ID-JAG
     /// issuers; set once at startup.
     pub providers: std::sync::OnceLock<Arc<crate::auth::providers::Providers>>,
@@ -146,6 +148,7 @@ impl AppState {
             limits: Default::default(),
             authorization_servers: Default::default(),
             oauth: Default::default(),
+            ledger: Default::default(),
             providers: Default::default(),
             tasks: Arc::new(crate::lifecycle::tasks::TaskTracker::persistent(
                 config_dir.join("open_tasks.json"),

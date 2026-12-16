@@ -235,6 +235,8 @@ pub async fn handle(
         Err(error) => return error.into_response(&id),
     };
     let params = message.get("params").cloned().unwrap_or(json!({}));
+    // What the work ledger said about this call, if on.
+    let mut ledger_ack: Option<crate::ledger::Ack> = None;
 
     let result = match method {
         "server/discover" => Ok(ctx.complete(
@@ -252,15 +254,20 @@ pub async fn handle(
             "instructions": INSTRUCTIONS
         })),
         "ping" if !ctx.is_modern() => Ok(json!({})),
-        "tools/list" => {
-            Ok(ctx.complete(&SERVER, json!({"tools": hub_tools()}), Some(STATIC_CACHE)))
-        }
+        "tools/list" => Ok(ctx.complete(
+            &SERVER,
+            json!({"tools": hub_tools_for(&state)}),
+            Some(STATIC_CACHE),
+        )),
         "tools/call" => {
             let name = params
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            // Numbered before anything else happens to the call, so a call that
+            // never reaches the ledger leaves a hole in `ingress_seq`.
+            let ingress = state.ledger.get().map(|l| l.ingress());
             // Only a risky call_tool asks for input (routing::confirm);
             // state the hub did not seal for this caller and call is refused.
             let binding = StateBinding::new(
@@ -269,7 +276,12 @@ pub async fn handle(
                 &json!([params.get("name"), params.get("arguments")]),
             );
             match mcp_protocol::verified_retry(&state.mcp_state, &binding, &params) {
-                Err(error) => Err(error),
+                Err(error) => {
+                    ledger_ack =
+                        note_in_ledger(&state, ingress, &claims, name, &args, None, Err(&error))
+                            .await;
+                    Err(error)
+                }
                 Ok((retry, sealed)) => {
                     let attempt = confirm::Attempt {
                         ctx: &ctx,
@@ -277,14 +289,36 @@ pub async fn handle(
                         retry: &retry,
                         sealed: sealed.as_ref(),
                     };
-                    match name {
+                    let mut answered = None;
+                    let outcome = match name {
                         "search_tools" => Ok(search_tools(&state, &claims, &args)),
-                        "call_tool" => call_tool(&state, &claims, peer, &args, &attempt).await,
+                        // Scoped so the ledger knows whether the app itself answered.
+                        "call_tool" => {
+                            let (out, seen) = crate::ledger::upstream::observe(call_tool(
+                                &state, &claims, peer, &args, &attempt,
+                            ))
+                            .await;
+                            answered = seen;
+                            out
+                        }
                         _ => Err(RpcError::new(-32602, format!("unknown tool '{name}'"))),
-                    }
+                    };
+                    ledger_ack = note_in_ledger(
+                        &state,
+                        ingress,
+                        &claims,
+                        name,
+                        &args,
+                        answered,
+                        outcome.as_ref(),
+                    )
+                    .await;
                     // The agent sees which request ran its call (request_log).
-                    .map(|mut result| {
+                    outcome.map(|mut result| {
                         crate::metering::request_log::add_ids_to_result(&mut result);
+                        if let Some(ack) = &ledger_ack {
+                            ack.add_to_result(&mut result);
+                        }
                         ctx.complete(&SERVER, result, None)
                     })
                 }
@@ -292,10 +326,67 @@ pub async fn handle(
         }
         _ => Err(RpcError::method_not_found(&ctx, method)),
     };
-    match result {
+    let mut response = match result {
         Ok(value) => mcp_protocol::result_response(&id, value),
         Err(error) => error.into_response(&id),
+    };
+    if let Some(ack) = ledger_ack {
+        response.headers_mut().insert(
+            header::HeaderName::from_static("x-amoeba-ledger"),
+            header::HeaderValue::from_static(ack.header_value()),
+        );
     }
+    response
+}
+
+/// Records one hub `tools/call` in the work ledger and waits briefly for
+/// its commit. Only names and the outcome are kept: never the arguments, the
+/// result, the query or the token.
+async fn note_in_ledger(
+    state: &AppState,
+    ingress: Option<u64>,
+    claims: &Claims,
+    name: &str,
+    args: &Value,
+    answered: Option<&'static str>,
+    outcome: Result<&Value, &RpcError>,
+) -> Option<crate::ledger::Ack> {
+    let ledger = state.ledger.get()?;
+    // `ok` and `tool_error` only when the app itself answered the tools/call;
+    // a result the gateway made up (unknown service, app down, refused) is
+    // , never a witnessed call.
+    let (kind, reason) = match outcome {
+        Err(e) => ("rpc_error", Some(e.code.to_string())),
+        Ok(_) if name == "search_tools" => ("ok", Some("hub_local".to_string())),
+        Ok(_) if answered == Some("rpc_error") => ("upstream_rpc_error", None),
+        Ok(v) if answered == Some("result") => {
+            if v.get("isError") == Some(&Value::Bool(true)) {
+                ("tool_error", None)
+            } else {
+                ("ok", None)
+            }
+        }
+        Ok(_) => ("gateway_refused", None),
+    };
+    let event = crate::ledger::call_event(ingress?, claims, name, args, kind, reason);
+    Some(ledger.record(event).await)
+}
+
+/// The hub's tools; with the ledger on, `call_tool` also takes `work_id`.
+fn hub_tools_for(state: &AppState) -> Value {
+    let mut tools = hub_tools();
+    if state.ledger.get().is_some()
+        && let Some(call) = tools
+            .as_array_mut()
+            .and_then(|t| t.iter_mut().find(|t| t["name"] == "call_tool"))
+        && let Some(props) = call["inputSchema"]["properties"].as_object_mut()
+    {
+        props.insert(
+            "work_id".into(),
+            json!({"type": "string", "description": "Optional. The Work ID (amoeba/work_id) to record this call under, or \"new\" to open one. Never sent to the app."}),
+        );
+    }
+    tools
 }
 
 fn capabilities() -> Value {
@@ -548,12 +639,14 @@ async fn run_tool_inner(
     .await
     {
         Ok((Some(reply), _)) => Ok(if let Some(result) = reply.get("result") {
+            crate::ledger::upstream::mark("result");
             result.clone()
         } else {
             let message = reply
                 .pointer("/error/message")
                 .and_then(Value::as_str)
                 .unwrap_or("the tool call failed");
+            crate::ledger::upstream::mark("rpc_error");
             tool_text(format!("{service} / {tool}: {message}"), true)
         }),
         Ok((None, _)) => Ok(tool_text(format!("'{service}' sent no answer"), true)),
