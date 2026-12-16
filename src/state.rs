@@ -57,6 +57,9 @@ pub struct AppState {
     /// Seals the `requestState` of MCP multi round-trip requests on `/mcp`
     /// and `/mcp/hub` ([`crate::routing::mcp_protocol`]).
     pub mcp_state: crate::routing::mcp_protocol::StateSigner,
+    /// The most recent external requests, one record each
+    /// ([`crate::metering::request_log`]).
+    pub requests: crate::metering::request_log::RequestLog,
     /// What each user's agent session read recently, to stop a call that
     /// would leak it ([`crate::routing::flow`]).
     pub flow: crate::routing::flow::FlowGuard,
@@ -150,6 +153,7 @@ impl AppState {
             tool_index: crate::apps::hub::ToolIndex::persistent(config_dir.join("tool_index.json")),
             installed_mcp: Default::default(),
             mcp_state: Default::default(),
+            requests: Default::default(),
             flow: Default::default(),
             confirm: Default::default(),
             package_sources: Default::default(),

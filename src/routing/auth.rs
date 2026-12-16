@@ -248,6 +248,7 @@ pub async fn issue_mcp_token(
             expires_at,
             sub: Some(claims.sub.clone()),
             kind: Some(kind.as_str().to_string()),
+            request_id_authority: false,
         })
         .await;
     Ok(Json(McpTokenResponse {

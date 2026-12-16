@@ -1109,3 +1109,102 @@ async fn a_deployer_changes_files_only_on_its_own_apps() {
     }
     std::fs::remove_file(&catalog).ok();
 }
+
+// @lat: [[gateway#Request records#Issuing a trusted token]]
+#[tokio::test]
+async fn only_an_admin_issues_a_token_that_sets_request_ids() {
+    // Its own folder: the issued-token list is kept next to the catalog.
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = dir.path().join("services.json");
+    let catalog = catalog.to_str().unwrap();
+    let app = build_app(catalog);
+    let admin = token_for("root", &["admin"]);
+    let bob = token_for("bob", &["deployer"]);
+    let res = app
+        .clone()
+        .oneshot(multipart_install_request(
+            Some(&bob),
+            &package_named("bob-app"),
+            r#"{"secrets": {"TOKEN": "x"}}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let issue = |bearer: &str, body: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/admin/apps/bob-app/token")
+            .header(AUTHORIZATION, format!("Bearer {bearer}"))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let engine = local_engine(JWT_SECRET);
+
+    // The deployer still gets an ordinary token for its own app...
+    let res = app.clone().oneshot(issue(&bob, "{}")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let plain = json_body(res).await;
+    assert!(plain.get("request_id_authority").is_none());
+    let claims = engine
+        .verify_token(plain["token"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert!(!claims.may_set_request_id());
+
+    // ...but not one that sets request IDs.
+    let res = app
+        .clone()
+        .oneshot(issue(&bob, r#"{"request_id_authority":true}"#))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // An admin can, and the token carries the signed claim.
+    let res = app
+        .clone()
+        .oneshot(issue(
+            &admin,
+            r#"{"request_id_authority":true,"label":"Workflow Service"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let trusted = json_body(res).await;
+    assert_eq!(trusted["request_id_authority"], true);
+    let claims = engine
+        .verify_token(trusted["token"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert!(claims.may_set_request_id());
+    assert_eq!(claims.kind.as_deref(), Some("service"));
+
+    // The label alone grants nothing: "Workflow Service" without the flag is ordinary.
+    let res = app
+        .clone()
+        .oneshot(issue(&admin, r#"{"label":"Workflow Service"}"#))
+        .await
+        .unwrap();
+    let labelled = json_body(res).await;
+    let claims = engine
+        .verify_token(labelled["token"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert!(!claims.may_set_request_id());
+
+    // The admin's token list shows which token holds the authority.
+    let res = app
+        .clone()
+        .oneshot(plain_request("GET", "/admin/apps/bob-app/tokens", &admin))
+        .await
+        .unwrap();
+    let list = json_body(res).await;
+    let marked: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["request_id_authority"] == true)
+        .map(|t| t["jti"].clone())
+        .collect();
+    assert_eq!(marked, [trusted["jti"].clone()]);
+}

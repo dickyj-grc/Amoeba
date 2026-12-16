@@ -19,6 +19,7 @@ pub fn emit_usage_telemetry(
         operation = %operation,
         status = %status,
         latency_ms = %latency_ms,
+        request_id = %super::request_log::current_request_id().unwrap_or_default(),
         "API execution processed"
     );
 }

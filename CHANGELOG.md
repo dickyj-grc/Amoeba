@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Request records and `x-request-id`
+
+- **Every response carries one `x-request-id`, and Amoeba makes it** (a UUID v4). A caller's own valid ID (1 to 128 letters, digits, `.`, `_`, `:` or `-`) cannot replace it: it is kept as `client_request_id` in the record, the log line and MCP replies. Apps receive Amoeba's ID on every call made for the request, including those `/mcp` and `/mcp/hub` make; a caller's raw `x-request-id` is no longer forwarded, and an app's own no longer reaches the client.
+- **Trusted services set the main ID.** `POST /admin/apps/<name>/token` takes `"request_id_authority": true` (admins only) and signs it into the service token; such a token's valid `x-request-id` becomes the main ID. The token list shows which tokens hold it.
+- **Agents see the ID in MCP replies too**: in a JSON-RPC error's `data` (`request_id`, `client_request_id`) on `/mcp` and the hub, and in the `_meta` of hub `tools/call` results (`amoeba/request_id`, `amoeba/client_request_id`).
+- **Approvals carry the ID.** The confirm-before-write approver gets `request_id` and, when deciding, `asked_request_id` (sealed into the request state); `GET /admin/flow` events carry both.
+- **One record per API request, refusals included**: who called, which services and MCP tools, the outcome (`ok`, `rejected` with the existing rejection reason, `app_error`, `mcp_error`, `error`), wake time, upstream time and total time. The newest 1,000 are kept in memory and each is logged as an `amoeba_request` JSON line; no headers, bodies, query strings, tool arguments or tokens are recorded. The `amoeba_usage_telemetry` line is unchanged apart from a new `request_id` field.
+
 ## 0.2.0 — 2026-12-15
 
 Install any MCP server by name, safe upgrades with automatic rollback, sign in with company identity providers, 1-Click VM images, and benchmarks.

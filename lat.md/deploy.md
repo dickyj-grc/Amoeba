@@ -65,7 +65,7 @@ The console's token dialog issues a scoped JWT (role `mcp:<service>`) for one se
 
 ### Lifetime, list and revoke
 
-`POST /admin/apps/<name>/token` takes `ttl_seconds` (1 minute to 366 days, default 1 hour), a `label` and `org_id` ([[src/routing/apps_admin.rs#issue_service_token]]). The console defaults to 30 days because AI clients keep the token in their config.
+`POST /admin/apps/<name>/token` takes `ttl_seconds` (1 minute to 366 days, default 1 hour), a `label`, `org_id` and, from an admin only, `request_id_authority` ([[gateway#Request records#Issuing a trusted token]]) ([[src/routing/apps_admin.rs#issue_service_token]]). The console defaults to 30 days because AI clients keep the token in their config.
 
 `GET /admin/apps/<name>/tokens` lists unexpired tokens for the service, metadata only. `DELETE /admin/apps/<name>/tokens/<jti>` adds the `jti` to the persisted revocation list, so the token is rejected from then on ([[src/routing/apps_admin.rs#revoke_service_token]]).
 

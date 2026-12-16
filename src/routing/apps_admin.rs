@@ -535,6 +535,10 @@ pub struct ServiceTokenRequest {
     pub ttl_seconds: Option<u64>,
     /// Where the token is used, e.g. "Cursor on laptop". Shown in the list.
     pub label: Option<String>,
+    /// Lets the token set the main request ID with its `x-request-id`, for a
+    /// trusted workflow service. Only an admin may ask for it.
+    #[serde(default)]
+    pub request_id_authority: bool,
 }
 
 #[derive(Serialize)]
@@ -547,6 +551,8 @@ pub struct ServiceTokenResponse {
     pub label: String,
     /// Unix seconds.
     pub expires_at: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub request_id_authority: bool,
 }
 
 /// Checks the requested lifetime and label before anything is signed.
@@ -578,11 +584,22 @@ fn token_options(body: &ServiceTokenRequest) -> Result<(Duration, String), (Stat
 /// Mints a JWT whose only role is `mcp:<service>`. The service policy still
 /// has to grant that role; this does not widen access by itself. The token is
 /// returned once; only its metadata is recorded, for listing and revoking.
+///
+/// A deployer may issue a token for its own app, but only an admin may issue
+/// one with `request_id_authority`: that token decides the request IDs other
+/// systems correlate on.
 pub async fn issue_service_token(
     State(state): State<Arc<AppState>>,
     Path(app_name): Path<String>,
+    caller: axum::extract::Extension<crate::auth::Claims>,
     Json(body): Json<ServiceTokenRequest>,
 ) -> Result<Json<ServiceTokenResponse>, (StatusCode, String)> {
+    if body.request_id_authority && !crate::auth::middleware::has_admin_rights(&caller) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "only an admin may issue a token with request_id_authority".into(),
+        ));
+    }
     let manager = app_manager(&state);
     let service = manager.get_service(&app_name).map_err(map_manager_error)?;
     let (ttl, label) = token_options(&body)?;
@@ -591,12 +608,12 @@ pub async fn issue_service_token(
     let (token, claims) = state
         .jwt_engine
         // Marked `service`, so it can never mint a personal token.
-        .issue_personal_token(
+        .issue_service_token(
             &role,
             org_id.as_deref(),
             std::slice::from_ref(&role),
             ttl,
-            "service",
+            body.request_id_authority,
         )
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
 
@@ -613,6 +630,7 @@ pub async fn issue_service_token(
             expires_at,
             sub: None,
             kind: None,
+            request_id_authority: claims.request_id_authority,
         })
         .await;
 
@@ -624,6 +642,7 @@ pub async fn issue_service_token(
         jti: claims.jti,
         label,
         expires_at,
+        request_id_authority: claims.request_id_authority,
     }))
 }
 

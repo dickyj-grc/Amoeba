@@ -47,6 +47,7 @@ pub async fn unified_auth_middleware(
     if claims.resource.is_some() {
         return Err(StatusCode::UNAUTHORIZED);
     }
+    crate::metering::request_log::note_caller(&claims);
     req.extensions_mut().insert(claims);
     Ok(next.run(req).await)
 }

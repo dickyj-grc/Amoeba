@@ -344,6 +344,7 @@ async fn main() {
         .route("/register", post(oauth::register));
 
     let shutdown_state = app_state.clone();
+    let record_state = app_state.clone();
     // One MCP for every installed service. The handler checks the bearer
     // token itself, the same way the proxy does, because a service-scoped
     // token may list only the services it is allowed to call.
@@ -384,6 +385,12 @@ async fn main() {
     } else {
         app
     };
+    // Outermost: every response, the console's included, gets an
+    // `x-request-id`, and every API request one record (request_log).
+    let app = app.layer(middleware::from_fn_with_state(
+        record_state,
+        amoeba::metering::request_log::request_record,
+    ));
 
     let bind_addr = config.server.bind_addr;
     let listener = bind_or_exit(&bind_addr).await;

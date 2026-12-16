@@ -198,6 +198,7 @@ pub async fn handle(
         Ok(claims) => claims,
         Err(_) => return unauthorized(&state, &headers, None),
     };
+    crate::metering::request_log::note_caller(&claims);
     // An OAuth token works here only when it was issued for the hub.
     if let Some(aud) = &claims.resource
         && *aud != hub_resource(&state, &headers)
@@ -281,7 +282,11 @@ pub async fn handle(
                         "call_tool" => call_tool(&state, &claims, peer, &args, &attempt).await,
                         _ => Err(RpcError::new(-32602, format!("unknown tool '{name}'"))),
                     }
-                    .map(|result| ctx.complete(&SERVER, result, None))
+                    // The agent sees which request ran its call (request_log).
+                    .map(|mut result| {
+                        crate::metering::request_log::add_ids_to_result(&mut result);
+                        ctx.complete(&SERVER, result, None)
+                    })
                 }
             }
         }

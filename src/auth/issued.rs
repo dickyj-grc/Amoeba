@@ -31,6 +31,11 @@ pub struct IssuedToken {
     /// A personal token's kind: `use`, `deploy` or `admin`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// A service token that sets the main request ID
+    /// ([`crate::auth::Claims::may_set_request_id`]), shown so an admin can
+    /// see and revoke it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub request_id_authority: bool,
 }
 
 impl IssuedToken {
@@ -203,6 +208,7 @@ mod tests {
             expires_at,
             sub: None,
             kind: None,
+            request_id_authority: false,
         }
     }
 

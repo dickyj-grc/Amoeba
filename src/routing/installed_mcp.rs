@@ -234,6 +234,7 @@ pub async fn mcp_handler(
             Ok(claims) => claims,
             Err(status) => return status_response(status),
         };
+    crate::metering::request_log::note_caller(&claims);
     let auth = headers
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
