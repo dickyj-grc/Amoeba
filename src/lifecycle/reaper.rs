@@ -21,7 +21,8 @@ pub fn spawn_reaper_thread(state: Arc<AppState>) {
             let drivers = state.drivers.load();
             let now = now_unix();
 
-            for (name, service) in &catalog.services {
+            for (name, service_cfg) in &catalog.services {
+                let service = service_cfg;
                 let Some(cooldown) = service.placement.cooldown_seconds else {
                     continue;
                 };
@@ -57,16 +58,67 @@ pub fn spawn_reaper_thread(state: Arc<AppState>) {
                     // is retried on the next sweep.
                     let runtime = runtime.clone();
                     let service = name.clone();
+                    let ledger = state.ledger.get().cloned();
+                    let orgs: Vec<String> = crate::apps::manager::orgs_of(service_cfg)
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect();
                     stopping.spawn(name.clone(), async move {
-                        match driver.stop().await {
-                            Ok(()) => runtime.mark_stopped(),
-                            Err(e) => error!(service = %service, "failed to stop service: {e}"),
-                        }
+                        stop_recorded(ledger.as_ref(), &service, &orgs, "idle", || async {
+                            match driver.stop().await {
+                                Ok(()) => {
+                                    runtime.mark_stopped();
+                                    true
+                                }
+                                Err(e) => {
+                                    error!(service = %service, "failed to stop service: {e}");
+                                    false
+                                }
+                            }
+                        })
+                        .await;
                     });
                 }
             }
         }
     });
+}
+
+/// Stops an app with `stop` (true when it stopped) and records the stop
+/// as lifecycle events: `requested`, then `completed` or `failed`, under
+/// one operation ID. A stop for `idle` is the app going to sleep; that is
+/// not a measure of memory or money saved.
+pub async fn stop_recorded<F, Fut>(
+    ledger: Option<&Arc<crate::ledger::Ledger>>,
+    app: &str,
+    orgs: &[String],
+    cause: &'static str,
+    stop: F,
+) -> bool
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    use crate::ledger::{LifecycleEvent, new_operation_id, note_lifecycle};
+    let orgs: Vec<&str> = orgs.iter().map(String::as_str).collect();
+    let op = new_operation_id();
+    let event = |phase| {
+        LifecycleEvent::new(app, &orgs, "app.stop", phase)
+            .op(&op)
+            .cause(cause)
+    };
+    note_lifecycle(ledger, event("requested"));
+    let began = std::time::Instant::now();
+    let stopped = stop().await;
+    note_lifecycle(
+        ledger,
+        if stopped {
+            event("completed").took(began.elapsed())
+        } else {
+            event("failed").reason("stop_failed").took(began.elapsed())
+        },
+    );
+    stopped
 }
 
 /// The services whose stop is still running, so a sweep never starts a

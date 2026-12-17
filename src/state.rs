@@ -340,7 +340,7 @@ impl AppState {
     fn spawn_initial_readiness_probes(state: Arc<Self>) {
         let names: Vec<String> = state.app_states.load().keys().cloned().collect();
         for name in names {
-            crate::apps::manager::spawn_readiness_probe(state.clone(), name);
+            crate::apps::manager::spawn_readiness_probe(state.clone(), name, "gateway_start");
         }
     }
 }

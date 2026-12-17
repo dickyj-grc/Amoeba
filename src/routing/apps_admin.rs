@@ -88,6 +88,7 @@ async fn install_package(
     values: InstallValues,
 ) -> Result<(StatusCode, Json<InstallResponse>), (StatusCode, String)> {
     let manager = app_manager(state);
+    let before = state.catalog.load();
     let manifest = manager
         .install(package, values)
         .await
@@ -95,9 +96,10 @@ async fn install_package(
 
     let app_name = manifest.service_name().to_string();
     reload_catalog(state);
+    note_catalog_change(state, &before, &app_name);
     let app_state = Arc::new(AppLifecycleState::installed());
     state.set_app_state(&app_name, app_state.clone());
-    spawn_readiness_probe(state.clone(), app_name.clone());
+    spawn_readiness_probe(state.clone(), app_name.clone(), "install");
 
     Ok((
         StatusCode::CREATED,
@@ -423,11 +425,29 @@ pub async fn uninstall_app(
     Path(app_name): Path<String>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     let manager = app_manager(&state);
+    let orgs: Vec<String> = state
+        .catalog
+        .load()
+        .services
+        .get(&app_name)
+        .map(|s| {
+            crate::apps::manager::orgs_of(s)
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
     manager
         .uninstall(&app_name)
         .await
         .map_err(map_manager_error)?;
     reload_catalog(&state);
+    let orgs: Vec<&str> = orgs.iter().map(String::as_str).collect();
+    crate::ledger::note_lifecycle(
+        state.ledger.get(),
+        crate::ledger::LifecycleEvent::new(&app_name, &orgs, "app.uninstall", "completed")
+            .cause("catalog_updated"),
+    );
 
     // Remove the lifecycle state so the app no longer appears ready.
     state.remove_app_state(&app_name);
@@ -503,6 +523,44 @@ pub async fn update_app_settings(
     Ok(Json(app_status(&state, app_name)))
 }
 
+/// Records what an install did to the catalog: a new app (`app.install`),
+/// a new version of the same app (`app.upgrade`, versions from the package
+/// manifests), or another app taking the name (`app.replace`). This is the
+/// catalog change only; the new version runs after the start and ready
+/// events that follow. There is no application rollback operation.
+fn note_catalog_change(
+    state: &AppState,
+    before: &crate::config::schema::ServiceCatalog,
+    app_name: &str,
+) {
+    let after = crate::config::watcher::load_catalog(&state.catalog_path).ok();
+    let Some(new) = after.as_ref().and_then(|c| c.services.get(app_name)) else {
+        return;
+    };
+    let orgs = crate::apps::manager::orgs_of(new);
+    let old = before.services.get(app_name);
+    let version = |s: &crate::config::schema::ServiceConfig| {
+        s.source.as_ref().and_then(|src| src.version.clone())
+    };
+    let same_app = old.is_some_and(|o| match (&o.source, &new.source) {
+        (Some(a), Some(b)) => a.same_app(b),
+        _ => false,
+    });
+    let kind = match (old, same_app) {
+        (None, _) => "app.install",
+        (Some(_), true) => "app.upgrade",
+        (Some(_), false) => "app.replace",
+    };
+    let from = old.and_then(version);
+    let to = version(new);
+    crate::ledger::note_lifecycle(
+        state.ledger.get(),
+        crate::ledger::LifecycleEvent::new(app_name, &orgs, kind, "completed")
+            .cause("catalog_updated")
+            .versions(from.as_deref(), to.as_deref()),
+    );
+}
+
 /// Stops the app's container, if running, so the next request starts it
 /// again (recreated, since its spec changed).
 async fn restart_on_next_request(state: &AppState, app_name: &str) {
@@ -514,11 +572,38 @@ async fn restart_on_next_request(state: &AppState, app_name: &str) {
     if runtime.is_running() == Some(false) {
         return;
     }
-    match driver.stop().await {
-        // The proxy starts a workload it knows is stopped on the next request.
-        Ok(()) => runtime.mark_stopped(),
-        Err(e) => tracing::warn!(app = %app_name, "settings saved but stop failed: {e}"),
-    }
+    let orgs: Vec<String> = state
+        .catalog
+        .load()
+        .services
+        .get(app_name)
+        .map(|s| {
+            crate::apps::manager::orgs_of(s)
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    crate::lifecycle::reaper::stop_recorded(
+        state.ledger.get(),
+        app_name,
+        &orgs,
+        "settings_changed",
+        || async {
+            match driver.stop().await {
+                // The proxy starts a workload it knows is stopped on the next request.
+                Ok(()) => {
+                    runtime.mark_stopped();
+                    true
+                }
+                Err(e) => {
+                    tracing::warn!(app = %app_name, "settings saved but stop failed: {e}");
+                    false
+                }
+            }
+        },
+    )
+    .await;
 }
 
 /// Default lifetime of a service token, kept short for one-off testing.

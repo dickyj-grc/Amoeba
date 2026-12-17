@@ -29,6 +29,12 @@
 //! not evidence of work, and its rows never join a work. No retention or
 //! pruning exists yet (production policy is undecided).
 //!
+//! Schema 3 adds `app_lifecycle_events`: what the gateway
+//! did to an app or saw happen to it (image pull, start, ready, wake, stop,
+//! catalog install or upgrade), through the same writer and queue. A
+//! lifecycle event is not evidence of work either, and it is not a measure
+//! of memory or money saved.
+//!
 //! Evidence gaps do not depend on the queue alone: every hub call gets an
 //! `ingress_seq` before it is queued (holes in the store are calls that were
 //! not recorded), refused calls are counted per `(org, sub)` outside the queue
@@ -59,7 +65,7 @@ pub const TEST_CLOCK_ENV: &str = "AMOEBA_LEDGER_TEST_CLOCK_OFFSET_MS";
 /// The schema this build writes, kept in `PRAGMA user_version`. A store with
 /// a higher version is refused untouched; a lower one is migrated forward
 /// in one transaction, step by step, never by dropping or recreating data.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 /// Mode of the database and of its `-wal` / `-shm` files (SQLite creates
 /// those with the database file's mode).
 pub const STORE_FILE_MODE: u32 = 0o600;
@@ -208,14 +214,154 @@ CREATE TRIGGER IF NOT EXISTS http_requests_no_delete BEFORE DELETE ON http_reque
     BEGIN SELECT RAISE(ABORT, 'http_requests is append-only'); END;
 "#;
 
+/// Schema 3 adds application lifecycle events, one row per transition the
+/// gateway requested, completed, failed or observed, and on request records
+/// the wake they waited on. `orgs` are the app's tenants when the event was
+/// written (JSON array; empty for an app shared by all). `request_id` is the
+/// request that started a wake, with its org kept beside it so another
+/// tenant never sees it. Names, phases, short reason codes and versions
+/// only: no image references, error text, environment, arguments or output.
+const SCHEMA_V3_ADD: &str = r#"
+CREATE TABLE IF NOT EXISTS app_lifecycle_events (
+    seq             INTEGER PRIMARY KEY,
+    instance_id     TEXT    NOT NULL,
+    instance_seq    INTEGER NOT NULL,
+    occurred_at_ms  INTEGER NOT NULL,
+    time_trust      TEXT    NOT NULL,
+    app             TEXT    NOT NULL,
+    orgs            TEXT    NOT NULL,
+    kind            TEXT    NOT NULL,
+    phase           TEXT    NOT NULL,
+    operation_id    TEXT,
+    cause           TEXT,
+    reason          TEXT,
+    duration_ms     INTEGER,
+    request_id      TEXT,
+    request_org     TEXT,
+    version_from    TEXT,
+    version_to      TEXT,
+    environment     TEXT    NOT NULL,
+    data_class      TEXT    NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_lifecycle_event ON app_lifecycle_events (instance_id, instance_seq);
+CREATE INDEX IF NOT EXISTS ix_lifecycle_app ON app_lifecycle_events (app, seq);
+CREATE INDEX IF NOT EXISTS ix_lifecycle_operation ON app_lifecycle_events (operation_id);
+CREATE TRIGGER IF NOT EXISTS app_lifecycle_events_no_update BEFORE UPDATE ON app_lifecycle_events
+    BEGIN SELECT RAISE(ABORT, 'app_lifecycle_events is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS app_lifecycle_events_no_delete BEFORE DELETE ON app_lifecycle_events
+    BEGIN SELECT RAISE(ABORT, 'app_lifecycle_events is append-only'); END;
+ALTER TABLE http_requests ADD COLUMN wake_id TEXT;
+ALTER TABLE http_requests ADD COLUMN wake_joined INTEGER;
+"#;
+
 /// The SQL that creates schema `version` from nothing, as this build knows
 /// it; `None` for a version it does not know. Public for migration tests.
 pub fn schema_sql(version: i64) -> Option<String> {
     match version {
         1 => Some(SCHEMA_V1.to_string()),
         2 => Some(format!("{SCHEMA_V1}{SCHEMA_V2_ADD}")),
+        3 => Some(format!("{SCHEMA_V1}{SCHEMA_V2_ADD}{SCHEMA_V3_ADD}")),
         _ => None,
     }
+}
+
+/// Lifecycle events may hold at most this share of the queue; with request
+/// records (half) that always leaves a quarter for hub tool calls.
+fn lifecycle_capacity(queue_capacity: usize) -> i64 {
+    (queue_capacity / 4).max(1) as i64
+}
+
+/// One application lifecycle transition, as the gateway saw it. Build it
+/// with [`LifecycleEvent::new`]; record it with [`note_lifecycle`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LifecycleEvent {
+    pub app: String,
+    pub orgs: Vec<String>,
+    /// `image.pull`, `app.prepare`, `app.start`, `app.ready`, `app.wake`,
+    /// `app.stop`, `app.observed_down`, `app.install`, `app.upgrade`,
+    /// `app.replace` or `app.uninstall`.
+    pub kind: &'static str,
+    /// `requested` (asked, outcome not known yet), `completed`, `failed`,
+    /// or `observed` (seen, not caused by the gateway).
+    pub phase: &'static str,
+    /// Ties the events of one operation (one prepare, wake or stop).
+    pub operation_id: Option<String>,
+    pub cause: Option<&'static str>,
+    pub reason: Option<&'static str>,
+    pub duration_ms: Option<u64>,
+    pub request_id: Option<String>,
+    pub request_org: Option<String>,
+    pub version_from: Option<String>,
+    pub version_to: Option<String>,
+}
+
+/// Versions are labels from a package manifest: kept short and printable.
+fn version_label(v: Option<&str>) -> Option<String> {
+    v.map(|v| {
+        v.chars()
+            .filter(|c| c.is_ascii_graphic())
+            .take(64)
+            .collect::<String>()
+    })
+    .filter(|v| !v.is_empty())
+}
+
+impl LifecycleEvent {
+    pub fn new(app: &str, orgs: &[&str], kind: &'static str, phase: &'static str) -> Self {
+        LifecycleEvent {
+            app: app.to_string(),
+            orgs: orgs.iter().map(|o| o.to_string()).collect(),
+            kind,
+            phase,
+            operation_id: None,
+            cause: None,
+            reason: None,
+            duration_ms: None,
+            request_id: None,
+            request_org: None,
+            version_from: None,
+            version_to: None,
+        }
+    }
+    pub fn op(mut self, id: &str) -> Self {
+        self.operation_id = Some(id.to_string());
+        self
+    }
+    pub fn cause(mut self, cause: &'static str) -> Self {
+        self.cause = Some(cause);
+        self
+    }
+    pub fn reason(mut self, reason: &'static str) -> Self {
+        self.reason = Some(reason);
+        self
+    }
+    pub fn took(mut self, d: Duration) -> Self {
+        self.duration_ms = Some(u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        self
+    }
+    pub fn request(mut self, id: Option<String>, org: Option<String>) -> Self {
+        self.request_id = id;
+        self.request_org = org;
+        self
+    }
+    pub fn versions(mut self, from: Option<&str>, to: Option<&str>) -> Self {
+        self.version_from = version_label(from);
+        self.version_to = version_label(to);
+        self
+    }
+}
+
+/// Records `event` when the ledger is on; does nothing when it is off.
+/// Never waits, so no start, stop or request is held for the store.
+pub fn note_lifecycle(ledger: Option<&Arc<Ledger>>, event: LifecycleEvent) {
+    if let Some(ledger) = ledger {
+        ledger.record_lifecycle(event);
+    }
+}
+
+/// A fresh ID for one lifecycle operation.
+pub fn new_operation_id() -> String {
+    uuid::Uuid::new_v4().to_string()
 }
 
 /// Request records may take at most this share of the queue, so a burst of
@@ -310,9 +456,18 @@ struct RequestSubmission {
     via: Option<String>,
 }
 
+/// One lifecycle event on its way to `app_lifecycle_events`.
+struct LifecycleSubmission {
+    instance_seq: u64,
+    occurred_at_ms: i64,
+    time_trust: &'static str,
+    event: LifecycleEvent,
+}
+
 enum Msg {
     Call(Box<Submission>),
     Request(Box<RequestSubmission>),
+    Lifecycle(Box<LifecycleSubmission>),
     Shutdown,
 }
 
@@ -437,6 +592,13 @@ struct Counters {
     requests_writer_down: AtomicU64,
     requests_commit_failed: AtomicU64,
     request_gap_rows: AtomicU64,
+    lifecycle_accepted: AtomicU64,
+    lifecycle_committed: AtomicU64,
+    lifecycle_duplicate: AtomicU64,
+    lifecycle_queue_full: AtomicU64,
+    lifecycle_writer_down: AtomicU64,
+    lifecycle_commit_failed: AtomicU64,
+    lifecycle_gap_rows: AtomicU64,
 }
 
 pub struct Ledger {
@@ -450,6 +612,9 @@ pub struct Ledger {
     gaps: Arc<Mutex<GapBook>>,
     request_gaps: Arc<Mutex<RequestGaps>>,
     requests_queued: Arc<AtomicI64>,
+    lifecycle_gaps: Arc<Mutex<RequestGaps>>,
+    lifecycle_queued: Arc<AtomicI64>,
+    lifecycle_seq: AtomicU64,
     counters: Arc<Counters>,
     readers: Mutex<Vec<Connection>>,
     writer: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -492,6 +657,8 @@ impl Ledger {
         let gaps = Arc::new(Mutex::new(GapBook::default()));
         let request_gaps = Arc::new(Mutex::new(RequestGaps::default()));
         let requests_queued = Arc::new(AtomicI64::new(0));
+        let lifecycle_gaps = Arc::new(Mutex::new(RequestGaps::default()));
+        let lifecycle_queued = Arc::new(AtomicI64::new(0));
         let counters = Arc::new(Counters::default());
         let ingress = Arc::new(AtomicU64::new(0));
         let writer = {
@@ -502,6 +669,8 @@ impl Ledger {
                 gaps: gaps.clone(),
                 request_gaps: request_gaps.clone(),
                 requests_queued: requests_queued.clone(),
+                lifecycle_gaps: lifecycle_gaps.clone(),
+                lifecycle_queued: lifecycle_queued.clone(),
                 counters: counters.clone(),
                 instance_id: instance_id.clone(),
                 ingress: ingress.clone(),
@@ -529,6 +698,9 @@ impl Ledger {
             gaps,
             request_gaps,
             requests_queued,
+            lifecycle_gaps,
+            lifecycle_queued,
+            lifecycle_seq: AtomicU64::new(0),
             counters,
             readers: Mutex::new(readers),
             writer: Mutex::new(Some(writer)),
@@ -678,6 +850,123 @@ impl Ledger {
         }
     }
 
+    /// Queues one lifecycle event without waiting. Returns `queued`
+    /// (pending until the writer commits it), or `queue_full` /
+    /// `writer_down` (dropped, counted as a `ledger.lifecycle_gap`).
+    pub fn record_lifecycle(&self, event: LifecycleEvent) -> &'static str {
+        let (occurred_at_ms, time_trust) = self.ledger_now();
+        let instance_seq = self.lifecycle_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let drop = |reason: &'static str, counter: &AtomicU64| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            lock(&self.lifecycle_gaps).add(reason, occurred_at_ms);
+            tracing::warn!(reason, "lifecycle event not recorded");
+            reason
+        };
+        let cap = lifecycle_capacity(self.settings.queue_capacity);
+        if self.lifecycle_queued.fetch_add(1, Ordering::SeqCst) >= cap {
+            self.lifecycle_queued.fetch_sub(1, Ordering::SeqCst);
+            return drop("queue_full", &self.counters.lifecycle_queue_full);
+        }
+        let msg = Msg::Lifecycle(Box::new(LifecycleSubmission {
+            instance_seq,
+            occurred_at_ms,
+            time_trust,
+            event,
+        }));
+        match self.tx.try_send(msg) {
+            Ok(()) => {
+                self.counters
+                    .lifecycle_accepted
+                    .fetch_add(1, Ordering::Relaxed);
+                "queued"
+            }
+            Err(e) => {
+                self.lifecycle_queued.fetch_sub(1, Ordering::SeqCst);
+                match e {
+                    TrySendError::Full(_) => {
+                        drop("queue_full", &self.counters.lifecycle_queue_full)
+                    }
+                    TrySendError::Disconnected(_) => {
+                        drop("writer_down", &self.counters.lifecycle_writer_down)
+                    }
+                }
+            }
+        }
+    }
+
+    /// One keyset page of stored lifecycle events for an admin of the org
+    /// in `claims`, optionally for one app. Not mounted on any route yet
+    /// (who may see which timeline is not decided yet). Only events of apps the
+    /// org is a tenant of are returned, plus, with `include_shared`, those of
+    /// apps shared by every org. A wake's `request_id` is only shown to the
+    /// org that sent the request. Non-admins and tokens without an org get
+    /// nothing.
+    pub fn read_lifecycle(
+        &self,
+        claims: &Claims,
+        is_admin: bool,
+        include_shared: bool,
+        app: Option<&str>,
+        after: i64,
+        limit: usize,
+    ) -> Result<Value, String> {
+        let org = match (is_admin, claims.org_id.clone()) {
+            (true, Some(org)) => org,
+            _ => return Ok(json!({"items": [], "next_after": null})),
+        };
+        let mut items = self
+            .with_reader(|conn| {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT seq, instance_id, instance_seq, occurred_at_ms, time_trust, app, orgs, kind,
+                            phase, operation_id, cause, reason, duration_ms, request_id, request_org,
+                            version_from, version_to
+                     FROM app_lifecycle_events
+                     WHERE seq > ?1 AND (?2 IS NULL OR app = ?2)
+                       AND (EXISTS (SELECT 1 FROM json_each(orgs) WHERE value = ?3)
+                            OR (?4 AND orgs = '[]'))
+                     ORDER BY seq LIMIT ?5",
+                )?;
+                stmt.query_map(
+                    params![after, app, org, include_shared, (limit + 1) as i64],
+                    |r| {
+                        let seq: i64 = r.get(0)?;
+                        let request_org: Option<String> = r.get(14)?;
+                        let same_org = request_org.as_deref() == Some(org.as_str());
+                        let request_id: Option<String> = r.get(13)?;
+                        Ok((
+                            seq,
+                            json!({
+                                "seq": seq, "instance_id": r.get::<_, String>(1)?,
+                                "instance_seq": r.get::<_, i64>(2)?,
+                                "occurred_at_ms": r.get::<_, i64>(3)?, "time_trust": r.get::<_, String>(4)?,
+                                "app": r.get::<_, String>(5)?,
+                                "orgs": serde_json::from_str::<Value>(&r.get::<_, String>(6)?).unwrap_or(Value::Null),
+                                "kind": r.get::<_, String>(7)?, "phase": r.get::<_, String>(8)?,
+                                "operation_id": r.get::<_, Option<String>>(9)?,
+                                "cause": r.get::<_, Option<String>>(10)?, "reason": r.get::<_, Option<String>>(11)?,
+                                "duration_ms": r.get::<_, Option<i64>>(12)?,
+                                "request_id": if same_org { request_id } else { None },
+                                "version_from": r.get::<_, Option<String>>(15)?,
+                                "version_to": r.get::<_, Option<String>>(16)?,
+                            }),
+                        ))
+                    },
+                )?
+                .collect::<rusqlite::Result<Vec<(i64, Value)>>>()
+            })
+            .map_err(|e| format!("ledger read: {e}"))?;
+        let next_after = if items.len() > limit {
+            items.truncate(limit);
+            items.last().map(|(s, _)| *s)
+        } else {
+            None
+        };
+        Ok(json!({
+            "items": items.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
+            "next_after": next_after,
+        }))
+    }
+
     /// One keyset page of stored HTTP request records for the caller in
     /// `claims`. Not mounted on any route yet: who may read which records is
     /// not decided yet. The org is always the token's; a
@@ -804,6 +1093,15 @@ impl Ledger {
                 "dropped_queue_full": g(&c.requests_queue_full), "dropped_writer_down": g(&c.requests_writer_down),
                 "commit_failed": g(&c.requests_commit_failed), "gap_rows_written": g(&c.request_gap_rows),
                 "dropped_not_yet_written": lock(&self.request_gaps).total(),
+            },
+            "lifecycle": {
+                "queued": self.lifecycle_queued.load(Ordering::SeqCst).max(0),
+                "capacity": lifecycle_capacity(self.settings.queue_capacity),
+                "accepted": g(&c.lifecycle_accepted), "committed": g(&c.lifecycle_committed),
+                "duplicates_ignored": g(&c.lifecycle_duplicate),
+                "dropped_queue_full": g(&c.lifecycle_queue_full), "dropped_writer_down": g(&c.lifecycle_writer_down),
+                "commit_failed": g(&c.lifecycle_commit_failed), "gap_rows_written": g(&c.lifecycle_gap_rows),
+                "dropped_not_yet_written": lock(&self.lifecycle_gaps).total(),
             },
             "durability": {"journal_mode": self.durability.0, "synchronous": self.durability.1},
             "scope": SCOPE,
@@ -994,7 +1292,7 @@ fn ensure_schema(conn: &Connection) -> Result<(), String> {
                 1
             }
         }
-        1 | SCHEMA_VERSION => {
+        1 | 2 | SCHEMA_VERSION => {
             check_shape(&tx, version).map_err(|d| {
                 format!(
                     "ledger: the store says schema {version} but its objects differ ({d}); \
@@ -1013,6 +1311,10 @@ fn ensure_schema(conn: &Connection) -> Result<(), String> {
     if from < 2 {
         tx.execute_batch(SCHEMA_V2_ADD).map_err(db_err)?;
         tracing::info!("ledger: schema 1 migrated to 2 (http_requests added)");
+    }
+    if from < 3 {
+        tx.execute_batch(SCHEMA_V3_ADD).map_err(db_err)?;
+        tracing::info!("ledger: schema 2 migrated to 3 (app_lifecycle_events added)");
     }
     if from != SCHEMA_VERSION || version != SCHEMA_VERSION {
         check_shape(&tx, SCHEMA_VERSION).map_err(|d| {
@@ -1404,16 +1706,29 @@ fn start_instance(
 }
 
 /// Puts one queued message where the writer handles it.
-fn sort(
-    m: Msg,
-    batch: &mut Vec<Submission>,
-    requests: &mut Vec<RequestSubmission>,
-    stopping: &mut bool,
-) {
+fn sort(m: Msg, batch: &mut Vec<Submission>, side: &mut Side, stopping: &mut bool) {
     match m {
         Msg::Call(s) => batch.push(*s),
-        Msg::Request(r) => requests.push(*r),
+        Msg::Request(r) => side.requests.push(*r),
+        Msg::Lifecycle(l) => side.lifecycle.push(*l),
         Msg::Shutdown => *stopping = true,
+    }
+}
+
+/// Request records and lifecycle events of one batch: written in the same
+/// transaction as the tool calls, kept apart from them.
+#[derive(Default)]
+struct Side {
+    requests: Vec<RequestSubmission>,
+    lifecycle: Vec<LifecycleSubmission>,
+}
+
+impl Side {
+    fn len(&self) -> usize {
+        self.requests.len() + self.lifecycle.len()
+    }
+    fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -1424,6 +1739,8 @@ struct Writer {
     gaps: Arc<Mutex<GapBook>>,
     request_gaps: Arc<Mutex<RequestGaps>>,
     requests_queued: Arc<AtomicI64>,
+    lifecycle_gaps: Arc<Mutex<RequestGaps>>,
+    lifecycle_queued: Arc<AtomicI64>,
     counters: Arc<Counters>,
     instance_id: String,
     ingress: Arc<AtomicU64>,
@@ -1438,46 +1755,39 @@ impl Writer {
         let mut stopping = false;
         while !stopping {
             let mut batch = Vec::new();
-            let mut requests = Vec::new();
+            let mut side = Side::default();
             match self.rx.recv_timeout(Duration::from_secs(1)) {
-                Ok(m) => sort(m, &mut batch, &mut requests, &mut stopping),
+                Ok(m) => sort(m, &mut batch, &mut side, &mut stopping),
                 Err(RecvTimeoutError::Timeout) => {}
                 // Every sender is gone without a Shutdown: not a clean stop,
                 // so the marker stays "0" and the next start records it.
                 Err(RecvTimeoutError::Disconnected) => {
-                    self.commit(batch, requests);
+                    self.commit(batch, side);
                     return;
                 }
             }
-            while batch.len() + requests.len() < MAX_BATCH {
+            while batch.len() + side.len() < MAX_BATCH {
                 match self.rx.try_recv() {
-                    Ok(m) => sort(m, &mut batch, &mut requests, &mut stopping),
+                    Ok(m) => sort(m, &mut batch, &mut side, &mut stopping),
                     Err(_) => break,
                 }
             }
-            if batch.is_empty()
-                && requests.is_empty()
-                && lock(&self.gaps).is_empty()
-                && lock(&self.request_gaps).0.is_empty()
-            {
+            if batch.is_empty() && side.is_empty() && self.no_gaps() {
                 continue;
             }
-            if self.writer_delay_ms > 0 && !(batch.is_empty() && requests.is_empty()) {
+            if self.writer_delay_ms > 0 && !(batch.is_empty() && side.is_empty()) {
                 std::thread::sleep(Duration::from_millis(self.writer_delay_ms));
             }
-            self.commit(batch, requests);
+            self.commit(batch, side);
         }
         // Anything queued after Shutdown is still written before the marker.
         let mut rest = Vec::new();
-        let mut rest_requests = Vec::new();
+        let mut rest_side = Side::default();
+        let mut ignored = false;
         for m in self.rx.try_iter() {
-            match m {
-                Msg::Call(s) => rest.push(*s),
-                Msg::Request(r) => rest_requests.push(*r),
-                Msg::Shutdown => {}
-            }
+            sort(m, &mut rest, &mut rest_side, &mut ignored);
         }
-        self.commit(rest, rest_requests);
+        self.commit(rest, rest_side);
         // The last ingress number issued: refused calls after the last stored
         // one are holes below this mark (a crash leaves no mark; the
         // ledger.recovered row covers that interval instead).
@@ -1502,11 +1812,7 @@ impl Writer {
         ) {
             tracing::error!(error = %e, "ledger stop marker not written");
         }
-        let clean = if lock(&self.gaps).is_empty() && lock(&self.request_gaps).0.is_empty() {
-            "1"
-        } else {
-            "0"
-        };
+        let clean = if self.no_gaps() { "1" } else { "0" };
         let _ = self.conn.execute(
             "UPDATE ledger_meta SET value = ?1 WHERE key = 'clean_shutdown'",
             params![clean],
@@ -1514,18 +1820,31 @@ impl Writer {
         let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
     }
 
-    fn commit(&mut self, batch: Vec<Submission>, requests: Vec<RequestSubmission>) {
+    /// No tool-call, request or lifecycle gap waits to be written.
+    fn no_gaps(&self) -> bool {
+        lock(&self.gaps).is_empty()
+            && lock(&self.request_gaps).0.is_empty()
+            && lock(&self.lifecycle_gaps).0.is_empty()
+    }
+
+    fn commit(&mut self, batch: Vec<Submission>, side: Side) {
         let gaps = std::mem::take(&mut *lock(&self.gaps));
         let request_gaps = std::mem::take(&mut *lock(&self.request_gaps));
-        if batch.is_empty() && gaps.is_empty() && requests.is_empty() && request_gaps.0.is_empty() {
+        let lifecycle_gaps = std::mem::take(&mut *lock(&self.lifecycle_gaps));
+        if batch.is_empty()
+            && gaps.is_empty()
+            && side.is_empty()
+            && request_gaps.0.is_empty()
+            && lifecycle_gaps.0.is_empty()
+        {
             return;
         }
         let result = commit_batch(
             &mut self.conn,
             &batch,
             &gaps,
-            &requests,
-            &request_gaps,
+            &side,
+            (&request_gaps, &lifecycle_gaps),
             &self.instance_id,
             &self.settings,
             self.clock_offset_ms,
@@ -1533,9 +1852,22 @@ impl Writer {
         self.counters.batches.fetch_add(1, Ordering::Relaxed);
         self.queued.fetch_sub(batch.len() as i64, Ordering::SeqCst);
         self.requests_queued
-            .fetch_sub(requests.len() as i64, Ordering::SeqCst);
+            .fetch_sub(side.requests.len() as i64, Ordering::SeqCst);
+        self.lifecycle_queued
+            .fetch_sub(side.lifecycle.len() as i64, Ordering::SeqCst);
+        let requests = &side.requests;
         match result {
-            Ok((done, inserted)) => {
+            Ok((done, inserted, lifecycle_inserted)) => {
+                self.counters
+                    .lifecycle_gap_rows
+                    .fetch_add(lifecycle_gaps.0.len() as u64, Ordering::Relaxed);
+                self.counters
+                    .lifecycle_committed
+                    .fetch_add(lifecycle_inserted, Ordering::Relaxed);
+                self.counters.lifecycle_duplicate.fetch_add(
+                    side.lifecycle.len() as u64 - lifecycle_inserted,
+                    Ordering::Relaxed,
+                );
                 let rows = gaps.by_owner.len() as u64 + u64::from(gaps.unattributed.is_some());
                 self.counters.gap_rows.fetch_add(rows, Ordering::Relaxed);
                 self.counters
@@ -1557,9 +1889,19 @@ impl Writer {
                 // becomes a gap of its owner, and every request record a request
                 // gap, written with the next commit.
                 {
+                    let mut life_book = lock(&self.lifecycle_gaps);
+                    life_book.merge(lifecycle_gaps);
+                    for l in &side.lifecycle {
+                        self.counters
+                            .lifecycle_commit_failed
+                            .fetch_add(1, Ordering::Relaxed);
+                        life_book.add("commit_failed", l.occurred_at_ms);
+                    }
+                }
+                {
                     let mut req_book = lock(&self.request_gaps);
                     req_book.merge(request_gaps);
-                    for r in &requests {
+                    for r in requests {
                         self.counters
                             .requests_commit_failed
                             .fetch_add(1, Ordering::Relaxed);
@@ -1589,12 +1931,12 @@ fn commit_batch(
     conn: &mut Connection,
     batch: &[Submission],
     gaps: &GapBook,
-    requests: &[RequestSubmission],
-    request_gaps: &RequestGaps,
+    side: &Side,
+    (request_gaps, lifecycle_gaps): (&RequestGaps, &RequestGaps),
     instance_id: &str,
     s: &LedgerSettings,
     offset: i64,
-) -> rusqlite::Result<(Vec<Committed>, u64)> {
+) -> rusqlite::Result<(Vec<Committed>, u64, u64)> {
     let tx = conn.transaction()?;
     let trust = if offset == 0 {
         "witnessed"
@@ -1674,27 +2016,74 @@ fn commit_batch(
             predecessor_work_id: predecessor,
         });
     }
-    for (reason, acc) in &request_gaps.0 {
-        insert_marker(
-            &tx,
-            "ledger.request_gap",
-            instance_id,
-            s,
-            now,
-            trust,
-            None,
-            None,
-            Some(reason),
-            Some(*acc),
-            None,
-        )?;
+    for (kind, book) in [
+        ("ledger.request_gap", request_gaps),
+        ("ledger.lifecycle_gap", lifecycle_gaps),
+    ] {
+        for (reason, acc) in &book.0 {
+            insert_marker(
+                &tx,
+                kind,
+                instance_id,
+                s,
+                now,
+                trust,
+                None,
+                None,
+                Some(reason),
+                Some(*acc),
+                None,
+            )?;
+        }
     }
     let mut inserted = 0u64;
-    for r in requests {
+    for r in &side.requests {
         inserted += insert_request(&tx, r, instance_id, s)? as u64;
     }
+    let mut lifecycle_inserted = 0u64;
+    for l in &side.lifecycle {
+        lifecycle_inserted += insert_lifecycle(&tx, l, instance_id, s)? as u64;
+    }
     tx.commit()?;
-    Ok((out, inserted))
+    Ok((out, inserted, lifecycle_inserted))
+}
+
+/// One `app_lifecycle_events` row; 0 when this `(instance_id,
+/// instance_seq)` is already stored, else 1.
+fn insert_lifecycle(
+    tx: &Connection,
+    l: &LifecycleSubmission,
+    instance_id: &str,
+    s: &LedgerSettings,
+) -> rusqlite::Result<usize> {
+    let e = &l.event;
+    tx.prepare_cached(
+        "INSERT INTO app_lifecycle_events (instance_id, instance_seq, occurred_at_ms, time_trust, app, orgs,
+            kind, phase, operation_id, cause, reason, duration_ms, request_id, request_org, version_from,
+            version_to, environment, data_class)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+         ON CONFLICT (instance_id, instance_seq) DO NOTHING",
+    )?
+    .execute(params![
+        instance_id,
+        as_i64(l.instance_seq),
+        l.occurred_at_ms,
+        l.time_trust,
+        e.app,
+        serde_json::to_string(&e.orgs).unwrap_or_else(|_| "[]".into()),
+        e.kind,
+        e.phase,
+        e.operation_id,
+        e.cause,
+        e.reason,
+        e.duration_ms.map(as_i64),
+        e.request_id,
+        e.request_org,
+        e.version_from,
+        e.version_to,
+        s.environment,
+        s.data_class,
+    ])
 }
 
 fn as_i64(v: u64) -> i64 {
@@ -1716,9 +2105,9 @@ fn insert_request(
         "INSERT INTO http_requests (instance_id, record_seq, request_id, client_request_id, request_id_source,
             occurred_at_ms, time_trust, method, route, caller, org_id, sub, via, services, operation, tools,
             status, outcome, reason, wake_ms, upstream_ms, total_ms, calls, mcp_check, mcp_batch, mcp_replies,
-            mcp_jsonrpc_errors, mcp_tool_errors, environment, data_class)
+            mcp_jsonrpc_errors, mcp_tool_errors, environment, data_class, wake_id, wake_joined)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,
-            ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
+            ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)
          ON CONFLICT (instance_id, record_seq) DO NOTHING",
     )?
     .execute(params![
@@ -1752,6 +2141,8 @@ fn insert_request(
         replies.map(|m| i64::from(m.tool_errors)),
         s.environment,
         s.data_class,
+        rec.wake_id,
+        rec.wake_joined.map(i64::from),
     ])
 }
 

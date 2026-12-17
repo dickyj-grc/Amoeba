@@ -10,7 +10,7 @@ use crate::auth::{delegation, identity};
 use crate::capacity::limiter::{fits_within_budget, sum_resource_usage};
 use crate::config::schema::ServiceConfig;
 use crate::lifecycle::container::{
-    COLD_START_RETRY_AFTER_SECS, ColdStart, ServiceRuntimeState, begin_or_join_start,
+    COLD_START_RETRY_AFTER_SECS, ColdStart, ServiceRuntimeState, begin_or_join_wake,
     cold_start_max_wait, is_occupying_capacity, now_unix, readiness_budget, wait_for_start,
     wait_until_ready,
 };
@@ -355,7 +355,11 @@ async fn proxy_request(
             // until the gateway restarts. This request still gets a 503.
             let last_error = app_state.snapshot().message.unwrap_or_default();
             let (reason, detail) = if app_state.claim_retry(RETRY_FAILED_APP_AFTER_SECS) {
-                crate::apps::manager::spawn_readiness_probe(state.clone(), service_name.clone());
+                crate::apps::manager::spawn_readiness_probe(
+                    state.clone(),
+                    service_name.clone(),
+                    "retry",
+                );
                 (
                     "app-not-ready",
                     format!(
@@ -708,16 +712,48 @@ async fn proxy_request(
         // finishes even if they all give up. No request waits longer than
         // `cold_start_max_wait()`; past that it gets a retryable 503, so a
         // tunnel or client deadline (OpenAI's tunnel: 120 s) is never hit.
-        let start = begin_or_join_start(&runtime, || {
+        // Only the request that begins the start records it (wake,
+        // driver start, readiness); requests that join it note its ID.
+        let orgs: Vec<String> = crate::apps::manager::orgs_of(service_cfg)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let (start, wake) = begin_or_join_wake(&runtime, |op| {
             let driver = state.drivers.load().get(&service_name).cloned();
             let runtime = runtime.clone();
             let service = service_name.clone();
             let static_host = service_cfg.upstream_host().to_string();
             let port = service_cfg.placement.port;
             let budget = readiness_budget(service_cfg.placement.startup_timeout_seconds);
+            let ledger = state.ledger.get().cloned();
+            let op = op.to_string();
+            let event = move |kind: &'static str, phase: &'static str| {
+                let orgs: Vec<&str> = orgs.iter().map(String::as_str).collect();
+                crate::ledger::LifecycleEvent::new(&service, &orgs, kind, phase)
+                    .op(&op)
+                    .cause("request")
+            };
+            let note = move |e: crate::ledger::LifecycleEvent| {
+                crate::ledger::note_lifecycle(ledger.as_ref(), e)
+            };
+            note(event("app.wake", "requested").request(
+                request_log::current_request_id(),
+                claims.as_ref().and_then(|c| c.org_id.clone()),
+            ));
+            let service = service_name.clone();
             async move {
+                let began = Instant::now();
                 if let Some(driver) = driver {
-                    match driver.ensure_started().await {
+                    note(event("app.start", "requested"));
+                    let starting = Instant::now();
+                    let started = driver.ensure_started().await;
+                    note(match &started {
+                        Ok(_) => event("app.start", "completed").took(starting.elapsed()),
+                        Err(_) => event("app.start", "failed")
+                            .reason("start_failed")
+                            .took(starting.elapsed()),
+                    });
+                    match started {
                         // Only apple-container reports a host here (a fresh IP
                         // on every start, no stable DNS name) -- cache it for
                         // this and future (warm) requests. Docker/Compose
@@ -730,20 +766,39 @@ async fn proxy_request(
                         Ok(None) => runtime.mark_running(),
                         Err(e) => {
                             error!(service = %service, "failed to start service: {e}");
+                            note(
+                                event("app.wake", "failed")
+                                    .reason("start_failed")
+                                    .took(began.elapsed()),
+                            );
                             return ColdStart::StartFailed(e.to_string());
                         }
                     }
                 }
                 let host = runtime.resolved_host().unwrap_or(static_host);
+                let waiting = Instant::now();
                 if wait_until_ready(&host, port, budget).await {
+                    note(event("app.ready", "completed").took(waiting.elapsed()));
+                    note(event("app.wake", "completed").took(began.elapsed()));
                     ColdStart::Ready
                 } else {
                     error!(service = %service, "service did not become ready in time");
+                    note(
+                        event("app.ready", "failed")
+                            .reason("not_ready")
+                            .took(waiting.elapsed()),
+                    );
+                    note(
+                        event("app.wake", "failed")
+                            .reason("not_ready")
+                            .took(began.elapsed()),
+                    );
                     ColdStart::NotReady
                 }
             }
             .boxed()
         });
+        request_log::note_wake_operation(&wake.operation_id, wake.joined);
 
         let waking = Instant::now();
         let started = wait_for_start(start, cold_start_max_wait()).await;
@@ -1005,6 +1060,17 @@ async fn proxy_request(
         {
             warn!(service = %service_name, "app did not answer ({e}); starting it again on the next request");
             runtime.mark_stopped();
+            let orgs = crate::apps::manager::orgs_of(service_cfg);
+            crate::ledger::note_lifecycle(
+                state.ledger.get(),
+                crate::ledger::LifecycleEvent::new(
+                    &service_name,
+                    &orgs,
+                    "app.observed_down",
+                    "observed",
+                )
+                .reason("connect_failed"),
+            );
             Ok(retry_later(
                 APP_RESTARTING,
                 format!(

@@ -447,6 +447,70 @@ mod tests {
         }
     }
 
+    /// Runs the upgrade against a real `/readyz` probe on a scripted
+    /// server; `old` answers the probes after a rollback.
+    fn upgrade_against(new: Vec<(u64, u16)>, old: Vec<(u64, u16)>) -> Outcome {
+        use super::shell::{HttpProbe, tests::scripted_server};
+        struct Probed {
+            fake: Fake,
+            new: HttpProbe,
+            old: HttpProbe,
+        }
+        impl Platform for Probed {
+            fn current(&mut self) -> Result<String, String> {
+                self.fake.current()
+            }
+            fn check_config(&mut self, t: &str) -> Result<(), String> {
+                self.fake.check_config(t)
+            }
+            fn backup(&mut self) -> Result<PathBuf, String> {
+                self.fake.backup()
+            }
+            fn switch(&mut self, t: &str) -> Result<(), String> {
+                self.fake.switch(t)
+            }
+            fn healthy(&mut self) -> bool {
+                if self.fake.running == "new" {
+                    self.new.check()
+                } else {
+                    self.old.check()
+                }
+            }
+            fn rollback(&mut self, b: &Path) -> Result<(), String> {
+                self.fake.rollback(b)
+            }
+            fn sleep(&mut self, d: Duration) {
+                self.fake.sleep(d)
+            }
+            fn note(&mut self, _: &str) {}
+        }
+        let mut p = Probed {
+            fake: Fake::default(),
+            new: HttpProbe::new(&scripted_server(new)).unwrap(),
+            old: HttpProbe::new(&scripted_server(old)).unwrap(),
+        };
+        run(&mut p, "0.2.1", wait()).unwrap()
+    }
+
+    #[test]
+    fn readiness_decides_the_upgrade() {
+        // Ready only after two not-ready answers: kept.
+        let out = upgrade_against(vec![(0, 503), (0, 503), (0, 200)], vec![(0, 200)]);
+        assert!(matches!(out, Outcome::Upgraded { .. }), "{out:?}");
+        // Process up but never ready (503 throughout): rolled back.
+        let out = upgrade_against(vec![(0, 503)], vec![(0, 200)]);
+        assert!(
+            matches!(out, Outcome::RolledBack { healthy: true, .. }),
+            "{out:?}"
+        );
+        // Not ready, and the old version not ready either after the rollback.
+        let out = upgrade_against(vec![(0, 503)], vec![(0, 503)]);
+        assert!(
+            matches!(out, Outcome::RolledBack { healthy: false, .. }),
+            "{out:?}"
+        );
+    }
+
     #[test]
     fn failed_rollback_names_the_backup() {
         let mut p = Fake {

@@ -317,6 +317,13 @@ pub struct Record {
     /// `writer_down` (dropped, counted as a `ledger.request_gap`). Absent
     /// when the ledger is off.
     pub ledger: Option<&'static str>,
+    /// The app wake (cold start) this request waited on, if any: the
+    /// `operation_id` of its lifecycle events. The last one when a request
+    /// woke several apps.
+    pub wake_id: Option<String>,
+    /// Whether the request joined a wake another request had started
+    /// (`false`: this request started it).
+    pub wake_joined: Option<bool>,
 }
 
 /// The outcome of one proxy call.
@@ -338,6 +345,8 @@ struct Facts {
     operation: Option<String>,
     tools: Vec<String>,
     wake_ms: Option<u64>,
+    wake_id: Option<String>,
+    wake_joined: Option<bool>,
     upstream_ms: Option<u64>,
     calls: u32,
     /// Whether the proxy call now running reached the app.
@@ -472,6 +481,16 @@ fn millis(since: Instant) -> u64 {
 pub fn note_wake(since: Instant) {
     let ms = millis(since);
     with_facts(|f| f.wake_ms = Some(f.wake_ms.unwrap_or(0).saturating_add(ms)));
+}
+
+/// Notes the wake (cold start operation) this request waited on, and
+/// whether it joined one another request started.
+pub fn note_wake_operation(operation_id: &str, joined: bool) {
+    let id = operation_id.to_string();
+    with_facts(|f| {
+        f.wake_id = Some(id);
+        f.wake_joined = Some(joined);
+    });
 }
 
 /// Adds time spent waiting for an app's response headers.
@@ -961,6 +980,8 @@ impl Recorder {
             outcome,
             reason,
             wake_ms: facts.wake_ms,
+            wake_id: facts.wake_id.clone(),
+            wake_joined: facts.wake_joined,
             upstream_ms: facts.upstream_ms,
             total_ms,
             calls: facts.calls,

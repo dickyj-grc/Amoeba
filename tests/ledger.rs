@@ -952,12 +952,12 @@ fn objects(path: &str) -> Vec<String> {
 // @lat: [[ledger#Schema version]]
 #[test]
 fn schema_version_is_recorded_adopted_or_refused_without_changes() {
-    // Fresh store: the current schema, 2.
+    // Fresh store: the current schema, 3.
     let dir = tempfile::tempdir().unwrap();
     let s = settings(dir.path(), 16, 0);
     open_and_close(&s).unwrap();
     assert_eq!(store_version(&s.path), amoeba::ledger::SCHEMA_VERSION);
-    assert_eq!(amoeba::ledger::SCHEMA_VERSION, 2);
+    assert_eq!(amoeba::ledger::SCHEMA_VERSION, 3);
 
     // A pre-release store (schema 1 objects, user_version 0, with rows) is
     // adopted and migrated, its rows kept.
@@ -974,7 +974,7 @@ fn schema_version_is_recorded_adopted_or_refused_without_changes() {
     let before = rows(&s.path);
     assert!(before >= 2); // ledger.started + ledger.stopped
     open_and_close(&s).unwrap();
-    assert_eq!(store_version(&s.path), 2);
+    assert_eq!(store_version(&s.path), 3);
     assert!(rows(&s.path) >= before + 2); // nothing lost; the new start and stop added
 
     // Refused, byte for byte unchanged: a newer version, an invalid version,
@@ -1031,7 +1031,7 @@ fn schema_version_is_recorded_adopted_or_refused_without_changes() {
         "objects differ",
     );
     refused(
-        "ledger, schema 2 without a trigger",
+        "ledger, current schema without a trigger",
         &|c| {
             c.execute_batch("DROP TRIGGER http_requests_no_delete")
                 .unwrap()
@@ -1109,13 +1109,13 @@ fn schema_1_stores_migrate_in_place_keeping_rows_and_modes() {
     }
     l.shutdown();
     drop(l);
-    assert_eq!(store_version(&s.path), 2);
+    assert_eq!(store_version(&s.path), 3);
     // Every schema 1 row is still there, unchanged, before the new ones.
     let after = dump(&s.path, "ledger_events");
     assert_eq!(after[..events.len()], events[..]);
     assert_eq!(dump(&s.path, "ledger_meta").len(), meta.len());
     assert!(dump(&s.path, "http_requests").is_empty());
-    // Same objects as a store made fresh at schema 2.
+    // Same objects as a store made fresh at the current schema.
     let fresh = tempfile::tempdir().unwrap();
     let f = settings(fresh.path(), 16, 0);
     open_and_close(&f).unwrap();
@@ -1155,6 +1155,8 @@ fn record(
         mcp_check: None,
         mcp_replies: None,
         ledger: None,
+        wake_id: None,
+        wake_joined: None,
     }
 }
 
@@ -1526,4 +1528,333 @@ async fn a_full_request_queue_drops_records_and_counts_every_one() {
         )
         .unwrap();
     assert_eq!(rows + gaps, 20, "stored + counted drops = records");
+}
+
+// ---------------------------------------------------------------- application lifecycle
+
+/// A schema 2 store as a schema 2 build wrote it: schema 2 SQL, a start and a clean
+/// stop, and one request record.
+fn v2_store(path: &str) {
+    prerelease_store(path, 0);
+    let c = rusqlite::Connection::open(path).unwrap();
+    c.execute_batch(
+        &amoeba::ledger::schema_sql(2)
+            .unwrap()
+            .replace(&amoeba::ledger::schema_sql(1).unwrap(), ""),
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO http_requests (instance_id, record_seq, request_id, request_id_source, occurred_at_ms,
+            time_trust, method, route, services, tools, status, outcome, total_ms, calls, environment, data_class)
+         VALUES ('v2-instance', 1, 'v2-request', 'amoeba', 1500, 'witnessed', 'GET', 'proxy', '[]', '[]', 200,
+            'ok', 3, 1, 'prerelease', 'synthetic_test')",
+        [],
+    )
+    .unwrap();
+    c.pragma_update(None, "user_version", 2).unwrap();
+}
+
+// @lat: [[ledger#Application lifecycle events#Migration from schema 2]]
+#[cfg(unix)]
+#[test]
+fn schema_2_stores_migrate_to_3_keeping_requests_and_tool_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = settings(dir.path(), 16, 0);
+    v2_store(&s.path);
+    set_mode(std::path::Path::new(&s.path), 0o644);
+    let events = dump(&s.path, "ledger_events");
+    let requests = dump(&s.path, "http_requests");
+    assert_eq!(requests.len(), 1);
+    let l = Ledger::open(s.clone()).unwrap();
+    for f in ["", "-wal", "-shm"] {
+        assert_eq!(
+            mode_of(std::path::Path::new(&format!("{}{f}", s.path))),
+            0o600,
+            "{f}"
+        );
+    }
+    l.shutdown();
+    drop(l);
+    assert_eq!(store_version(&s.path), 3);
+    assert_eq!(dump(&s.path, "ledger_events")[..events.len()], events[..]);
+    // The request row is kept; its new wake columns are empty.
+    let after = dump(&s.path, "http_requests");
+    assert_eq!(after.len(), 1);
+    assert!(
+        after[0].starts_with(&requests[0]),
+        "{} / {}",
+        after[0],
+        requests[0]
+    );
+    assert!(after[0].ends_with("|Null|Null"), "{}", after[0]);
+    assert!(dump(&s.path, "app_lifecycle_events").is_empty());
+    let fresh = tempfile::tempdir().unwrap();
+    let f = settings(fresh.path(), 16, 0);
+    open_and_close(&f).unwrap();
+    assert_eq!(objects(&s.path), objects(&f.path));
+    // A store that says 2 but already has schema 3 objects is refused as is.
+    let d = tempfile::tempdir().unwrap();
+    let s2 = settings(d.path(), 16, 0);
+    open_and_close(&s2).unwrap();
+    {
+        let c = rusqlite::Connection::open(&s2.path).unwrap();
+        c.pragma_update(None, "journal_mode", "DELETE").unwrap();
+        c.pragma_update(None, "user_version", 2).unwrap();
+    }
+    let bytes = std::fs::read(&s2.path).unwrap();
+    let e = open_and_close(&s2).unwrap_err();
+    assert!(
+        e.contains("objects differ") && e.contains("not changed"),
+        "{e}"
+    );
+    assert_eq!(std::fs::read(&s2.path).unwrap(), bytes);
+}
+
+fn lifecycle_rows(path: &std::path::Path) -> Vec<(String, String, Option<String>, Option<String>)> {
+    let c = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap();
+    let mut stmt = c
+        .prepare("SELECT app, kind || '/' || phase, operation_id, reason FROM app_lifecycle_events ORDER BY instance_id, instance_seq")
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+// @lat: [[ledger#Application lifecycle events#Stored once, in order]]
+#[test]
+fn lifecycle_events_keep_their_order_and_survive_a_restart() {
+    use amoeba::ledger::LifecycleEvent;
+    let dir = tempfile::tempdir().unwrap();
+    let l = Ledger::open(settings(dir.path(), 64, 0)).unwrap();
+    let steps = [
+        ("app.wake", "requested"),
+        ("app.start", "requested"),
+        ("app.start", "completed"),
+        ("app.ready", "completed"),
+        ("app.wake", "completed"),
+    ];
+    for (kind, phase) in steps {
+        assert_eq!(
+            l.record_lifecycle(LifecycleEvent::new("napper", &["org-a"], kind, phase).op("op-1")),
+            "queued"
+        );
+    }
+    l.shutdown();
+    drop(l);
+    let path = dir.path().join("ledger.sqlite");
+    let before = lifecycle_rows(&path);
+    let got: Vec<_> = before.iter().map(|r| r.1.as_str()).collect();
+    assert_eq!(
+        got,
+        [
+            "app.wake/requested",
+            "app.start/requested",
+            "app.start/completed",
+            "app.ready/completed",
+            "app.wake/completed"
+        ]
+    );
+    // A clean restart keeps them as they were.
+    let l = Ledger::open(settings(dir.path(), 64, 0)).unwrap();
+    l.shutdown();
+    assert_eq!(lifecycle_rows(&path), before);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let recovered: i64 = db
+        .query_row(
+            "SELECT count(*) FROM ledger_events WHERE kind = 'ledger.recovered'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(recovered, 0);
+    assert!(
+        db.execute("DELETE FROM app_lifecycle_events", []).is_err(),
+        "append-only"
+    );
+    assert!(
+        db.execute("UPDATE app_lifecycle_events SET phase = 'completed'", [])
+            .is_err(),
+        "append-only"
+    );
+}
+
+// @lat: [[ledger#Application lifecycle events#Reading and isolation]]
+#[test]
+fn lifecycle_events_are_read_per_tenant_and_hide_other_tenants_requests() {
+    use amoeba::ledger::LifecycleEvent;
+    let dir = tempfile::tempdir().unwrap();
+    let l = Ledger::open(settings(dir.path(), 64, 0)).unwrap();
+    l.record_lifecycle(
+        LifecycleEvent::new("a-app", &["org-a"], "app.wake", "requested")
+            .request(Some("req-a".into()), Some("org-a".into())),
+    );
+    l.record_lifecycle(
+        LifecycleEvent::new("b-app", &["org-b"], "app.wake", "requested")
+            .request(Some("req-b".into()), Some("org-b".into())),
+    );
+    l.record_lifecycle(
+        LifecycleEvent::new("shared", &[], "app.wake", "requested")
+            .request(Some("req-shared-b".into()), Some("org-b".into())),
+    );
+    l.shutdown();
+    let claims = |sub: &str, org: Option<&str>| amoeba::auth::Claims {
+        sub: sub.into(),
+        org_id: org.map(str::to_string),
+        ..Default::default()
+    };
+    let read = |c: &amoeba::auth::Claims, admin: bool, shared: bool| -> Vec<(String, Value)> {
+        l.read_lifecycle(c, admin, shared, None, 0, 50).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                (
+                    i["app"].as_str().unwrap().to_string(),
+                    i["request_id"].clone(),
+                )
+            })
+            .collect()
+    };
+    let admin_a = claims("root", Some("org-a"));
+    assert_eq!(
+        read(&admin_a, true, false),
+        [("a-app".into(), json!("req-a"))]
+    );
+    assert_eq!(
+        read(&admin_a, true, true),
+        [
+            ("a-app".into(), json!("req-a")),
+            ("shared".into(), Value::Null)
+        ],
+        "another tenant's request ID is hidden"
+    );
+    let admin_b = claims("root", Some("org-b"));
+    assert_eq!(
+        read(&admin_b, true, true),
+        [
+            ("b-app".into(), json!("req-b")),
+            ("shared".into(), json!("req-shared-b"))
+        ]
+    );
+    assert!(
+        read(&claims("alice", Some("org-a")), false, true).is_empty(),
+        "users get nothing"
+    );
+    assert!(
+        read(&claims("root", None), true, true).is_empty(),
+        "no org, nothing"
+    );
+    let one = l
+        .read_lifecycle(&admin_b, true, true, Some("b-app"), 0, 50)
+        .unwrap();
+    assert_eq!(one["items"].as_array().unwrap().len(), 1);
+}
+
+// @lat: [[ledger#Application lifecycle events#Drops and failures are counted]]
+#[test]
+fn a_failed_lifecycle_commit_is_counted_and_written_as_a_gap() {
+    use amoeba::ledger::LifecycleEvent;
+    let dir = tempfile::tempdir().unwrap();
+    let l = Ledger::open(settings(dir.path(), 64, 0)).unwrap();
+    let path = dir.path().join("ledger.sqlite");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_lifecycle BEFORE INSERT ON app_lifecycle_events
+             BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END;",
+        )
+        .unwrap();
+    l.record_lifecycle(LifecycleEvent::new("napper", &[], "app.stop", "requested"));
+    for _ in 0..250 {
+        if l.admin_status()["lifecycle"]["commit_failed"] == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(l.admin_status()["lifecycle"]["commit_failed"], 1);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TRIGGER fail_lifecycle")
+        .unwrap();
+    l.record_lifecycle(LifecycleEvent::new("napper", &[], "app.stop", "completed"));
+    l.shutdown();
+    assert_eq!(l.admin_status()["lifecycle"]["committed"], 1);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let (gap, reason): (i64, String) = db
+        .query_row(
+            "SELECT gap_count, reason FROM ledger_events WHERE kind = 'ledger.lifecycle_gap'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((gap, reason.as_str()), (1, "commit_failed"));
+    let phases: Vec<String> = lifecycle_rows(&path).into_iter().map(|r| r.1).collect();
+    assert_eq!(
+        phases,
+        ["app.stop/completed"],
+        "the failed one is a gap, not a row"
+    );
+    assert_eq!(
+        l.record_lifecycle(LifecycleEvent::new("napper", &[], "app.stop", "requested")),
+        "writer_down"
+    );
+}
+
+#[cfg(feature = "ledger-test-hooks")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lifecycle_events_cannot_crowd_out_tool_calls() {
+    use amoeba::ledger::LifecycleEvent;
+    let dir = tempfile::tempdir().unwrap();
+    // Capacity 8: at most 4 request records and 2 lifecycle events queued.
+    let l = Ledger::open(settings(dir.path(), 8, 300)).unwrap();
+    let mut queued = 0;
+    let mut dropped = 0;
+    for _ in 0..20 {
+        match l.record_lifecycle(LifecycleEvent::new("napper", &[], "app.wake", "requested")) {
+            "queued" => queued += 1,
+            "queue_full" => dropped += 1,
+            other => panic!("{other}"),
+        }
+    }
+    for n in 0..20u64 {
+        let r = record(&format!("r{n}"), Some("org-a"), Some("alice"));
+        l.record_request(n + 1, &r, Some("alice".into()), None);
+    }
+    assert!(dropped > 0, "the lifecycle share of the queue filled");
+    let alice = amoeba::auth::Claims {
+        sub: "alice".into(),
+        org_id: Some("org-a".into()),
+        kind: Some("use".into()),
+        jti: "j".into(),
+        ..Default::default()
+    };
+    let ev = amoeba::ledger::call_event(
+        l.ingress(),
+        &alice,
+        "call_tool",
+        &json!({"service":"stub","tool":"echo"}),
+        "ok",
+        None,
+    );
+    assert_ne!(
+        l.record(ev).await.ack,
+        "not_recorded",
+        "a tool call still has room"
+    );
+    l.shutdown();
+    let status = l.admin_status();
+    assert_eq!(status["lifecycle"]["committed"], queued);
+    assert_eq!(status["lifecycle"]["dropped_queue_full"], dropped);
+    let db = rusqlite::Connection::open(dir.path().join("ledger.sqlite")).unwrap();
+    let (rows, gaps): (i64, i64) = db
+        .query_row(
+            "SELECT (SELECT count(*) FROM app_lifecycle_events),
+                    (SELECT coalesce(sum(gap_count), 0) FROM ledger_events WHERE kind = 'ledger.lifecycle_gap')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(rows + gaps, 20, "stored + counted drops = events");
 }

@@ -21,6 +21,8 @@
 - On Unix the store's files are kept at mode 0600 and links are refused; the schema is versioned with `PRAGMA user_version` (1), and newer or unknown stores are refused unchanged. Test-only controls exist only in builds with the `ledger-test-hooks` feature. New dependency: `rusqlite` (bundled SQLite).
 
 - Ledger schema 2: with `[ledger]` on, every request record is also stored in `http_requests`, through the same writer and bounded queue, without waiting. Schema 1 stores are migrated in place; drops and failed commits are counted (`/admin/ledger/status`, `ledger.request_gap`). Not readable over HTTP yet; no retention or pruning.
+- Ledger schema 3: with `[ledger]` on, application lifecycle events are stored in `app_lifecycle_events`: image pulls, starts, readiness, wakes (one per shared start, naming the request that began it), stops and idle sleep, and app installs, upgrades and uninstalls; each request record notes the wake it waited on (`wake_id`, `wake_joined`). Only fixed reason words, no image names or output. Schema 2 stores are migrated in place. Not readable over HTTP yet. Applications have no rollback, so none is recorded.
+- `amoeba-admin upgrade` now waits for `/readyz` (ready to serve) instead of `/healthz` by default; `--health-url` still overrides it.
 - MCP replies read through `/v1` share a 32 MiB budget; past it a reply is passed on unread with `mcp_check` `over-budget`. A request cancelled while its token is checked is now recorded once.
 
 ## 0.2.0 — 2026-12-15

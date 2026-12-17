@@ -427,7 +427,7 @@ An OAuth client can use `<public_url>/mcp/hub` as its resource: one consent cove
 
 `/healthz` says the process answers; `/readyz` says it can serve. Both are unauthenticated and routed before the console fallback, for Docker, Compose and load balancers.
 
-[[src/routing/health.rs#healthz]] never looks at dependencies, so a Docker outage does not get the gateway restarted in a loop. [[src/routing/health.rs#readyz]] answers 200 only when the catalog file loads, JWKS keys are cached (JWKS mode), and the Docker Engine answers a ping within 3 seconds; otherwise 503 with each check in the body. The image's `HEALTHCHECK` and the Compose files probe `/healthz`; the nightly e2e waits on `/readyz`.
+[[src/routing/health.rs#healthz]] never looks at dependencies, so a Docker outage does not get the gateway restarted in a loop. [[src/routing/health.rs#readyz]] answers 200 only when the catalog file loads, JWKS keys are cached (JWKS mode), and the Docker Engine answers a ping within 3 seconds; otherwise 503 with each check in the body. The image's `HEALTHCHECK` and the Compose files probe `/healthz`; the nightly e2e and `amoeba-admin upgrade` wait on `/readyz` ([[ops#Upgrade#Readiness probe]]).
 
 ### Docker only when used
 
