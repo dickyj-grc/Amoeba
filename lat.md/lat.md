@@ -15,4 +15,5 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[database]] — The database service: approved tables and queries over PostgreSQL with per-role column masking, guardrails and MCP tools.
 - [[ops]] — Running a gateway for real: encrypted backup and restore of its state, and `amoeba-admin doctor`.
 - [[ledger]] — an optional append-only SQLite record of hub tool calls (SQLite only), grouped into works, with gaps, coverage, file protection and schema versioning.
+- [[activity]] — The console's Activity page and its admin read API over the ledger: requests, tool outcomes, wakes, lifecycle and recording gaps, per organisation.
 - [[conformance]] — The official MCP conformance suite in CI against `/mcp` and `/mcp/hub`: baseline, auth proxy, published results.

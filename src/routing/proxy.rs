@@ -627,11 +627,6 @@ async fn proxy_request(
     let previous_last_accessed = runtime.last_accessed_unix.load(Ordering::Relaxed);
     let previous_has_activated = runtime.has_activated.load(Ordering::Relaxed);
 
-    runtime.touch();
-    // Acquire the connection guard first; every early-return path below simply
-    // drops it, which decrements the counter automatically.
-    let guard = ConnGuard::acquire(runtime.clone());
-
     let was_already_occupying = is_occupying_capacity(
         service_cfg.placement.cooldown_seconds,
         previous_has_activated,
@@ -639,6 +634,21 @@ async fn proxy_request(
         previous_last_accessed,
         now,
     );
+    // Decided before this request touches the service, and announced before
+    // it does: a concurrent request that sees this one's touch (and so
+    // counts the service as occupying) also sees the start it is about to
+    // begin, and starts or joins it instead of forwarding to a workload that
+    // may not be up yet.
+    let needs_start = !was_already_occupying
+        || runtime.is_running() == Some(false)
+        || runtime.start_in_flight()
+        || runtime.start_pending();
+    let pending_start = needs_start.then(|| runtime.announce_start());
+
+    runtime.touch();
+    // Acquire the connection guard first; every early-return path below simply
+    // drops it, which decrements the counter automatically.
+    let guard = ConnGuard::acquire(runtime.clone());
 
     // A fresh activation: 5.5 gate against the machine's declared capacity
     // budget, then (Container Boot Check) make sure the driver has actually
@@ -648,7 +658,9 @@ async fn proxy_request(
     // restarted for a settings change.
     // A request that comes back while an earlier cold start still runs joins
     // that start.
-    if !was_already_occupying || runtime.is_running() == Some(false) || runtime.start_in_flight() {
+    if needs_start {
+        // Withdrawn when the cold start below ends, by any path.
+        let _pending_start = pending_start;
         let capacity_rejected = {
             let catalog = state.catalog.load();
             let runtimes = state.runtime_states.load();

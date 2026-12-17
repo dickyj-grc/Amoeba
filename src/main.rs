@@ -259,6 +259,22 @@ async fn main() {
             "/ledger/status",
             get(amoeba::routing::ledger_routes::admin_status),
         )
+        .route(
+            "/activity/requests",
+            get(amoeba::routing::ledger_routes::activity_requests),
+        )
+        .route(
+            "/activity/request",
+            get(amoeba::routing::ledger_routes::activity_request),
+        )
+        .route(
+            "/activity/lifecycle",
+            get(amoeba::routing::ledger_routes::activity_lifecycle),
+        )
+        .route(
+            "/activity/summary",
+            get(amoeba::routing::ledger_routes::activity_summary),
+        )
         .route("/oauth/connections", get(oauth::list_connections))
         .route(
             "/oauth/connections/:id",

@@ -55,6 +55,8 @@ use tokio::sync::oneshot;
 
 use crate::auth::Claims;
 
+pub mod activity;
+
 pub const SCOPE: &str = "hub_tools_call_only";
 const MAX_BATCH: usize = 256;
 /// Distinct `(org, sub)` keys kept for refused calls between two commits;
@@ -65,7 +67,7 @@ pub const TEST_CLOCK_ENV: &str = "AMOEBA_LEDGER_TEST_CLOCK_OFFSET_MS";
 /// The schema this build writes, kept in `PRAGMA user_version`. A store with
 /// a higher version is refused untouched; a lower one is migrated forward
 /// in one transaction, step by step, never by dropping or recreating data.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 /// Mode of the database and of its `-wal` / `-shm` files (SQLite creates
 /// those with the database file's mode).
 pub const STORE_FILE_MODE: u32 = 0o600;
@@ -254,6 +256,16 @@ ALTER TABLE http_requests ADD COLUMN wake_id TEXT;
 ALTER TABLE http_requests ADD COLUMN wake_joined INTEGER;
 "#;
 
+/// Schema 4 adds indexes only, for the Activity reads: a
+/// page of an organisation's request records or tool calls newest first, and
+/// a lookup by request ID. No table or row changes.
+const SCHEMA_V4_ADD: &str = r#"
+CREATE INDEX IF NOT EXISTS ix_requests_org_seq ON http_requests (org_id, seq);
+CREATE INDEX IF NOT EXISTS ix_events_kind_org_seq ON ledger_events (kind, org_id, seq);
+CREATE INDEX IF NOT EXISTS ix_events_request ON ledger_events (request_id);
+CREATE INDEX IF NOT EXISTS ix_lifecycle_request ON app_lifecycle_events (request_id);
+"#;
+
 /// The SQL that creates schema `version` from nothing, as this build knows
 /// it; `None` for a version it does not know. Public for migration tests.
 pub fn schema_sql(version: i64) -> Option<String> {
@@ -261,6 +273,9 @@ pub fn schema_sql(version: i64) -> Option<String> {
         1 => Some(SCHEMA_V1.to_string()),
         2 => Some(format!("{SCHEMA_V1}{SCHEMA_V2_ADD}")),
         3 => Some(format!("{SCHEMA_V1}{SCHEMA_V2_ADD}{SCHEMA_V3_ADD}")),
+        4 => Some(format!(
+            "{SCHEMA_V1}{SCHEMA_V2_ADD}{SCHEMA_V3_ADD}{SCHEMA_V4_ADD}"
+        )),
         _ => None,
     }
 }
@@ -1292,7 +1307,7 @@ fn ensure_schema(conn: &Connection) -> Result<(), String> {
                 1
             }
         }
-        1 | 2 | SCHEMA_VERSION => {
+        1..=SCHEMA_VERSION => {
             check_shape(&tx, version).map_err(|d| {
                 format!(
                     "ledger: the store says schema {version} but its objects differ ({d}); \
@@ -1315,6 +1330,10 @@ fn ensure_schema(conn: &Connection) -> Result<(), String> {
     if from < 3 {
         tx.execute_batch(SCHEMA_V3_ADD).map_err(db_err)?;
         tracing::info!("ledger: schema 2 migrated to 3 (app_lifecycle_events added)");
+    }
+    if from < 4 {
+        tx.execute_batch(SCHEMA_V4_ADD).map_err(db_err)?;
+        tracing::info!("ledger: schema 3 migrated to 4 (Activity read indexes added)");
     }
     if from != SCHEMA_VERSION || version != SCHEMA_VERSION {
         check_shape(&tx, SCHEMA_VERSION).map_err(|d| {

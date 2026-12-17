@@ -34,6 +34,20 @@ pub struct ServiceRuntimeState {
     starting: Mutex<Option<(ColdStartFuture, String)>>,
     /// Unix seconds when the cold start in `starting` began.
     start_began_unix: AtomicU64,
+    /// Requests that decided to start or join a cold start and have not
+    /// finished it yet. Raised before the request touches the service, so a
+    /// request that sees the service as just used also sees a start coming,
+    /// even before it is in `starting` (see [`Self::announce_start`]).
+    starts_pending: AtomicU64,
+}
+
+/// A request's announced cold start; withdrawn when dropped.
+pub struct PendingStart(Arc<ServiceRuntimeState>);
+
+impl Drop for PendingStart {
+    fn drop(&mut self) {
+        self.0.starts_pending.fetch_sub(1, Ordering::Release);
+    }
 }
 
 /// How a cold start (driver start, then the readiness wait) ended.
@@ -63,7 +77,25 @@ impl ServiceRuntimeState {
             run_state: AtomicU8::new(RUN_UNKNOWN),
             starting: Mutex::new(None),
             start_began_unix: AtomicU64::new(0),
+            starts_pending: AtomicU64::new(0),
         }
+    }
+
+    /// Announces that this request will start or join a cold start. Call it
+    /// before [`Self::touch`]: the release fence orders the announcement
+    /// before the touch, so [`Self::start_pending`] sees it in any request
+    /// that sees the touch.
+    pub fn announce_start(self: &Arc<Self>) -> PendingStart {
+        self.starts_pending.fetch_add(1, Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
+        PendingStart(self.clone())
+    }
+
+    /// Whether another request has announced a cold start it has not
+    /// finished. Call it after reading the activity counters.
+    pub fn start_pending(&self) -> bool {
+        std::sync::atomic::fence(Ordering::Acquire);
+        self.starts_pending.load(Ordering::Relaxed) > 0
     }
 
     /// Whether a cold start is running right now.

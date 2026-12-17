@@ -399,6 +399,14 @@ The console shows a start in flight as "Starting 1:23 of 10:00", not "Idle". The
 
 The start keeps running after the capped request gives up, so the retry finds the app ready, and no second container is created.
 
+### Concurrent first requests start or join
+
+Concurrent first requests to a scale-to-zero app whose run state is unknown all start or join one wake; none is forwarded to an app that may not be up yet.
+
+A request counts as occupying capacity as soon as it touches the app, before its wake begins. A second request in that window used to skip the cold start, find nothing listening and get 503 `app-restarting`: 1 to 12 of 192 such requests in the code before this fix.
+
+[[src/routing/proxy.rs#proxy_handler]] now decides whether a request needs a start before it touches the app, and announces that start first ([[src/lifecycle/container.rs#ServiceRuntimeState#announce_start]]). A request that sees the touch also sees the announcement ([[src/lifecycle/container.rs#ServiceRuntimeState#start_pending]]) and starts or joins; the announcement is withdrawn when the start ends. The other start rules are unchanged.
+
 ## Task-aware scale-to-zero
 
 The reaper never stops an MCP app while one of its tasks is running or a finished task's result is uncollected, so idle costs nothing and no task is dropped.

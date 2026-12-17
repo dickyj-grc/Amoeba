@@ -26,13 +26,13 @@ This works for the non-root gateway container, whose user owns the run directory
 
 ## Schema version
 
-The store records its schema in `PRAGMA user_version` ([[src/ledger.rs#SCHEMA_VERSION]], now 3), and [[src/ledger.rs#ensure_schema]] settles it in one IMMEDIATE transaction at start.
+The store records its schema in `PRAGMA user_version` ([[src/ledger.rs#SCHEMA_VERSION]], now 4), and [[src/ledger.rs#ensure_schema]] settles it in one IMMEDIATE transaction at start.
 
-- An empty store gets schema 3 ([[src/ledger.rs#schema_sql]]).
-- An unversioned store is adopted only if its tables, indexes and triggers are exactly schema 1, as stores written by pre-release builds of this ledger are, and is then migrated to 3; [[src/ledger.rs#check_shape]] compares them with a fresh in-memory copy. An older pre-release store without `ingress_high`, or any other database, is refused.
-- A store at version 1 or 2 must match that schema and is migrated to 3; a store at 3 must match schema 3; a newer or invalid version is refused.
+- An empty store gets schema 4 ([[src/ledger.rs#schema_sql]]). Schema 4 adds only indexes for the [[activity]] reads.
+- An unversioned store is adopted only if its tables, indexes and triggers are exactly schema 1, as stores written by pre-release builds of this ledger are, and is then migrated to 4; [[src/ledger.rs#check_shape]] compares them with a fresh in-memory copy. An older pre-release store without `ingress_high`, or any other database, is refused.
+- A store at version 1, 2 or 3 must match that schema and is migrated to 4; a store at 4 must match schema 4; a newer or invalid version is refused.
 
-Refused stores are not changed: the version is read before anything is written, and the journal mode (which writes the file header) is switched only after the schema is settled. Each forward step runs in the same transaction, only adds objects, and never drops or recreates data; the result must match a fresh schema 3 before the version is set.
+Refused stores are not changed: the version is read before anything is written, and the journal mode (which writes the file header) is switched only after the schema is settled. Each forward step runs in the same transaction, only adds objects, and never drops or recreates data; the result must match a fresh schema 4 before the version is set.
 
 ## Test-only controls
 
@@ -112,7 +112,7 @@ Each drop is counted by reason in `/admin/ledger/status` (`http_requests`: queue
 
 ### Reading and isolation
 
-[[src/ledger.rs#Ledger#read_requests]] returns keyset pages of stored records. It is not mounted on any route: who may read which records is not decided yet (whether users may read their own records and deployers their apps' records).
+[[src/ledger.rs#Ledger#read_requests]] returns keyset pages of stored records. It is not mounted on any route: who may read which records is not decided yet (whether users may read their own records and deployers their apps' records). The admin-only [[activity]] API is the one mounted reader.
 
 The organisation is always the token's. A user gets only its own `(org, sub)` rows, and an admin its organisation's rows. Rows without a verified identity are instance-wide and returned only to an admin that asks for them; nobody else sees them.
 

@@ -270,3 +270,175 @@ export interface ServerInfo {
   /** Amoeba's own sign-in for connectors is on. */
   oauth: boolean;
 }
+
+// --- Activity (`/admin/activity/*`) ---
+
+/** One stored HTTP request record. Timings are absent when not recorded. */
+export interface RequestRecord {
+  seq: number;
+  request_id: string;
+  /** `amoeba` when the gateway made the ID; otherwise the caller sent it. */
+  request_id_source: string;
+  occurred_at_ms: number;
+  time_trust: string;
+  method: string;
+  route: string;
+  caller: string | null;
+  sub: string | null;
+  via: string | null;
+  services: string[];
+  operation: string | null;
+  tools: string[];
+  status: number;
+  outcome: string;
+  reason: string | null;
+  wake_ms: number | null;
+  upstream_ms: number | null;
+  total_ms: number;
+  calls: number;
+  mcp_check: string | null;
+  mcp_batch: boolean | null;
+  mcp_replies: number | null;
+  mcp_jsonrpc_errors: number | null;
+  mcp_tool_errors: number | null;
+  instance_id: string;
+  record_seq: number;
+  wake_id: string | null;
+  wake_joined: boolean | null;
+}
+
+export interface LifecycleEvent {
+  seq: number;
+  instance_id: string;
+  occurred_at_ms: number;
+  time_trust: string;
+  app: string;
+  /** An app shared by every organisation. */
+  shared: boolean;
+  kind: string;
+  phase: string;
+  operation_id: string | null;
+  cause: string | null;
+  reason: string | null;
+  duration_ms: number | null;
+  /** Shown only when the request came from the reader's organisation. */
+  request_id: string | null;
+  version_from: string | null;
+  version_to: string | null;
+}
+
+export interface ActivityPage<T> {
+  items: T[];
+  /** Pass as `before` for older rows; null when there are none. */
+  next_before: number | null;
+  rows_searched: number;
+  searched_back_to_ms: number | null;
+}
+
+export interface ToolCallEvent {
+  seq: number;
+  occurred_at_ms: number;
+  service: string | null;
+  tool: string | null;
+  outcome: string | null;
+  reason: string | null;
+  work_id: string | null;
+}
+
+export interface RequestLookup {
+  request_id: string;
+  /** `ambiguous`: several stored records share this ID. */
+  correlation: 'none' | 'single_record' | 'ambiguous';
+  requests: RequestRecord[];
+  tool_calls: ToolCallEvent[];
+  lifecycle: LifecycleEvent[];
+  truncated: boolean;
+}
+
+export interface SlowTool {
+  service: string;
+  tool: string;
+  requests: number;
+  p50_ms: number | null;
+  p95_ms: number | null;
+  max_ms: number | null;
+  mcp_checked: number;
+  mcp_with_tool_errors: number;
+  mcp_uninspected: number;
+}
+
+export interface FailingTool {
+  service: string;
+  tool: string;
+  calls: number;
+  ok: number;
+  tool_error: number;
+  upstream_rpc_error: number;
+  gateway_refused: number;
+  rpc_error: number;
+  other: number;
+  app_failures: number;
+}
+
+export interface WakeStats {
+  app: string;
+  wakes: number;
+  completed: number;
+  failed: number;
+  unknown: number;
+  p50_ms: number | null;
+  max_ms: number | null;
+}
+
+export interface ActivitySummary {
+  window: { since_ms: number; until_ms: number };
+  requests: {
+    unit: 'http_request';
+    rows_read: number;
+    truncated: boolean;
+    total: number;
+    console_reads: number;
+    by_outcome: Record<string, number>;
+    by_mcp_check: Record<string, number>;
+    incomplete: number;
+    mcp_uninspected: number;
+    slowest_tools: {
+      unit: 'single_tool_request';
+      measure: 'upstream_ms';
+      excluded_multi_tool: number;
+      excluded_no_upstream_time: number;
+      items: SlowTool[];
+    };
+  };
+  tool_calls: {
+    unit: 'hub_tool_call';
+    rows_read: number;
+    truncated: boolean;
+    total: number;
+    by_outcome: Record<string, number>;
+    most_failing: FailingTool[];
+  };
+  wakes: { unit: 'wake_operation'; rows_read: number; truncated: boolean; items: WakeStats[] };
+  coverage: {
+    org_tool_call_gaps: {
+      reason: string | null;
+      dropped: number;
+      markers: number;
+      from_ms: number | null;
+      to_ms: number | null;
+    }[];
+    instance_markers: {
+      count: number;
+      items: { kind: string; reason: string | null; from_ms: number | null; to_ms: number | null; written_at_ms: number }[];
+    };
+    recording_since_ms: number | null;
+    tool_calls_recorded_for: string;
+  };
+}
+
+export interface ActivityFilters {
+  outcome: string;
+  app: string;
+  tool: string;
+  uninspected: boolean;
+}

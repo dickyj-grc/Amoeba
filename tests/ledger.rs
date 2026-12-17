@@ -957,7 +957,7 @@ fn schema_version_is_recorded_adopted_or_refused_without_changes() {
     let s = settings(dir.path(), 16, 0);
     open_and_close(&s).unwrap();
     assert_eq!(store_version(&s.path), amoeba::ledger::SCHEMA_VERSION);
-    assert_eq!(amoeba::ledger::SCHEMA_VERSION, 3);
+    assert_eq!(amoeba::ledger::SCHEMA_VERSION, 4);
 
     // A pre-release store (schema 1 objects, user_version 0, with rows) is
     // adopted and migrated, its rows kept.
@@ -974,7 +974,7 @@ fn schema_version_is_recorded_adopted_or_refused_without_changes() {
     let before = rows(&s.path);
     assert!(before >= 2); // ledger.started + ledger.stopped
     open_and_close(&s).unwrap();
-    assert_eq!(store_version(&s.path), 3);
+    assert_eq!(store_version(&s.path), amoeba::ledger::SCHEMA_VERSION);
     assert!(rows(&s.path) >= before + 2); // nothing lost; the new start and stop added
 
     // Refused, byte for byte unchanged: a newer version, an invalid version,
@@ -1109,7 +1109,7 @@ fn schema_1_stores_migrate_in_place_keeping_rows_and_modes() {
     }
     l.shutdown();
     drop(l);
-    assert_eq!(store_version(&s.path), 3);
+    assert_eq!(store_version(&s.path), amoeba::ledger::SCHEMA_VERSION);
     // Every schema 1 row is still there, unchanged, before the new ones.
     let after = dump(&s.path, "ledger_events");
     assert_eq!(after[..events.len()], events[..]);
@@ -1575,7 +1575,7 @@ fn schema_2_stores_migrate_to_3_keeping_requests_and_tool_events() {
     }
     l.shutdown();
     drop(l);
-    assert_eq!(store_version(&s.path), 3);
+    assert_eq!(store_version(&s.path), amoeba::ledger::SCHEMA_VERSION);
     assert_eq!(dump(&s.path, "ledger_events")[..events.len()], events[..]);
     // The request row is kept; its new wake columns are empty.
     let after = dump(&s.path, "http_requests");
