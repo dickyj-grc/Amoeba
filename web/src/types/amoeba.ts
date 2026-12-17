@@ -395,7 +395,10 @@ export interface ActivitySummary {
   requests: {
     unit: 'http_request';
     rows_read: number;
+    rows_examined: number;
+    scan_limit: number;
     truncated: boolean;
+    complete_since_ms: number;
     total: number;
     console_reads: number;
     by_outcome: Record<string, number>;
@@ -413,12 +416,23 @@ export interface ActivitySummary {
   tool_calls: {
     unit: 'hub_tool_call';
     rows_read: number;
+    rows_examined: number;
+    scan_limit: number;
     truncated: boolean;
+    complete_since_ms: number;
     total: number;
     by_outcome: Record<string, number>;
     most_failing: FailingTool[];
   };
-  wakes: { unit: 'wake_operation'; rows_read: number; truncated: boolean; items: WakeStats[] };
+  wakes: {
+    unit: 'wake_operation';
+    rows_read: number;
+    rows_examined: number;
+    scan_limit: number;
+    truncated: boolean;
+    complete_since_ms: number;
+    items: WakeStats[];
+  };
   coverage: {
     org_tool_call_gaps: {
       reason: string | null;
@@ -427,8 +441,11 @@ export interface ActivitySummary {
       from_ms: number | null;
       to_ms: number | null;
     }[];
+    org_tool_call_gaps_truncated: boolean;
+    marker_scan_limit: number;
     instance_markers: {
       count: number;
+      truncated: boolean;
       items: { kind: string; reason: string | null; from_ms: number | null; to_ms: number | null; written_at_ms: number }[];
     };
     recording_since_ms: number | null;

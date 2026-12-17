@@ -49,11 +49,19 @@ Lifecycle events come newest first, for the organisation's apps and apps shared 
 
 Requests are counted by outcome and MCP inspection; hub tool calls by outcome per tool, ranked by app-reported failures with gateway refusals apart; wakes per app as completed, failed or unknown (begun with no recorded end).
 
-Slowest tools use the upstream time of requests that named one tool and made one call; requests naming several tools and those with no upstream time are counted as left out. Each source reads at most 10,000 rows and says when it stopped early.
+Slowest tools use the upstream time of requests that named one tool and made one call; requests naming several tools and those with no upstream time are counted as left out. Bounds are in the next section.
 
 ### Coverage and gaps
 
 The organisation's own dropped tool-call records show their counts. Gaps that belong to no tenant (request and lifecycle gaps, unattributed drops, unclean stops) are listed with kind, reason and time only, as their counts may include other tenants.
+
+### Summaries are bounded by rows examined
+
+Each summary source examines at most 10,000 rows, matching or not, and coverage at most 1,000 markers per kind; past a bound it says so and from when its counts are complete.
+
+The bound is on work, not only on the answer: every query ends in a `LIMIT` one past its bound, so the store stops there. Requests and tool calls walk their `(org_id, seq)` and `(kind, org_id, seq)` indexes, so each examined row is the organisation's own. No index leads with `kind` on lifecycle rows, so the wake summary walks the table by its primary key and counts every row it passes, wake or not ([[src/ledger/activity.rs#wake_summary]]); a wake whose start lies past the bound is left out, never shown as unknown.
+
+Each source returns `rows_examined`, `scan_limit`, `truncated` and `complete_since_ms`: the window start, or, when truncated, the oldest time examined. Coverage reads each marker kind newest first through `(kind, org_id, seq)` ([[src/ledger/activity.rs#newest_markers]]) and flags `org_tool_call_gaps_truncated` and `instance_markers.truncated`; "recording since" reads the first start marker only. The console shows each cut. Nothing is pruned.
 
 ### Schema 4 indexes
 

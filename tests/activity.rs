@@ -918,6 +918,114 @@ async fn gaps_show_own_counts_and_instance_markers_without_counts() {
     assert!(!cov.to_string().contains("\"dropped\":9"));
 }
 
+// @lat: [[activity#Activity read API#Summaries are bounded by rows examined]]
+#[tokio::test]
+async fn summaries_stop_at_their_row_bounds_and_say_from_when_they_are_complete() {
+    use amoeba::ledger::activity::{COVERAGE_ROWS, SUMMARY_ROWS};
+    let dir = tempfile::tempdir().unwrap();
+    let s = settings(dir.path());
+    let now = seed(&s.path, amoeba::ledger::SCHEMA_VERSION);
+    {
+        let c = rusqlite::Connection::open(&s.path).unwrap();
+        c.execute_batch("BEGIN").unwrap();
+        // Newer than every seeded wake: lifecycle rows that are not wakes,
+        // one more than a summary examines, all inside the window.
+        let mut stop = c
+            .prepare(
+                "INSERT INTO app_lifecycle_events (instance_id, instance_seq, occurred_at_ms, time_trust,
+                    app, orgs, kind, phase, cause, environment, data_class)
+                 VALUES ('noise', ?1, ?2, 'witnessed', 'noisy', '[\"org-a\"]', 'app.stop', 'completed',
+                    'idle', 'test', 'synthetic_test')",
+            )
+            .unwrap();
+        for n in 0..=SUMMARY_ROWS as i64 {
+            stop.execute(params![n, now - 60_000 + n]).unwrap();
+        }
+        // One more own gap marker, and one more unattributed request gap,
+        // than coverage reads per kind.
+        for n in 0..=COVERAGE_ROWS as i64 {
+            event(
+                &c,
+                900_000 + n,
+                "ledger.gap",
+                Some("org-a"),
+                now - 30_000 + n,
+                None,
+                None,
+                Some(("queue_full", 1)),
+            );
+            event(
+                &c,
+                950_000 + n,
+                "ledger.request_gap",
+                None,
+                now - 30_000 + n,
+                None,
+                None,
+                Some(("queue_full", 1)),
+            );
+        }
+        drop(stop);
+        c.execute_batch("COMMIT").unwrap();
+    }
+    let ledger = Ledger::open(s).unwrap();
+    let sum = ledger
+        .activity_summary("org-a", now - 24 * HOUR, now + 1_000)
+        .unwrap();
+
+    let wakes = &sum["wakes"];
+    assert_eq!(wakes["truncated"], true);
+    assert_eq!(wakes["rows_examined"], SUMMARY_ROWS);
+    assert_eq!(wakes["scan_limit"], SUMMARY_ROWS);
+    assert_eq!(
+        wakes["items"].as_array().unwrap().len(),
+        0,
+        "the seeded wakes lie past the bound: left out, not shown as unknown"
+    );
+    let complete = wakes["complete_since_ms"].as_i64().unwrap();
+    assert!(complete > now - 24 * HOUR && complete >= now - 60_000);
+
+    // Requests and tool calls fit their bound: complete for the window.
+    assert_eq!(sum["requests"]["truncated"], false);
+    assert_eq!(sum["requests"]["complete_since_ms"], now - 24 * HOUR);
+    assert_eq!(sum["tool_calls"]["truncated"], false);
+
+    let cov = &sum["coverage"];
+    assert_eq!(cov["org_tool_call_gaps_truncated"], true);
+    let own: i64 = cov["org_tool_call_gaps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["markers"].as_i64().unwrap())
+        .sum();
+    assert_eq!(own, COVERAGE_ROWS as i64, "no more than the bound is read");
+    assert_eq!(cov["instance_markers"]["truncated"], true);
+    assert!(cov["instance_markers"]["count"].as_u64().unwrap() <= 4 * COVERAGE_ROWS as u64);
+    assert!(cov["instance_markers"]["items"].as_array().unwrap().len() <= 50);
+
+    // The coverage reads use the (kind, org_id, seq) index, not a table scan.
+    let c = rusqlite::Connection::open(dir.path().join("ledger.sqlite")).unwrap();
+    for sql in [
+        "EXPLAIN QUERY PLAN SELECT seq FROM ledger_events
+         WHERE kind = 'ledger.gap' AND org_id = 'org-a' ORDER BY seq DESC LIMIT 1001",
+        "EXPLAIN QUERY PLAN SELECT seq FROM ledger_events
+         WHERE kind = 'ledger.request_gap' AND org_id IS NULL AND NULL IS NULL ORDER BY seq DESC LIMIT 1001",
+        "EXPLAIN QUERY PLAN SELECT occurred_at_ms FROM ledger_events
+         WHERE kind = 'ledger.started' AND org_id IS NULL ORDER BY seq LIMIT 1",
+    ] {
+        let plan: Vec<String> = c
+            .prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let plan = plan.join(" | ");
+        assert!(plan.contains("ix_events_kind_org_seq"), "{sql}: {plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "{sql}: {plan}");
+    }
+}
+
 // @lat: [[activity#Activity read API#Schema 4 indexes]]
 #[cfg(unix)]
 #[test]

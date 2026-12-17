@@ -29,6 +29,8 @@
 
 - **The console has an Activity page**, read from the ledger: stored HTTP requests, hub tool-call outcomes, wakes, lifecycle events and recording gaps of the admin's organisation. Four admin GETs serve it under `/admin/activity/` (`requests`, `request?request_id=`, `lifecycle`, `summary`), all bounded, keyset-paged and scoped to the token's organisation; unknown or out-of-range parameters get 400. Units are never mixed, and a reply that was not inspected is never shown as a success. Reading stays admin-only until other reader scopes are decided. Ledger schema 4 adds indexes only.
 - **Concurrent first requests to a scale-to-zero app all start or join one wake.** A request now decides whether it needs a start before it touches the app, so a second request no longer finds nothing listening and gets 503 `app-restarting`.
+- **Activity summaries are bounded by rows examined**, not only by rows returned: each source examines at most 10,000 rows (coverage at most 1,000 markers per kind) and says when it stopped and from when its counts are complete.
+- **A finished start leaves its slot before anyone sees its result**, so the request after a failed start goes on to the app instead of getting `driver-start-failed` again.
 
 ## 0.2.0 — 2026-12-15
 

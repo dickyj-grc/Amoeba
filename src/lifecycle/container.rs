@@ -246,7 +246,25 @@ pub fn begin_or_join_wake(
         return (start.clone(), wake);
     }
     let operation_id = uuid::Uuid::new_v4().to_string();
-    let start = begin(&operation_id).shared();
+    // The start leaves the slot as it finishes, before any waiter sees its
+    // result. Cleared only by a later task, the slot still held a finished
+    // start when the next request came, and that request joined it: a
+    // failed start answered again instead of the next request going on.
+    let began = begin(&operation_id);
+    let owner = Arc::downgrade(runtime);
+    let id = operation_id.clone();
+    let start = async move {
+        let ended = began.await;
+        if let Some(runtime) = owner.upgrade() {
+            let mut slot = runtime.starting.lock().unwrap();
+            if slot.as_ref().is_some_and(|(_, held)| *held == id) {
+                *slot = None;
+            }
+        }
+        ended
+    }
+    .boxed()
+    .shared();
     runtime
         .start_began_unix
         .store(now_unix(), Ordering::Relaxed);
@@ -258,12 +276,8 @@ pub fn begin_or_join_wake(
         joined: false,
     };
 
-    let driven = start.clone();
-    let runtime = runtime.clone();
-    tokio::spawn(async move {
-        driven.await;
-        *runtime.starting.lock().unwrap() = None;
-    });
+    // Drives the start to its end even if every waiter gives up.
+    tokio::spawn(start.clone());
     (start, wake)
 }
 
@@ -379,6 +393,28 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(!runtime.start_in_flight(), "a finished start is cleared");
+    }
+
+    // @lat: [[gateway#Gateway#Cold start cap#A finished start leaves its slot]]
+    #[tokio::test]
+    async fn a_finished_start_is_gone_before_its_waiters_see_the_result() {
+        let runtime = Arc::new(ServiceRuntimeState::new());
+        let failed = begin_or_join_start(&runtime, || {
+            async { ColdStart::StartFailed("no driver".into()) }.boxed()
+        });
+        assert_eq!(
+            wait_for_start(failed, Duration::from_secs(5)).await,
+            Some(ColdStart::StartFailed("no driver".into()))
+        );
+        // No yield in between: the spawned task has not run yet.
+        assert!(!runtime.start_in_flight(), "the failed start left the slot");
+        let next = begin_or_join_start(&runtime, || async { ColdStart::Ready }.boxed());
+        assert_eq!(
+            wait_for_start(next, Duration::from_secs(5)).await,
+            Some(ColdStart::Ready),
+            "the next request begins a new start instead of joining the failed one"
+        );
+        assert!(!runtime.start_in_flight());
     }
 
     // @lat: [[gateway#Gateway#Cold start cap#Wait bound is configurable]]

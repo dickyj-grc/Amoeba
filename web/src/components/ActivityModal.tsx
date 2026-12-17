@@ -529,9 +529,21 @@ const ToolsTab: React.FC<{ s: ActivitySummary }> = ({ s }) => {
           </table>
         )}
       </div>
-      {(r.truncated || t.truncated || s.wakes.truncated) && (
-        <p className="text-amber-400">Only the newest 10,000 rows of a source were read; counts cover part of the window.</p>
-      )}
+      {[
+        ['HTTP requests', r],
+        ['Tool calls', t],
+        ['Wakes', s.wakes],
+      ]
+        .filter(([, src]) => (src as { truncated: boolean }).truncated)
+        .map(([label, src]) => {
+          const scan = src as { scan_limit: number; complete_since_ms: number };
+          return (
+            <p key={label as string} className="text-amber-400">
+              {label as string}: stopped after examining {scan.scan_limit.toLocaleString()} rows; counts are complete
+              only from {formatTime(scan.complete_since_ms)}, not for the whole window.
+            </p>
+          );
+        })}
     </div>
   );
 };
@@ -591,9 +603,23 @@ const CoverageTab: React.FC<{ s: ActivitySummary }> = ({ s }) => {
             ))}
           </ul>
         )}
+        {c.org_tool_call_gaps_truncated && (
+          <p className="mt-1 text-[11px] text-amber-400">
+            Only the newest {c.marker_scan_limit.toLocaleString()} gap markers were read; the totals above are a minimum.
+          </p>
+        )}
       </div>
       <div>
-        <p className="mb-1 font-medium">Gateway-wide recording gaps ({c.instance_markers.count})</p>
+        <p className="mb-1 font-medium">
+          Gateway-wide recording gaps ({c.instance_markers.count}
+          {c.instance_markers.truncated ? '+' : ''})
+        </p>
+        {c.instance_markers.truncated && (
+          <p className="mb-1 text-[11px] text-amber-400">
+            Only the newest {c.marker_scan_limit.toLocaleString()} markers of each kind were read; older ones in this
+            window are not listed.
+          </p>
+        )}
         <p className="mb-1 text-[11px] text-muted-foreground">
           These cover every organisation, so their counts are not shown. Records in these periods may be missing.
         </p>

@@ -8,21 +8,25 @@
 //! Units are never mixed: HTTP request records, hub tool calls and lifecycle
 //! operations are counted apart. Reads are bounded: a list page looks through
 //! at most [`SCAN_WINDOW`] rows and returns a cursor to look further back; a
-//! summary reads at most [`SUMMARY_ROWS`] rows per source and says when it
-//! stopped early. Nothing here infers a missing value: absent timings stay
+//! summary examines at most [`SUMMARY_ROWS`] rows per source, and coverage
+//! at most [`COVERAGE_ROWS`] markers per kind, and each says when it stopped
+//! early and from when its counts are complete. Nothing here infers a missing value: absent timings stay
 //! absent and a wake without a recorded end stays unknown.
 
 use std::collections::{BTreeMap, HashMap};
 
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 
 use super::Ledger;
 
 /// Rows one list page looks through at most.
 pub const SCAN_WINDOW: i64 = 2_000;
-/// Rows one summary reads at most from each source.
+/// Rows one summary examines at most from each source, matching or not: the
+/// bound is on work done, not only on what is returned.
 pub const SUMMARY_ROWS: usize = 10_000;
+/// Gap markers coverage examines at most per marker kind.
+pub const COVERAGE_ROWS: usize = 1_000;
 /// Items one list page returns at most.
 pub const MAX_PAGE: usize = 100;
 /// Rows reach the store in commit order, and their stored time can trail it
@@ -393,36 +397,87 @@ impl Ledger {
     }
 }
 
-/// Reads rows newest first until `SUMMARY_ROWS` or rows older than the
-/// window (plus slack); `keep` gets rows inside the window. Returns how many
-/// rows were kept, whether it stopped at the cap, and the oldest time kept.
+/// How far one summary source was read.
+struct Scan {
+    /// Rows counted in the summary.
+    kept: usize,
+    /// Rows looked at, counted or not; at most [`SUMMARY_ROWS`].
+    examined: usize,
+    /// Stopped at the bound before reaching the window's start.
+    truncated: bool,
+    /// Oldest time among counted rows.
+    oldest: Option<i64>,
+    /// Oldest time among examined rows.
+    oldest_examined: Option<i64>,
+}
+
+impl Scan {
+    /// Adds how far the source was read to its summary. When it stopped at
+    /// the bound, counts are complete only from `complete_since_ms`.
+    fn describe(&self, summary: &mut Value, since_ms: i64) {
+        let complete_since = if self.truncated {
+            self.oldest_examined.map_or(since_ms, |o| o.max(since_ms))
+        } else {
+            since_ms
+        };
+        let o = summary.as_object_mut().expect("a summary is an object");
+        o.insert("rows_read".into(), json!(self.kept));
+        o.insert("rows_examined".into(), json!(self.examined));
+        o.insert("scan_limit".into(), json!(SUMMARY_ROWS));
+        o.insert("truncated".into(), json!(self.truncated));
+        o.insert("oldest_ms".into(), json!(self.oldest));
+        o.insert("complete_since_ms".into(), json!(complete_since));
+    }
+}
+
+/// Reads rows newest first, at most [`SUMMARY_ROWS`] (the query gets a
+/// `LIMIT` one past it, so the store itself stops there), until rows are
+/// older than the window plus slack. `sql` selects rows of one source in
+/// `seq DESC` order with the time at `time_col`; with `hit_col`, only rows
+/// whose column there is true are counted, the rest only examined. `keep`
+/// gets the counted rows inside the window.
 fn scan_newest(
     conn: &Connection,
     sql: &str,
     args: &[&dyn rusqlite::ToSql],
     since_ms: i64,
     time_col: usize,
+    hit_col: Option<usize>,
     mut keep: impl FnMut(&Row) -> rusqlite::Result<()>,
-) -> rusqlite::Result<(usize, bool, Option<i64>)> {
-    let mut stmt = conn.prepare_cached(sql)?;
+) -> rusqlite::Result<Scan> {
+    let mut stmt = conn.prepare_cached(&format!("{sql} LIMIT {}", SUMMARY_ROWS + 1))?;
     let mut rows = stmt.query(args)?;
-    let (mut kept, mut oldest) = (0usize, None);
+    let mut scan = Scan {
+        kept: 0,
+        examined: 0,
+        truncated: false,
+        oldest: None,
+        oldest_examined: None,
+    };
     while let Some(row) = rows.next()? {
         let at: i64 = row.get(time_col)?;
         if at < since_ms - ORDER_SLACK_MS {
             break;
         }
+        if scan.examined == SUMMARY_ROWS {
+            scan.truncated = true;
+            break;
+        }
+        scan.examined += 1;
+        scan.oldest_examined = Some(scan.oldest_examined.map_or(at, |o: i64| o.min(at)));
         if at < since_ms {
             continue;
         }
-        if kept == SUMMARY_ROWS {
-            return Ok((kept, true, oldest));
+        if let Some(c) = hit_col
+            && !row.get::<_, bool>(c)?
+        {
+            continue;
         }
         keep(row)?;
-        kept += 1;
-        oldest = Some(oldest.map_or(at, |o: i64| o.min(at)));
+        scan.kept += 1;
+        scan.oldest = Some(scan.oldest.map_or(at, |o: i64| o.min(at)));
     }
-    Ok((kept, false, oldest))
+    Ok(scan)
 }
 
 #[derive(Default)]
@@ -442,7 +497,7 @@ fn request_summary(conn: &Connection, org: &str, since_ms: i64) -> rusqlite::Res
     let (mut total, mut console_reads, mut uninspected) = (0i64, 0i64, 0i64);
     let (mut multi_tool, mut no_upstream) = (0i64, 0i64);
     let mut slow: HashMap<(String, String), Slow> = HashMap::new();
-    let (rows, truncated, oldest) = scan_newest(
+    let scan = scan_newest(
         conn,
         "SELECT occurred_at_ms, method, route, outcome, mcp_check, services, tools, calls, upstream_ms,
                 mcp_tool_errors
@@ -450,6 +505,7 @@ fn request_summary(conn: &Connection, org: &str, since_ms: i64) -> rusqlite::Res
         &[&org],
         since_ms,
         0,
+        None,
         |r| {
             let (method, route, outcome): (String, String, String) = (r.get(1)?, r.get(2)?, r.get(3)?);
             if route == "admin" && method == "GET" && outcome == "ok" {
@@ -516,9 +572,8 @@ fn request_summary(conn: &Connection, org: &str, since_ms: i64) -> rusqlite::Res
             .then_with(|| a["tool"].as_str().cmp(&b["tool"].as_str()))
     });
     slowest.truncate(TOP);
-    Ok(json!({
+    let mut summary = json!({
         "unit": "http_request",
-        "rows_read": rows, "truncated": truncated, "oldest_ms": oldest,
         "total": total, "console_reads": console_reads,
         "by_outcome": by_outcome, "by_mcp_check": by_mcp_check,
         "incomplete": by_outcome.get("incomplete").copied().unwrap_or(0),
@@ -528,7 +583,9 @@ fn request_summary(conn: &Connection, org: &str, since_ms: i64) -> rusqlite::Res
             "excluded_multi_tool": multi_tool, "excluded_no_upstream_time": no_upstream,
             "items": slowest,
         },
-    }))
+    });
+    scan.describe(&mut summary, since_ms);
+    Ok(summary)
 }
 
 const TOOL_OUTCOMES: [&str; 5] = [
@@ -544,13 +601,14 @@ const TOOL_OUTCOMES: [&str; 5] = [
 fn tool_summary(conn: &Connection, org: &str, since_ms: i64) -> rusqlite::Result<Value> {
     let mut per: BTreeMap<(String, String), BTreeMap<String, i64>> = BTreeMap::new();
     let mut by_outcome = BTreeMap::new();
-    let (rows, truncated, oldest) = scan_newest(
+    let scan = scan_newest(
         conn,
         "SELECT occurred_at_ms, service, tool, outcome FROM ledger_events
          WHERE kind = 'tool_call' AND org_id = ?1 ORDER BY seq DESC",
         &[&org],
         since_ms,
         0,
+        None,
         |r| {
             let service: Option<String> = r.get(1)?;
             let tool: Option<String> = r.get(2)?;
@@ -595,11 +653,12 @@ fn tool_summary(conn: &Connection, org: &str, since_ms: i64) -> rusqlite::Result
             .then_with(|| a["tool"].as_str().cmp(&b["tool"].as_str()))
     });
     failing.truncate(TOP);
-    Ok(json!({
+    let mut summary = json!({
         "unit": "hub_tool_call",
-        "rows_read": rows, "truncated": truncated, "oldest_ms": oldest,
-        "total": rows, "by_outcome": by_outcome, "most_failing": failing,
-    }))
+        "total": scan.kept, "by_outcome": by_outcome, "most_failing": failing,
+    });
+    scan.describe(&mut summary, since_ms);
+    Ok(summary)
 }
 
 #[derive(Default)]
@@ -611,17 +670,23 @@ struct Wake {
 
 /// Wakes per app this org may see: begun, completed, failed, and those with
 /// no recorded end (unknown: still running, or the gateway stopped first).
+/// No index leads with `kind` here, so the scan walks the table newest first
+/// by its primary key and examines every lifecycle row on the way, counted
+/// or not; [`SUMMARY_ROWS`] bounds that walk. A wake whose `requested` row
+/// lies past the bound is left out, never shown as unknown.
 fn wake_summary(conn: &Connection, org: &str, since_ms: i64) -> rusqlite::Result<Value> {
     let mut ops: HashMap<String, Wake> = HashMap::new();
-    let (rows, truncated, oldest) = scan_newest(
+    let scan = scan_newest(
         conn,
         &format!(
-            "SELECT occurred_at_ms, app, phase, operation_id, duration_ms FROM app_lifecycle_events
-             WHERE kind = 'app.wake' AND {LIFECYCLE_VISIBLE} ORDER BY seq DESC"
+            "SELECT occurred_at_ms, app, phase, operation_id, duration_ms,
+                    (kind = 'app.wake' AND {LIFECYCLE_VISIBLE})
+             FROM app_lifecycle_events ORDER BY seq DESC"
         ),
         &[&org],
         since_ms,
         0,
+        Some(5),
         |r| {
             let Some(op) = r.get::<_, Option<String>>(3)? else {
                 return Ok(());
@@ -661,62 +726,141 @@ fn wake_summary(conn: &Connection, org: &str, since_ms: i64) -> rusqlite::Result
             })
         })
         .collect();
-    Ok(json!({
-        "unit": "wake_operation",
-        "rows_read": rows, "truncated": truncated, "oldest_ms": oldest, "items": items,
-    }))
+    let mut summary = json!({"unit": "wake_operation", "items": items});
+    scan.describe(&mut summary, since_ms);
+    Ok(summary)
 }
+
+/// A gap or recovery marker, as coverage reads it.
+struct Marker {
+    seq: i64,
+    kind: String,
+    reason: Option<String>,
+    count: i64,
+    from_ms: Option<i64>,
+    to_ms: Option<i64>,
+    written_at_ms: i64,
+}
+
+/// The newest markers of one kind for `org` (`None`: markers of no
+/// organisation), at most [`COVERAGE_ROWS`], through the `(kind, org_id,
+/// seq)` index. Keeps those reaching into the window; says whether it
+/// stopped at the bound before the window's start.
+fn newest_markers(
+    conn: &Connection,
+    kind: &str,
+    org: Option<&str>,
+    since_ms: i64,
+) -> rusqlite::Result<(Vec<Marker>, bool)> {
+    let org_filter = if org.is_some() {
+        "org_id = ?2"
+    } else {
+        "org_id IS NULL AND ?2 IS NULL"
+    };
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT seq, kind, reason, gap_count, gap_from_ms, gap_to_ms, occurred_at_ms
+         FROM ledger_events WHERE kind = ?1 AND {org_filter} ORDER BY seq DESC LIMIT ?3"
+    ))?;
+    let mut rows = stmt.query(params![kind, org, (COVERAGE_ROWS + 1) as i64])?;
+    let (mut out, mut examined) = (Vec::new(), 0usize);
+    while let Some(r) = rows.next()? {
+        let written_at_ms: i64 = r.get(6)?;
+        // A marker is written after the gap it covers, so once markers are
+        // written before the window (plus slack), the rest end before it too.
+        if written_at_ms < since_ms - ORDER_SLACK_MS {
+            break;
+        }
+        if examined == COVERAGE_ROWS {
+            return Ok((out, true));
+        }
+        examined += 1;
+        let to_ms: Option<i64> = r.get(5)?;
+        if to_ms.unwrap_or(written_at_ms) < since_ms {
+            continue;
+        }
+        out.push(Marker {
+            seq: r.get(0)?,
+            kind: r.get(1)?,
+            reason: r.get(2)?,
+            count: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+            from_ms: r.get(4)?,
+            to_ms,
+            written_at_ms,
+        });
+    }
+    Ok((out, false))
+}
+
+/// Per gap reason: records dropped, markers, earliest start, latest end.
+type GapTotals = (i64, i64, Option<i64>, Option<i64>);
 
 /// What is known to be missing. This org's own tool-call gaps carry their
 /// counts. Markers that belong to no tenant (unattributed tool-call gaps,
-/// request and lifecycle gaps, unclean stops) are listed with their time
-/// only: their counts may include other tenants' records.
+/// request and lifecycle gaps, unclean stops; all written with no org) are
+/// listed with their time only: their counts may include other tenants'
+/// records. Each kind is read newest first, at most [`COVERAGE_ROWS`].
 fn coverage(conn: &Connection, org: &str, since_ms: i64) -> rusqlite::Result<Value> {
-    let own: Vec<Value> = conn
-        .prepare_cached(
-            "SELECT reason, coalesce(sum(gap_count), 0), count(*), min(gap_from_ms), max(gap_to_ms)
-             FROM ledger_events
-             WHERE kind = 'ledger.gap' AND org_id = ?1 AND coalesce(gap_to_ms, occurred_at_ms) >= ?2
-             GROUP BY reason ORDER BY reason",
-        )?
-        .query_map(params![org, since_ms], |r| {
-            Ok(json!({
-                "reason": r.get::<_, Option<String>>(0)?, "dropped": r.get::<_, i64>(1)?,
-                "markers": r.get::<_, i64>(2)?, "from_ms": r.get::<_, Option<i64>>(3)?,
-                "to_ms": r.get::<_, Option<i64>>(4)?,
-            }))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    const INSTANCE: &str = "((kind = 'ledger.gap' AND org_id IS NULL)
-        OR kind IN ('ledger.request_gap', 'ledger.lifecycle_gap', 'ledger.recovered'))
-        AND coalesce(gap_to_ms, occurred_at_ms) >= ?1";
-    let count: i64 = conn
-        .prepare_cached(&format!(
-            "SELECT count(*) FROM ledger_events WHERE {INSTANCE}"
-        ))?
-        .query_row(params![since_ms], |r| r.get(0))?;
-    let markers: Vec<Value> = conn
-        .prepare_cached(&format!(
-            "SELECT kind, reason, gap_from_ms, gap_to_ms, occurred_at_ms FROM ledger_events
-             WHERE {INSTANCE} ORDER BY seq DESC LIMIT 50"
-        ))?
-        .query_map(params![since_ms], |r| {
-            Ok(json!({
-                "kind": r.get::<_, String>(0)?, "reason": r.get::<_, Option<String>>(1)?,
-                "from_ms": r.get::<_, Option<i64>>(2)?, "to_ms": r.get::<_, Option<i64>>(3)?,
-                "written_at_ms": r.get::<_, i64>(4)?,
-            }))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    let (own_markers, own_truncated) = newest_markers(conn, "ledger.gap", Some(org), since_ms)?;
+    let mut by_reason: BTreeMap<Option<String>, GapTotals> = BTreeMap::new();
+    for m in own_markers {
+        let e = by_reason.entry(m.reason).or_default();
+        e.0 += m.count;
+        e.1 += 1;
+        e.2 = match (e.2, m.from_ms) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        e.3 = match (e.3, m.to_ms) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+    }
+    let own: Vec<Value> = by_reason
+        .into_iter()
+        .map(|(reason, (dropped, markers, from, to))| {
+            json!({
+                "reason": reason, "dropped": dropped, "markers": markers,
+                "from_ms": from, "to_ms": to,
+            })
+        })
+        .collect();
+    let (mut instance, mut instance_truncated) = (Vec::new(), false);
+    for kind in [
+        "ledger.gap",
+        "ledger.request_gap",
+        "ledger.lifecycle_gap",
+        "ledger.recovered",
+    ] {
+        let (found, cut) = newest_markers(conn, kind, None, since_ms)?;
+        instance.extend(found);
+        instance_truncated |= cut;
+    }
+    instance.sort_by_key(|m| std::cmp::Reverse(m.seq));
+    let count = instance.len();
+    let markers: Vec<Value> = instance
+        .into_iter()
+        .take(50)
+        .map(|m| {
+            json!({
+                "kind": m.kind, "reason": m.reason, "from_ms": m.from_ms, "to_ms": m.to_ms,
+                "written_at_ms": m.written_at_ms,
+            })
+        })
+        .collect();
+    // The first start marker by `seq`, through the same index: one row read.
     let recording_since: Option<i64> = conn
         .prepare_cached(
-            "SELECT min(occurred_at_ms) FROM ledger_events WHERE kind = 'ledger.started'",
+            "SELECT occurred_at_ms FROM ledger_events
+             WHERE kind = 'ledger.started' AND org_id IS NULL ORDER BY seq LIMIT 1",
         )?
-        .query_row([], |r| r.get(0))?;
+        .query_row([], |r| r.get(0))
+        .optional()?;
     Ok(json!({
         "org_tool_call_gaps": own,
-        "instance_markers": {"count": count, "items": markers},
+        "org_tool_call_gaps_truncated": own_truncated,
+        "instance_markers": {"count": count, "truncated": instance_truncated, "items": markers},
         "recording_since_ms": recording_since,
         "tool_calls_recorded_for": "hub tools/call only",
+        "marker_scan_limit": COVERAGE_ROWS,
     }))
 }

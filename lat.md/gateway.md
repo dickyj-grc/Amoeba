@@ -399,6 +399,12 @@ The console shows a start in flight as "Starting 1:23 of 10:00", not "Idle". The
 
 The start keeps running after the capped request gives up, so the retry finds the app ready, and no second container is created.
 
+### A finished start leaves its slot
+
+A start that has ended, ready or failed, no longer counts as running, so the next request is not answered with a finished start's result.
+
+The start clears its own slot in [[src/lifecycle/container.rs#begin_or_join_wake]] as it ends, before any waiter sees its result. Before, only a separately spawned task cleared it, and a request arriving before that task ran joined the finished start: after a failed start the next request got `driver-start-failed` again instead of going on to the app (`capacity_gating`, failing since v0.2.0). A start still running is joined as before.
+
 ### Concurrent first requests start or join
 
 Concurrent first requests to a scale-to-zero app whose run state is unknown all start or join one wake; none is forwarded to an app that may not be up yet.
