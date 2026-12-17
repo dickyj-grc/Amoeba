@@ -4,6 +4,7 @@ import { CliInfoModal } from './components/CliInfoModal';
 import { ConnectCard } from './components/ConnectCard';
 import { ConnectionsModal } from './components/ConnectionsModal';
 import { UsersModal } from './components/UsersModal';
+import { ActivityModal } from './components/ActivityModal';
 import { DeployModal } from './components/DeployModal';
 import { LoginModal } from './components/LoginModal';
 import { Navbar } from './components/Navbar';
@@ -26,6 +27,7 @@ export const App: React.FC = () => {
   const [isCliOpen, setIsCliOpen] = useState<boolean>(false);
   const [isConnectionsOpen, setIsConnectionsOpen] = useState<boolean>(false);
   const [isUsersOpen, setIsUsersOpen] = useState<boolean>(false);
+  const [isActivityOpen, setIsActivityOpen] = useState<boolean>(false);
   const [selectedTestService, setSelectedTestService] = useState<ServiceItem | null>(null);
   const [selectedTokenService, setSelectedTokenService] = useState<string | null>(null);
   const [settingsService, setSettingsService] = useState<ServiceItem | null>(null);
@@ -95,6 +97,7 @@ export const App: React.FC = () => {
         onOpenCli={() => setIsCliOpen(true)}
         onOpenConnections={() => setIsConnectionsOpen(true)}
         onOpenUsers={() => setIsUsersOpen(true)}
+        onOpenActivity={() => setIsActivityOpen(true)}
         isAuthenticated={isAuthenticated}
       />
 
@@ -154,6 +157,8 @@ export const App: React.FC = () => {
       />
 
       <UsersModal isOpen={isUsersOpen} onClose={() => setIsUsersOpen(false)} />
+
+      <ActivityModal isOpen={isActivityOpen} onClose={() => setIsActivityOpen(false)} />
 
       <ConnectionsModal isOpen={isConnectionsOpen} onClose={() => setIsConnectionsOpen(false)} />
 

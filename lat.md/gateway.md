@@ -399,6 +399,20 @@ The console shows a start in flight as "Starting 1:23 of 10:00", not "Idle". The
 
 The start keeps running after the capped request gives up, so the retry finds the app ready, and no second container is created.
 
+### A finished start leaves its slot
+
+A start that has ended, ready or failed, no longer counts as running, so the next request is not answered with a finished start's result.
+
+The start clears its own slot in [[src/lifecycle/container.rs#begin_or_join_wake]] as it ends, before any waiter sees its result. Before, only a separately spawned task cleared it, and a request arriving before that task ran joined the finished start: after a failed start the next request got `driver-start-failed` again instead of going on to the app (`capacity_gating`, failing since v0.2.0). A start still running is joined as before.
+
+### Concurrent first requests start or join
+
+Concurrent first requests to a scale-to-zero app whose run state is unknown all start or join one wake; none is forwarded to an app that may not be up yet.
+
+A request counts as occupying capacity as soon as it touches the app, before its wake begins. A second request in that window used to skip the cold start, find nothing listening and get 503 `app-restarting`: 1 to 12 of 192 such requests in the code before this fix.
+
+[[src/routing/proxy.rs#proxy_handler]] now decides whether a request needs a start before it touches the app, and announces that start first ([[src/lifecycle/container.rs#ServiceRuntimeState#announce_start]]). A request that sees the touch also sees the announcement ([[src/lifecycle/container.rs#ServiceRuntimeState#start_pending]]) and starts or joins; the announcement is withdrawn when the start ends. The other start rules are unchanged.
+
 ## Task-aware scale-to-zero
 
 The reaper never stops an MCP app while one of its tasks is running or a finished task's result is uncollected, so idle costs nothing and no task is dropped.
