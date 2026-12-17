@@ -31,7 +31,7 @@ pub struct ServiceRuntimeState {
     /// The cold start in progress, if any. Requests that arrive while it
     /// runs wait on the same start instead of starting the workload again,
     /// and it keeps going after they give up (see [`begin_or_join_start`]).
-    starting: Mutex<Option<ColdStartFuture>>,
+    starting: Mutex<Option<(ColdStartFuture, String)>>,
     /// Unix seconds when the cold start in `starting` began.
     start_began_unix: AtomicU64,
 }
@@ -185,16 +185,46 @@ pub fn begin_or_join_start(
     runtime: &Arc<ServiceRuntimeState>,
     begin: impl FnOnce() -> BoxFuture<'static, ColdStart>,
 ) -> ColdStartFuture {
+    begin_or_join_wake(runtime, |_| begin()).0
+}
+
+/// A cold start one request began or joined.
+pub struct Wake {
+    pub start: ColdStartFuture,
+    /// Names the start: every request that waits on it gets the same ID.
+    pub operation_id: String,
+    /// The start was already running: this request did not begin it.
+    pub joined: bool,
+}
+
+/// [`begin_or_join_start`] that also names the start, so each request can
+/// say which start it waited on and only the one that began it records the
+/// start. `begin` gets the new start's operation ID.
+pub fn begin_or_join_wake(
+    runtime: &Arc<ServiceRuntimeState>,
+    begin: impl FnOnce(&str) -> BoxFuture<'static, ColdStart>,
+) -> (ColdStartFuture, Wake) {
     let mut slot = runtime.starting.lock().unwrap();
-    if let Some(start) = slot.as_ref() {
-        return start.clone();
+    if let Some((start, id)) = slot.as_ref() {
+        let wake = Wake {
+            start: start.clone(),
+            operation_id: id.clone(),
+            joined: true,
+        };
+        return (start.clone(), wake);
     }
-    let start = begin().shared();
+    let operation_id = uuid::Uuid::new_v4().to_string();
+    let start = begin(&operation_id).shared();
     runtime
         .start_began_unix
         .store(now_unix(), Ordering::Relaxed);
-    *slot = Some(start.clone());
+    *slot = Some((start.clone(), operation_id.clone()));
     drop(slot);
+    let wake = Wake {
+        start: start.clone(),
+        operation_id,
+        joined: false,
+    };
 
     let driven = start.clone();
     let runtime = runtime.clone();
@@ -202,7 +232,7 @@ pub fn begin_or_join_start(
         driven.await;
         *runtime.starting.lock().unwrap() = None;
     });
-    start
+    (start, wake)
 }
 
 /// Waits up to `max` for a cold start. `None` means it is still running.

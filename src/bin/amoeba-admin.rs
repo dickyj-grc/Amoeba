@@ -59,7 +59,7 @@ fn print_usage() {
          \x20 amoeba-admin upgrade <version> [--compose-dir /opt/amoeba] [--container amoeba] [options]\n\
          \x20 amoeba-admin upgrade --binary <new amoeba> --restart-cmd <cmd> [--stop-cmd <cmd>] [--installed /usr/local/bin/amoeba] [--env-file F] [--dir /etc/amoeba] [options]\n\
          \x20   options: [--backup-dir D] [--passphrase-file F | --recipient age1... --identity KEYFILE]\n\
-         \x20            [--health-url http://127.0.0.1:8080/healthz] [--timeout 120]\n\
+         \x20            [--health-url http://127.0.0.1:8080/readyz] [--timeout 120]\n\
          \n\
          backup/restore read the passphrase from AMOEBA_BACKUP_PASSPHRASE when no key option is given."
     );
@@ -492,7 +492,10 @@ fn run_check_app(args: &[String]) -> ExitCode {
 }
 
 const DEFAULT_COMPOSE_DIR: &str = "/opt/amoeba";
-const DEFAULT_HEALTH_URL: &str = "http://127.0.0.1:8080/healthz";
+/// The upgrade waits for the new gateway to be ready to serve (`/readyz`:
+/// catalog loads, JWKS keys cached, Docker answers when used), not only for
+/// its process to answer (`/healthz`).
+const DEFAULT_HEALTH_URL: &str = "http://127.0.0.1:8080/readyz";
 
 #[derive(Debug, Default, PartialEq)]
 struct UpgradeFlags {
@@ -740,6 +743,20 @@ mod upgrade_tests {
         assert!(err.contains("--restart-cmd"), "{err}");
         assert!(parse_upgrade_flags(&args(&["0.2", "--timeout", "0"])).is_err());
         assert!(parse_upgrade_flags(&args(&["0.2", "--bogus"])).is_err());
+    }
+
+    #[test]
+    fn the_upgrade_waits_for_readyz_by_default() {
+        assert!(
+            DEFAULT_HEALTH_URL.ends_with("/readyz"),
+            "{DEFAULT_HEALTH_URL}"
+        );
+        let f = parse_upgrade_flags(&args(&["0.2", "--health-url", "http://h:1/healthz"])).unwrap();
+        assert_eq!(
+            f.health_url.as_deref(),
+            Some("http://h:1/healthz"),
+            "still overridable"
+        );
     }
 
     #[test]

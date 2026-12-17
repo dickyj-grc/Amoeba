@@ -217,7 +217,7 @@ pub fn backup_name(label: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -235,6 +235,76 @@ mod tests {
             .run(&Cmd::new("sleep", &["5"]).timeout(Duration::from_millis(200)))
             .unwrap_err();
         assert!(err.contains("did not finish"), "{err}");
+    }
+
+    /// A local HTTP server answering each request, in turn, after the
+    /// delay and with the status given; the last answer repeats.
+    pub(crate) fn scripted_server(script: Vec<(u64, u16)>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut n = 0;
+            for conn in listener.incoming() {
+                let Ok(mut conn) = conn else { continue };
+                let (delay, status) = script[n.min(script.len() - 1)];
+                n += 1;
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 2048];
+                    let _ = conn.read(&mut buf);
+                    std::thread::sleep(Duration::from_millis(delay));
+                    let body = if status == 200 {
+                        "{\"ready\":true}"
+                    } else {
+                        "{\"ready\":false}"
+                    };
+                    let _ = write!(
+                        conn,
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
+            }
+        });
+        format!("http://{addr}/readyz")
+    }
+
+    // @lat: [[ops#Upgrade#Readiness probe]]
+    #[test]
+    fn the_probe_passes_only_a_ready_answer_in_time() {
+        // Ready.
+        assert!(
+            HttpProbe::new(&scripted_server(vec![(0, 200)]))
+                .unwrap()
+                .check()
+        );
+        // Up but not ready: /readyz answers 503.
+        assert!(
+            !HttpProbe::new(&scripted_server(vec![(0, 503)]))
+                .unwrap()
+                .check()
+        );
+        // A slow answer inside the 3 s probe timeout still counts.
+        assert!(
+            HttpProbe::new(&scripted_server(vec![(1000, 200)]))
+                .unwrap()
+                .check()
+        );
+        // No answer within the probe timeout: not ready.
+        let started = Instant::now();
+        assert!(
+            !HttpProbe::new(&scripted_server(vec![(4500, 200)]))
+                .unwrap()
+                .check()
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(4400),
+            "the probe gave up"
+        );
+        // Nothing listening.
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/readyz", free.local_addr().unwrap());
+        drop(free);
+        assert!(!HttpProbe::new(&url).unwrap().check());
     }
 
     #[test]

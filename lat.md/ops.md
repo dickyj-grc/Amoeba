@@ -36,11 +36,11 @@ With a domain, doctor reads the cached certificate's expiry: missing or under 14
 
 ## Upgrade
 
-`amoeba-admin upgrade` checks the config against the new version, backs up, switches, and waits for `/healthz`; if the new gateway is not healthy in time it puts the old version and state back on its own.
+`amoeba-admin upgrade` checks the config against the new version, backs up, switches, and waits for `/readyz`; if the new gateway is not ready in time it puts the old version and state back on its own.
 
 [[src/ops/upgrade/mod.rs#run]] holds the order and the decisions and reaches the install only through the `Platform` trait (current, check_config, backup, switch, healthy, rollback, sleep), so tests drive it without Docker. Exit 0 means upgraded; 1 means refused, rolled back, or the rollback failed too.
 
-The order: inspect what runs, run the target's `amoeba --check-config`, write an encrypted backup ([[ops#Backup and restore]]), switch, then poll the health URL (default `http://127.0.0.1:8080/healthz`) every 2 s for up to `--timeout` (120 s). Three healthy probes in a row are needed, so a gateway in a crash loop that answers once does not count. A failed switch or health wait rolls back, then health is polled again and the report says whether the old version is healthy.
+The order: inspect what runs, run the target's `amoeba --check-config`, write an encrypted backup ([[ops#Backup and restore]]), switch, then poll the health URL (default `http://127.0.0.1:8080/readyz`, see [[ops#Upgrade#Readiness probe]]) every 2 s for up to `--timeout` (120 s). Three healthy probes in a row are needed, so a gateway in a crash loop that answers once does not count. A failed switch or health wait rolls back, then health is polled again and the report says whether the old version is healthy.
 
 The backup is always encrypted: `AMOEBA_BACKUP_PASSPHRASE` or `--passphrase-file`, or `--recipient` together with `--identity`, since a rollback must open it again. Restore overwrites every file in the backup but leaves files the new version added.
 
@@ -77,3 +77,9 @@ The Compose rollback re-tags the old image ID with its old tag, writes `.env` ba
 ### Binary rollback
 
 With real files, a new binary that fails its health check is replaced by the previous one, the state it changed is restored from the backup, and the old binary answers healthy again.
+
+### Readiness probe
+
+The upgrade waits for `/readyz`, not `/healthz`: a gateway that answers but cannot serve (catalog not loading, no JWKS keys, Docker not answering when used) is not kept. `--health-url` still overrides it.
+
+[[src/ops/upgrade/shell.rs#HttpProbe]] counts only a 2xx answer within 3 s. Tests against a local scripted server: 200 passes, 503 fails, a 1 s answer passes, no answer in 3 s fails, a closed port fails; an upgrade whose `/readyz` turns 200 after two 503s is kept, one that stays 503 is rolled back. Backup, switch and rollback are unchanged. Only the gateway is upgraded here; app upgrades are [[ledger#Application lifecycle events#Installs and upgrades]].

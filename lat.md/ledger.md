@@ -26,13 +26,13 @@ This works for the non-root gateway container, whose user owns the run directory
 
 ## Schema version
 
-The store records its schema in `PRAGMA user_version` ([[src/ledger.rs#SCHEMA_VERSION]], now 2), and [[src/ledger.rs#ensure_schema]] settles it in one IMMEDIATE transaction at start.
+The store records its schema in `PRAGMA user_version` ([[src/ledger.rs#SCHEMA_VERSION]], now 3), and [[src/ledger.rs#ensure_schema]] settles it in one IMMEDIATE transaction at start.
 
-- An empty store gets schema 2 ([[src/ledger.rs#schema_sql]]).
-- An unversioned store is adopted only if its tables, indexes and triggers are exactly schema 1, as stores written by pre-release builds of this ledger are, and is then migrated to 2; [[src/ledger.rs#check_shape]] compares them with a fresh in-memory copy. An older pre-release store without `ingress_high`, or any other database, is refused.
-- A store at version 1 must match schema 1 and is migrated to 2; a store at 2 must match schema 2; a newer or invalid version is refused.
+- An empty store gets schema 3 ([[src/ledger.rs#schema_sql]]).
+- An unversioned store is adopted only if its tables, indexes and triggers are exactly schema 1, as stores written by pre-release builds of this ledger are, and is then migrated to 3; [[src/ledger.rs#check_shape]] compares them with a fresh in-memory copy. An older pre-release store without `ingress_high`, or any other database, is refused.
+- A store at version 1 or 2 must match that schema and is migrated to 3; a store at 3 must match schema 3; a newer or invalid version is refused.
 
-Refused stores are not changed: the version is read before anything is written, and the journal mode (which writes the file header) is switched only after the schema is settled. Each forward step runs in the same transaction, only adds objects, and never drops or recreates data; the result must match a fresh schema 2 before the version is set.
+Refused stores are not changed: the version is read before anything is written, and the journal mode (which writes the file header) is switched only after the schema is settled. Each forward step runs in the same transaction, only adds objects, and never drops or recreates data; the result must match a fresh schema 3 before the version is set.
 
 ## Test-only controls
 
@@ -82,7 +82,7 @@ A missing work, another owner's and another organisation's all get the same 404.
 
 Schema 2 adds `http_requests`: each record of the request log, stored by the same writer through the same bounded queue. It is not work evidence and never joins a work.
 
-The four things stay apart: one HTTP request (`http_requests`), its MCP tool-call events (`ledger_events`, kind `tool_call`), their Work ID (`work_orders`), and the store's own markers. Application lifecycle events have no table yet. A request and its tool events share `request_id`, so they can be joined; nothing else ties them.
+The four things stay apart: one HTTP request (`http_requests`), its MCP tool-call events (`ledger_events`, kind `tool_call`), their Work ID (`work_orders`), and the store's own markers. Application lifecycle events have their own table ([[ledger#Application lifecycle events]]). A request and its tool events share `request_id`, so they can be joined; nothing else ties them.
 
 Only names and numbers are stored: request IDs, method, route kind, caller, organisation, subject, acting app, services, operation, tool names, status, outcome, reason, timings, call count, `mcp_check` and the MCP reply counts. No bodies, arguments, results, prompts, queries, headers or tokens. `mcp_check` says what the gateway read of an MCP reply; it is not verification of a business outcome. No retention, pruning or backup exists: production policy is undecided.
 
@@ -115,3 +115,59 @@ Each drop is counted by reason in `/admin/ledger/status` (`http_requests`: queue
 [[src/ledger.rs#Ledger#read_requests]] returns keyset pages of stored records. It is not mounted on any route: who may read which records is not decided yet (whether users may read their own records and deployers their apps' records).
 
 The organisation is always the token's. A user gets only its own `(org, sub)` rows, and an admin its organisation's rows. Rows without a verified identity are instance-wide and returned only to an admin that asks for them; nobody else sees them.
+
+## Application lifecycle events
+
+Schema 3 adds `app_lifecycle_events`: what the gateway did to an app and saw happen, as a timeline that answers why a call was slow. Same writer, same bounded queue; not work evidence, never joined to a work.
+
+Each row has the app, the organisations it belongs to (`orgs`, empty for an app every organisation may use), `kind`, `phase`, an `operation_id` shared by the events of one operation, `cause`, a fixed `reason` word on failure, `duration_ms`, and for upgrades the two package versions. [[src/ledger.rs#LifecycleEvent]] builds them; [[src/ledger.rs#note_lifecycle]] does nothing with the ledger off.
+
+Phases keep apart what was asked (`requested`), what finished (`completed`), what failed (`failed`) and what was only seen (`observed`, as `app.observed_down` after a refused connection). A `requested` with no later `completed` or `failed` is an unknown outcome, as after a crash (`ledger.recovered`). No event says a business outcome happened, and `app.stop` with cause `idle` (asleep) is not a measurement of memory freed or money saved.
+
+No image reference, command, argument, environment value, secret or driver output is stored; failures carry only `start_failed`, `stop_failed`, `not_ready`, `pull_failed`, `pull_timeout`, `pull_not_run`, `not_in_catalog`, `driver_not_built` or `connect_failed`.
+
+What is not recorded: application rollback (none exists), gateway upgrades and rollbacks (another process, `amoeba-admin`, see [[ops#Upgrade]]), pulls a driver makes inside its own start, and the state of apps already running when the gateway starts.
+
+### Migration from schema 2
+
+A schema 2 store gets the table, its indexes and append-only triggers, and two `http_requests` columns (`wake_id`, `wake_joined`), in the same transaction; every row is kept and the result must equal a fresh schema 3.
+
+A store marked 2 that already holds schema 3 objects is refused, unchanged. The file, WAL and SHM stay owner-only.
+
+### Stored once, in order
+
+A row is unique by `(instance_id, instance_seq)`: the gateway process and the order it emitted events in; `seq` is commit order. Rows cannot be updated or deleted, and a clean restart leaves them as they were.
+
+### Wakes
+
+A request that finds its app asleep starts one shared wake ([[src/lifecycle/container.rs#begin_or_join_wake]]): `app.wake` requested, `app.start` requested and completed or failed, `app.ready`, then `app.wake` completed or failed, all with one `operation_id` and cause `request`.
+
+`app.wake requested` names the request that started it (`request_id`, and `request_org`, the caller's verified organisation). Requests that arrive meanwhile join it and add no events; each request's row in `http_requests` carries the wake's `wake_id`, with `wake_joined` 0 for the one that began it and 1 for the others. `wake_ms` stays the time that request waited. With the ledger off the in-memory record still carries `wake_id`.
+
+### Image pulls and preparation
+
+The readiness probe ([[src/apps/manager.rs#spawn_readiness_probe]]) records `image.pull` only when a pull actually starts, then `app.start` and `app.ready`, with cause `install`, `gateway_start` or `retry`. A pull that fails or times out records why, never the image or the error text.
+
+An app missing from the catalog or without a driver records `app.prepare failed`.
+
+### Sleep and stops
+
+Every stop the gateway makes goes through [[src/lifecycle/reaper.rs#stop_recorded]]: `app.stop` requested, then completed or failed, with cause `idle` (the reaper putting an app to sleep) or `settings_changed`.
+
+### Installs and upgrades
+
+Installs and uninstalls through the app routes record `app.install`, `app.upgrade`, `app.replace` or `app.uninstall`, phase `completed`, cause `catalog_updated`.
+
+An upgrade is the same app from the same source and carries `version_from` and `version_to`. These are application upgrades, never the gateway's own.
+
+### Reading and isolation
+
+[[src/ledger.rs#Ledger#read_lifecycle]] returns keyset pages; no route serves it yet. Only an admin with an organisation reads anything: events of apps in that organisation, and of shared apps when asked.
+
+A triggering `request_id` is shown only to the organisation it came from; another tenant reading a shared app's wake sees no request ID.
+
+### Drops and failures are counted
+
+Lifecycle events may hold at most a quarter of the queue, so with request records (half) they cannot crowd out tool-call evidence.
+
+Drops and failed commits are counted under `lifecycle` in `/admin/ledger/status` and written as `ledger.lifecycle_gap` rows.

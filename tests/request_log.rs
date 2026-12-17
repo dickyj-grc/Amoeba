@@ -1058,6 +1058,8 @@ fn the_log_keeps_only_the_newest_records() {
             mcp_check: None,
             mcp_replies: None,
             ledger: None,
+            wake_id: None,
+            wake_joined: None,
         });
     }
     let ids: Vec<_> = log.recent().into_iter().map(|r| r.request_id).collect();
