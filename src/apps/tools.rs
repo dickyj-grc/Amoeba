@@ -161,7 +161,26 @@ async fn running_host(
         .then(|| state.drivers.load().get(name).cloned())
         .flatten();
     if let Some(driver) = driver {
-        match driver.ensure_started().await {
+        let orgs = crate::apps::manager::orgs_of(service);
+        let op = crate::ledger::new_operation_id();
+        let event = |phase| {
+            crate::ledger::LifecycleEvent::new(name, &orgs, "app.start", phase)
+                .op(&op)
+                .cause("tool_check")
+        };
+        crate::ledger::note_lifecycle(state.ledger.get(), event("requested"));
+        let starting = std::time::Instant::now();
+        let started = driver.ensure_started().await;
+        crate::ledger::note_lifecycle(
+            state.ledger.get(),
+            match &started {
+                Ok(_) => event("completed").took(starting.elapsed()),
+                Err(_) => event("failed")
+                    .reason("start_failed")
+                    .took(starting.elapsed()),
+            },
+        );
+        match started {
             Ok(host) => {
                 if let Some(runtime) = &runtime {
                     if let Some(host) = &host {

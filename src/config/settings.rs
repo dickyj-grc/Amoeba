@@ -32,6 +32,9 @@ pub struct AmoebaConfig {
     /// ChatGPT and Claude can sign a person in ([`crate::oauth`]).
     #[serde(default)]
     pub oauth: OAuthSettings,
+    /// The work ledger; absent means off ([`crate::ledger`]).
+    #[serde(default)]
+    pub ledger: Option<crate::ledger::LedgerSettings>,
 }
 
 /// `[oauth]` in `config.toml`. Off by default; local JWT mode only.

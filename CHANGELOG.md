@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Request records and `x-request-id`
+
+- **Every response carries one `x-request-id`, and Amoeba makes it** (a UUID v4). A caller's own valid ID (1 to 128 letters, digits, `.`, `_`, `:` or `-`) cannot replace it: it is kept as `client_request_id` in the record, the log line and MCP replies. Apps receive Amoeba's ID on every call made for the request, including those `/mcp` and `/mcp/hub` make; a caller's raw `x-request-id` is no longer forwarded, and an app's own no longer reaches the client.
+- **Trusted services set the main ID.** `POST /admin/apps/<name>/token` takes `"request_id_authority": true` (admins only) and signs it into the service token; such a token's valid `x-request-id` becomes the main ID. The token list shows which tokens hold it.
+- **Agents see the ID in MCP replies too**: in a JSON-RPC error's `data` (`request_id`, `client_request_id`) on `/mcp` and the hub, and in the `_meta` of hub `tools/call` results (`amoeba/request_id`, `amoeba/client_request_id`).
+- **Approvals carry the ID.** The confirm-before-write approver gets `request_id` and, when deciding, `asked_request_id` (sealed into the request state); `GET /admin/flow` events carry both.
+- **One record per API request, refusals included**: who called, which services and MCP tools, the outcome (`ok`, `rejected` with the existing rejection reason, `app_error`, `mcp_error`, `error`), wake time, upstream time and total time. The newest 1,000 are kept in memory and each is logged as an `amoeba_request` JSON line; no headers, bodies, query strings, tool arguments or tokens are recorded. The `amoeba_usage_telemetry` line is unchanged apart from a new `request_id` field.
+- **MCP errors are seen on direct calls too.** A `POST` to an MCP app through `/v1/<service>/...` that answers with HTTP success is read (up to 1 MiB, passed on as it arrives, bytes unchanged) for JSON-RPC errors and `isError` results, batches included; such a record is `mcp_error` with `reason` `jsonrpc-error`, `tool-error`, `batch-partial` or `batch-error`. New record fields: `mcp_check` (`checked`, `no-reply`, `stream`, `too-large`, `not-jsonrpc`, `incomplete`; only `checked` means the result is known) and `mcp_replies` (counts only).
+- **A request that ends without a response still gets one record**: outcome `incomplete`, status 499, reason `no-response`.
+
+### Work ledger
+
+- **An optional SQLite work ledger for hub `tools/call`**, off unless the config has a `[ledger]` table. SQLite is its only store: one writer thread, WAL and `synchronous=FULL`, and a bounded queue that never blocks the call. Each call gets one append-only row with the organisation, owner and credential from verified claims, the request IDs, service and tool names, and an outcome that tells calls the app answered from calls the gateway refused; arguments, queries, results and tokens are never stored.
+- **Work IDs.** A credential's calls within the idle gap form one work, keyed by organisation and owner; a new credential opens a new work that names its predecessor. Hub results carry `amoeba/ledger`, `amoeba/work_id` and `amoeba/work_resolution` in `_meta`, and the response an `x-amoeba-ledger` ack (`durable`, `pending` or `not_recorded`).
+- **Gaps stay visible**: every call is numbered before it is queued, refused calls are written as `ledger.gap` rows, and `ledger.stopped` / `ledger.recovered` mark clean and unclean stops, so a work's coverage can say `possibly_incomplete`.
+- **`GET /ledger?work_id=`** returns one work's events in pages to its owner or to an admin of the same organisation; any other work gets the same 404. Queue and instance counters are at `GET /admin/ledger/status` (admin only).
+- On Unix the store's files are kept at mode 0600 and links are refused; the schema is versioned with `PRAGMA user_version` (1), and newer or unknown stores are refused unchanged. Test-only controls exist only in builds with the `ledger-test-hooks` feature. New dependency: `rusqlite` (bundled SQLite).
+
+- Ledger schema 2: with `[ledger]` on, every request record is also stored in `http_requests`, through the same writer and bounded queue, without waiting. Schema 1 stores are migrated in place; drops and failed commits are counted (`/admin/ledger/status`, `ledger.request_gap`). Not readable over HTTP yet; no retention or pruning.
+- Ledger schema 3: with `[ledger]` on, application lifecycle events are stored in `app_lifecycle_events`: image pulls, starts, readiness, wakes (one per shared start, naming the request that began it), stops and idle sleep, and app installs, upgrades and uninstalls; each request record notes the wake it waited on (`wake_id`, `wake_joined`). Only fixed reason words, no image names or output. Schema 2 stores are migrated in place. Not readable over HTTP yet. Applications have no rollback, so none is recorded.
+- `amoeba-admin upgrade` now waits for `/readyz` (ready to serve) instead of `/healthz` by default; `--health-url` still overrides it.
+- MCP replies read through `/v1` share a 32 MiB budget; past it a reply is passed on unread with `mcp_check` `over-budget`. A request cancelled while its token is checked is now recorded once.
+
+### Activity page
+
+- **The console has an Activity page**, read from the ledger: stored HTTP requests, hub tool-call outcomes, wakes, lifecycle events and recording gaps of the admin's organisation. Four admin GETs serve it under `/admin/activity/` (`requests`, `request?request_id=`, `lifecycle`, `summary`), all bounded, keyset-paged and scoped to the token's organisation; unknown or out-of-range parameters get 400. Units are never mixed, and a reply that was not inspected is never shown as a success. Reading stays admin-only until other reader scopes are decided. Ledger schema 4 adds indexes only.
+- **Concurrent first requests to a scale-to-zero app all start or join one wake.** A request now decides whether it needs a start before it touches the app, so a second request no longer finds nothing listening and gets 503 `app-restarting`.
+- **Activity summaries are bounded by rows examined**, not only by rows returned: each source examines at most 10,000 rows (coverage at most 1,000 markers per kind) and says when it stopped and from when its counts are complete.
+- **A finished start leaves its slot before anyone sees its result**, so the request after a failed start goes on to the app instead of getting `driver-start-failed` again.
+
 ## 0.2.0 — 2026-12-15
 
 Install any MCP server by name, safe upgrades with automatic rollback, sign in with company identity providers, 1-Click VM images, and benchmarks.

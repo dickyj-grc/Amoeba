@@ -31,9 +31,23 @@ pub struct ServiceRuntimeState {
     /// The cold start in progress, if any. Requests that arrive while it
     /// runs wait on the same start instead of starting the workload again,
     /// and it keeps going after they give up (see [`begin_or_join_start`]).
-    starting: Mutex<Option<ColdStartFuture>>,
+    starting: Mutex<Option<(ColdStartFuture, String)>>,
     /// Unix seconds when the cold start in `starting` began.
     start_began_unix: AtomicU64,
+    /// Requests that decided to start or join a cold start and have not
+    /// finished it yet. Raised before the request touches the service, so a
+    /// request that sees the service as just used also sees a start coming,
+    /// even before it is in `starting` (see [`Self::announce_start`]).
+    starts_pending: AtomicU64,
+}
+
+/// A request's announced cold start; withdrawn when dropped.
+pub struct PendingStart(Arc<ServiceRuntimeState>);
+
+impl Drop for PendingStart {
+    fn drop(&mut self) {
+        self.0.starts_pending.fetch_sub(1, Ordering::Release);
+    }
 }
 
 /// How a cold start (driver start, then the readiness wait) ended.
@@ -63,7 +77,25 @@ impl ServiceRuntimeState {
             run_state: AtomicU8::new(RUN_UNKNOWN),
             starting: Mutex::new(None),
             start_began_unix: AtomicU64::new(0),
+            starts_pending: AtomicU64::new(0),
         }
+    }
+
+    /// Announces that this request will start or join a cold start. Call it
+    /// before [`Self::touch`]: the release fence orders the announcement
+    /// before the touch, so [`Self::start_pending`] sees it in any request
+    /// that sees the touch.
+    pub fn announce_start(self: &Arc<Self>) -> PendingStart {
+        self.starts_pending.fetch_add(1, Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
+        PendingStart(self.clone())
+    }
+
+    /// Whether another request has announced a cold start it has not
+    /// finished. Call it after reading the activity counters.
+    pub fn start_pending(&self) -> bool {
+        std::sync::atomic::fence(Ordering::Acquire);
+        self.starts_pending.load(Ordering::Relaxed) > 0
     }
 
     /// Whether a cold start is running right now.
@@ -185,24 +217,68 @@ pub fn begin_or_join_start(
     runtime: &Arc<ServiceRuntimeState>,
     begin: impl FnOnce() -> BoxFuture<'static, ColdStart>,
 ) -> ColdStartFuture {
+    begin_or_join_wake(runtime, |_| begin()).0
+}
+
+/// A cold start one request began or joined.
+pub struct Wake {
+    pub start: ColdStartFuture,
+    /// Names the start: every request that waits on it gets the same ID.
+    pub operation_id: String,
+    /// The start was already running: this request did not begin it.
+    pub joined: bool,
+}
+
+/// [`begin_or_join_start`] that also names the start, so each request can
+/// say which start it waited on and only the one that began it records the
+/// start. `begin` gets the new start's operation ID.
+pub fn begin_or_join_wake(
+    runtime: &Arc<ServiceRuntimeState>,
+    begin: impl FnOnce(&str) -> BoxFuture<'static, ColdStart>,
+) -> (ColdStartFuture, Wake) {
     let mut slot = runtime.starting.lock().unwrap();
-    if let Some(start) = slot.as_ref() {
-        return start.clone();
+    if let Some((start, id)) = slot.as_ref() {
+        let wake = Wake {
+            start: start.clone(),
+            operation_id: id.clone(),
+            joined: true,
+        };
+        return (start.clone(), wake);
     }
-    let start = begin().shared();
+    let operation_id = uuid::Uuid::new_v4().to_string();
+    // The start leaves the slot as it finishes, before any waiter sees its
+    // result. Cleared only by a later task, the slot still held a finished
+    // start when the next request came, and that request joined it: a
+    // failed start answered again instead of the next request going on.
+    let began = begin(&operation_id);
+    let owner = Arc::downgrade(runtime);
+    let id = operation_id.clone();
+    let start = async move {
+        let ended = began.await;
+        if let Some(runtime) = owner.upgrade() {
+            let mut slot = runtime.starting.lock().unwrap();
+            if slot.as_ref().is_some_and(|(_, held)| *held == id) {
+                *slot = None;
+            }
+        }
+        ended
+    }
+    .boxed()
+    .shared();
     runtime
         .start_began_unix
         .store(now_unix(), Ordering::Relaxed);
-    *slot = Some(start.clone());
+    *slot = Some((start.clone(), operation_id.clone()));
     drop(slot);
+    let wake = Wake {
+        start: start.clone(),
+        operation_id,
+        joined: false,
+    };
 
-    let driven = start.clone();
-    let runtime = runtime.clone();
-    tokio::spawn(async move {
-        driven.await;
-        *runtime.starting.lock().unwrap() = None;
-    });
-    start
+    // Drives the start to its end even if every waiter gives up.
+    tokio::spawn(start.clone());
+    (start, wake)
 }
 
 /// Waits up to `max` for a cold start. `None` means it is still running.
@@ -317,6 +393,28 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(!runtime.start_in_flight(), "a finished start is cleared");
+    }
+
+    // @lat: [[gateway#Gateway#Cold start cap#A finished start leaves its slot]]
+    #[tokio::test]
+    async fn a_finished_start_is_gone_before_its_waiters_see_the_result() {
+        let runtime = Arc::new(ServiceRuntimeState::new());
+        let failed = begin_or_join_start(&runtime, || {
+            async { ColdStart::StartFailed("no driver".into()) }.boxed()
+        });
+        assert_eq!(
+            wait_for_start(failed, Duration::from_secs(5)).await,
+            Some(ColdStart::StartFailed("no driver".into()))
+        );
+        // No yield in between: the spawned task has not run yet.
+        assert!(!runtime.start_in_flight(), "the failed start left the slot");
+        let next = begin_or_join_start(&runtime, || async { ColdStart::Ready }.boxed());
+        assert_eq!(
+            wait_for_start(next, Duration::from_secs(5)).await,
+            Some(ColdStart::Ready),
+            "the next request begins a new start instead of joining the failed one"
+        );
+        assert!(!runtime.start_in_flight());
     }
 
     // @lat: [[gateway#Gateway#Cold start cap#Wait bound is configurable]]

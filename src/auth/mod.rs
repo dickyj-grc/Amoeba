@@ -46,9 +46,27 @@ pub struct Claims {
     /// on a service token. Absent on sign-in, OAuth and delegated tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// Set only on a service token an admin issued to set the main request
+    /// ID ([`Claims::may_set_request_id`]). Signed with the token, so a
+    /// caller cannot add it; absent everywhere else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub request_id_authority: bool,
 }
 
 impl Claims {
+    /// Whether this token's `x-request-id` becomes the main request ID
+    /// instead of `client_request_id` ([`crate::metering::request_log`]).
+    /// Only a service token issued with `request_id_authority` qualifies;
+    /// delegated, OAuth, IdP and personal tokens never do.
+    pub fn may_set_request_id(&self) -> bool {
+        self.request_id_authority
+            && self.kind.as_deref() == Some("service")
+            && self.via.is_none()
+            && self.svc.is_none()
+            && self.resource.is_none()
+            && self.client_id.is_none()
+    }
+
     /// A console sign-in token: not a personal, OAuth, delegated or service
     /// token. Only these may mint personal tokens, so a token cannot be
     /// used to make a longer-lived or stronger one.

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Activity, Link2, LogOut, Plus, ShieldCheck, Terminal, Users } from 'lucide-react';
+import { Activity, History, Link2, LogOut, Plus, ShieldCheck, Terminal, Users } from 'lucide-react';
 import { api } from '../api/client';
 import { usernameFromToken } from '../lib/users';
 
@@ -9,6 +9,7 @@ interface NavbarProps {
   onOpenCli: () => void;
   onOpenConnections: () => void;
   onOpenUsers: () => void;
+  onOpenActivity: () => void;
   isAuthenticated: boolean;
 }
 
@@ -18,6 +19,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenCli,
   onOpenConnections,
   onOpenUsers,
+  onOpenActivity,
   isAuthenticated,
 }) => {
   return (
@@ -57,6 +59,15 @@ export const Navbar: React.FC<NavbarProps> = ({
               >
                 <Users className="h-3.5 w-3.5 text-muted-foreground" />
                 <span>Users</span>
+              </button>
+
+              <button
+                onClick={onOpenActivity}
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-md bg-secondary/80 hover:bg-secondary px-3 py-1.5 text-xs font-medium text-secondary-foreground transition-colors border border-border"
+                title="Requests, tool outcomes, wakes and recording gaps"
+              >
+                <History className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>Activity</span>
               </button>
 
               <button

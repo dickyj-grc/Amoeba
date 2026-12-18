@@ -14,5 +14,7 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[security-classes]] — Attack classes on MCP gateways (SSRF, tool poisoning, OverReach and more): the incident, Amoeba's defence, what is left open, one test each.
 - [[database]] — The database service: approved tables and queries over PostgreSQL with per-role column masking, guardrails and MCP tools.
 - [[ops]] — Running a gateway for real: encrypted backup and restore of its state, and `amoeba-admin doctor`.
+- [[ledger]] — an optional append-only SQLite record of hub tool calls (SQLite only), grouped into works, with gaps, coverage, file protection and schema versioning.
+- [[activity]] — The console's Activity page and its admin read API over the ledger: requests, tool outcomes, wakes, lifecycle and recording gaps, per organisation.
 - [[conformance]] — The official MCP conformance suite in CI against `/mcp` and `/mcp/hub`: baseline, auth proxy, published results.
 - [[access-catalog]] — Planned: a generic who × resource × action editor fed by per-service catalogs (static, endpoint, query, OpenAPI, MCP), external services and per-role credentials.

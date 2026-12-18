@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
@@ -1355,8 +1355,10 @@ async fn stop_service_containers(
 
 /// Spawn a background task that pulls an app's image(s), starts it once, and
 /// probes its port. The task updates the per-app `AppLifecycleState` as it
-/// progresses (`installed` -> `pulling` -> `ready`/`error`).
-pub fn spawn_readiness_probe(state: Arc<AppState>, app_name: String) {
+/// progresses (`installed` -> `pulling` -> `ready`/`error`), and records each
+/// step as lifecycle events under one operation ID, with `cause` (`install`,
+/// `gateway_start` or `retry`).
+pub fn spawn_readiness_probe(state: Arc<AppState>, app_name: String, cause: &'static str) {
     tokio::spawn(async move {
         let Some(app_state) = state.app_state(&app_name) else {
             return;
@@ -1370,6 +1372,15 @@ pub fn spawn_readiness_probe(state: Arc<AppState>, app_name: String) {
         }
 
         app_state.transition(LifecycleStatus::Pulling, None);
+        let op = crate::ledger::new_operation_id();
+        let ledger = state.ledger.get().cloned();
+        let record = |orgs: &[&str], kind: &'static str, phase: &'static str| {
+            crate::ledger::LifecycleEvent::new(&app_name, orgs, kind, phase)
+                .op(&op)
+                .cause(cause)
+        };
+        let note =
+            |e: crate::ledger::LifecycleEvent| crate::ledger::note_lifecycle(ledger.as_ref(), e);
 
         // Wait for the catalog watcher to pick up the just-written service
         // (it reloads asynchronously after the install handler writes
@@ -1391,14 +1402,36 @@ pub fn spawn_readiness_probe(state: Arc<AppState>, app_name: String) {
                 LifecycleStatus::Error,
                 Some("service removed from catalog".to_string()),
             );
+            note(record(&[], "app.prepare", "failed").reason("not_in_catalog"));
             return;
         };
+        let orgs = orgs_of(&service_cfg);
+        let event = |kind, phase| record(&orgs, kind, phase);
 
         let apple = crate::config::watcher::service_uses_apple_container(
             &service_cfg,
             &state.catalog.load(),
         );
-        if let Err(e) = pull_images(&service_cfg, apple).await {
+        // Only an actual pull is recorded; an image already here needs none.
+        let pull_began = std::sync::Mutex::new(None::<Instant>);
+        let pulled = pull_images(&service_cfg, apple, || {
+            *pull_began.lock().unwrap() = Some(Instant::now());
+            note(event("image.pull", "requested"));
+        })
+        .await;
+        let pull_began = *pull_began.lock().unwrap();
+        if let Some(began) = pull_began {
+            note(match &pulled {
+                Ok(()) => event("image.pull", "completed").took(began.elapsed()),
+                Err(e) => event("image.pull", "failed")
+                    .reason(pull_failure_reason(e))
+                    .took(began.elapsed()),
+            });
+        }
+        if let Err(e) = pulled {
+            if pull_began.is_none() {
+                note(event("image.pull", "failed").reason(pull_failure_reason(&e)));
+            }
             app_state.transition(
                 LifecycleStatus::Error,
                 Some(format!("image pull failed: {e}")),
@@ -1425,12 +1458,23 @@ pub fn spawn_readiness_probe(state: Arc<AppState>, app_name: String) {
                 LifecycleStatus::Error,
                 Some("driver was not built in time".to_string()),
             );
+            note(event("app.prepare", "failed").reason("driver_not_built"));
             return;
         };
 
+        note(event("app.start", "requested"));
+        let starting = Instant::now();
         let resolved_host = match driver.ensure_started().await {
-            Ok(host) => host,
+            Ok(host) => {
+                note(event("app.start", "completed").took(starting.elapsed()));
+                host
+            }
             Err(e) => {
+                note(
+                    event("app.start", "failed")
+                        .reason("start_failed")
+                        .took(starting.elapsed()),
+                );
                 app_state.transition(
                     LifecycleStatus::Error,
                     Some(format!("failed to start: {e}")),
@@ -1458,6 +1502,7 @@ pub fn spawn_readiness_probe(state: Arc<AppState>, app_name: String) {
         let host = resolved_host
             .as_deref()
             .unwrap_or_else(|| service_cfg.upstream_host());
+        let waiting = Instant::now();
         if !wait_until_ready(
             host,
             service_cfg.placement.port,
@@ -1469,6 +1514,11 @@ pub fn spawn_readiness_probe(state: Arc<AppState>, app_name: String) {
                 Some(c) => image_ports(&c.image, apple).await,
                 None => Vec::new(),
             };
+            note(
+                event("app.ready", "failed")
+                    .reason("not_ready")
+                    .took(waiting.elapsed()),
+            );
             app_state.transition(
                 LifecycleStatus::Error,
                 Some(not_ready_message(service_cfg.placement.port, &hint)),
@@ -1476,6 +1526,7 @@ pub fn spawn_readiness_probe(state: Arc<AppState>, app_name: String) {
             return;
         }
 
+        note(event("app.ready", "completed").took(waiting.elapsed()));
         app_state.transition(LifecycleStatus::Ready, None);
         info!(app = %app_name, "app is ready");
         // An MCP app's tools are pinned the first time it is ready.
@@ -1483,7 +1534,7 @@ pub fn spawn_readiness_probe(state: Arc<AppState>, app_name: String) {
     });
 }
 
-fn orgs_of(service: &ServiceConfig) -> Vec<&str> {
+pub fn orgs_of(service: &ServiceConfig) -> Vec<&str> {
     if let Some(tenant) = service.tenant.as_deref() {
         return vec![tenant];
     }
@@ -1745,21 +1796,40 @@ async fn run_pull(
         Ok(output) => Ok(output?),
         // Dropping the future drops the child, which kills it.
         Err(_) => Err(AppManagerError::Command(format!(
-            "{what} took longer than {} s and was stopped; check the registry, or raise AMOEBA_PULL_TIMEOUT_SECS",
+            "{what} {PULL_TIMED_OUT} {} s and was stopped; check the registry, or raise AMOEBA_PULL_TIMEOUT_SECS",
             limit.as_secs()
         ))),
     }
 }
 
+/// In the error of a pull that outlasted [`pull_timeout`].
+const PULL_TIMED_OUT: &str = "took longer than";
+
+/// A short reason code for a failed pull, never its output (which may name
+/// private registries or carry an app's own text).
+fn pull_failure_reason(e: &AppManagerError) -> &'static str {
+    match e {
+        AppManagerError::Command(m) if m.contains(PULL_TIMED_OUT) => "pull_timeout",
+        AppManagerError::Command(_) => "pull_failed",
+        _ => "pull_not_run",
+    }
+}
+
 /// `apple` selects Apple's `container` CLI, which keeps its own image store,
 /// instead of Docker.
-async fn pull_images(service: &ServiceConfig, apple: bool) -> Result<(), AppManagerError> {
+/// `pulling` is called once, just before a pull actually starts.
+async fn pull_images(
+    service: &ServiceConfig,
+    apple: bool,
+    pulling: impl FnOnce(),
+) -> Result<(), AppManagerError> {
     if let (true, Some(container)) = (apple, &service.container) {
         // An image built on this host (a source deploy) is only in the local
         // store; pulling it asks Docker Hub and fails.
         if !crate::apps::deploy::should_pull_image(apple_image_present(&container.image).await) {
             return Ok(());
         }
+        pulling();
         let mut cmd = Command::new("container");
         cmd.args(["image", "pull", &container.image]);
         let output = run_pull(
@@ -1781,6 +1851,7 @@ async fn pull_images(service: &ServiceConfig, apple: bool) -> Result<(), AppMana
         if !crate::apps::deploy::should_pull_image(local_image_present(&container.image).await) {
             return Ok(());
         }
+        pulling();
         let mut cmd = Command::new("docker");
         cmd.args(["pull", &container.image]);
         let output = run_pull(

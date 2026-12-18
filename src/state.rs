@@ -42,6 +42,8 @@ pub struct AppState {
     /// Amoeba's own OAuth authorization server, when `[oauth]` is enabled;
     /// set once at startup.
     pub oauth: std::sync::OnceLock<Arc<crate::oauth::OAuthServer>>,
+    /// The work ledger, when `[ledger]` is configured.
+    pub ledger: std::sync::OnceLock<Arc<crate::ledger::Ledger>>,
     /// `[[auth.providers]]`: sign-in with an identity provider and ID-JAG
     /// issuers; set once at startup.
     pub providers: std::sync::OnceLock<Arc<crate::auth::providers::Providers>>,
@@ -57,6 +59,9 @@ pub struct AppState {
     /// Seals the `requestState` of MCP multi round-trip requests on `/mcp`
     /// and `/mcp/hub` ([`crate::routing::mcp_protocol`]).
     pub mcp_state: crate::routing::mcp_protocol::StateSigner,
+    /// The most recent external requests, one record each
+    /// ([`crate::metering::request_log`]).
+    pub requests: crate::metering::request_log::RequestLog,
     /// What each user's agent session read recently, to stop a call that
     /// would leak it ([`crate::routing::flow`]).
     pub flow: crate::routing::flow::FlowGuard,
@@ -143,6 +148,7 @@ impl AppState {
             limits: Default::default(),
             authorization_servers: Default::default(),
             oauth: Default::default(),
+            ledger: Default::default(),
             providers: Default::default(),
             tasks: Arc::new(crate::lifecycle::tasks::TaskTracker::persistent(
                 config_dir.join("open_tasks.json"),
@@ -150,6 +156,7 @@ impl AppState {
             tool_index: crate::apps::hub::ToolIndex::persistent(config_dir.join("tool_index.json")),
             installed_mcp: Default::default(),
             mcp_state: Default::default(),
+            requests: Default::default(),
             flow: Default::default(),
             confirm: Default::default(),
             package_sources: Default::default(),
@@ -333,7 +340,7 @@ impl AppState {
     fn spawn_initial_readiness_probes(state: Arc<Self>) {
         let names: Vec<String> = state.app_states.load().keys().cloned().collect();
         for name in names {
-            crate::apps::manager::spawn_readiness_probe(state.clone(), name);
+            crate::apps::manager::spawn_readiness_probe(state.clone(), name, "gateway_start");
         }
     }
 }

@@ -168,6 +168,19 @@ async fn main() {
         jwt_engine,
         Some(revocation_store),
     );
+    // The work ledger, only when `[ledger]` is configured.
+    if let Some(settings) = config.ledger.clone() {
+        match amoeba::ledger::Ledger::open(settings) {
+            Ok(ledger) => {
+                info!("work ledger on (hub tools/call only)");
+                let _ = app_state.ledger.set(ledger);
+            }
+            Err(e) => {
+                error!("{e}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     // The admin API has two gates. Deploy routes (install, build, settings,
     // status, uninstall, a service token for the app, its files) also accept a
@@ -241,6 +254,26 @@ async fn main() {
         .route(
             "/flow/clear",
             post(amoeba::routing::flow::clear_flow_session),
+        )
+        .route(
+            "/ledger/status",
+            get(amoeba::routing::ledger_routes::admin_status),
+        )
+        .route(
+            "/activity/requests",
+            get(amoeba::routing::ledger_routes::activity_requests),
+        )
+        .route(
+            "/activity/request",
+            get(amoeba::routing::ledger_routes::activity_request),
+        )
+        .route(
+            "/activity/lifecycle",
+            get(amoeba::routing::ledger_routes::activity_lifecycle),
+        )
+        .route(
+            "/activity/summary",
+            get(amoeba::routing::ledger_routes::activity_summary),
         )
         .route("/oauth/connections", get(oauth::list_connections))
         .route(
@@ -344,6 +377,8 @@ async fn main() {
         .route("/register", post(oauth::register));
 
     let shutdown_state = app_state.clone();
+    let ledger_auth_state = app_state.clone();
+    let record_state = app_state.clone();
     // One MCP for every installed service. The handler checks the bearer
     // token itself, the same way the proxy does, because a service-scoped
     // token may list only the services it is allowed to call.
@@ -368,6 +403,12 @@ async fn main() {
             get(hub::metadata),
         )
         .nest("/oauth", oauth_routes)
+        .route(
+            "/ledger",
+            get(amoeba::routing::ledger_routes::read_work).route_layer(
+                middleware::from_fn_with_state(ledger_auth_state, unified_auth_middleware),
+            ),
+        )
         .route("/v1/:service_name/", any(proxy_handler_root))
         .route("/v1/:service_name/*subpath", any(proxy_handler))
         .nest("/admin", admin_routes)
@@ -384,6 +425,12 @@ async fn main() {
     } else {
         app
     };
+    // Outermost: every response, the console's included, gets an
+    // `x-request-id`, and every API request one record (request_log).
+    let app = app.layer(middleware::from_fn_with_state(
+        record_state,
+        amoeba::metering::request_log::request_record,
+    ));
 
     let bind_addr = config.server.bind_addr;
     let listener = bind_or_exit(&bind_addr).await;
@@ -457,6 +504,10 @@ async fn main() {
     }
     // App containers stay up, so a restart does not cold-boot every app.
     shutdown_state.tasks.flush();
+    // Drains queued ledger events and writes the clean-shutdown marker.
+    if let Some(ledger) = shutdown_state.ledger.get().cloned() {
+        let _ = tokio::task::spawn_blocking(move || ledger.shutdown()).await;
+    }
     info!("stopped");
 }
 
@@ -634,6 +685,7 @@ fn load_settings(check_only: bool) -> Result<AmoebaConfig, String> {
             }
             _ => Default::default(),
         },
+        ledger: None,
     };
     // AMOEBA_OAUTH_ENABLED=false keeps the OAuth server off with a domain.
     let oauth_enabled_set = match std::env::var("AMOEBA_OAUTH_ENABLED") {

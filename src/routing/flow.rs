@@ -89,6 +89,13 @@ pub struct Event {
     /// Who decided a confirmation, such as `self`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approver: Option<String>,
+    /// The request this happened in ([`crate::metering::request_log`]), so
+    /// an approval can be matched to the call it was for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// On the retry that answered a confirmation: the request that asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_request_id: Option<String>,
 }
 
 impl Event {
@@ -102,6 +109,8 @@ impl Event {
             outcome,
             reason,
             approver: None,
+            request_id: crate::metering::request_log::current_request_id(),
+            asked_request_id: None,
         }
     }
 }

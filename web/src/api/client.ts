@@ -15,6 +15,8 @@ import {
   ServerInfo,
   ServiceTokenResponse,
   ToolsStatus,
+  ActivitySummary,
+  RequestLookup,
 } from '../types/amoeba';
 import { toServiceItem } from '../lib/services';
 
@@ -44,6 +46,18 @@ function takeSignInFragment(): string | null {
 
 /** An error from the identity provider sign-in, shown on the sign-in screen. */
 export const signInError: string | null = takeSignInFragment();
+
+/** A failed API call with its HTTP status, so a view can tell "admins only"
+ *  (403) and "not in this gateway" (404) from other failures. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
 
 class AmoebaApiClient {
   private get baseUrl(): string {
@@ -106,7 +120,7 @@ class AmoebaApiClient {
 
     if (!response.ok) {
       const errorText = await response.text();
-      throw new Error(errorText || `Request failed with status ${response.status}`);
+      throw new ApiError(errorText || `Request failed with status ${response.status}`, response.status);
     }
 
     if (response.status === 204) {
@@ -285,6 +299,21 @@ class AmoebaApiClient {
   /** The gateway's version and the hub address connectors use. */
   public async serverInfo(): Promise<ServerInfo> {
     return this.request<ServerInfo>('/admin/server');
+  }
+
+  /** One read of the admin Activity API (`/admin/activity/...`); the
+   *  gateway scopes it to the admin's own organisation. */
+  public async activity<T>(path: string): Promise<T> {
+    if (!path.startsWith('/admin/activity/')) throw new Error('not an activity path');
+    return this.request<T>(path);
+  }
+
+  public async activityLookup(requestId: string): Promise<RequestLookup> {
+    return this.activity<RequestLookup>(`/admin/activity/request?request_id=${encodeURIComponent(requestId)}`);
+  }
+
+  public async activitySummary(windowHours: number): Promise<ActivitySummary> {
+    return this.activity<ActivitySummary>(`/admin/activity/summary?window_hours=${windowHours}`);
   }
 
   public async listUsers(): Promise<UsersResponse> {

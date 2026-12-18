@@ -863,7 +863,7 @@ Every Compose file pulls `ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.2}`: the
 
 - **Health checks.** `GET /healthz` answers while the process runs; `GET /readyz` answers 200 only when the catalog loads, JWKS keys are cached (JWKS mode) and Docker answers, else 503 with each check in the body. Both need no token. The Compose files' health checks use `/healthz`, and Caddy waits for the orchestrator to be healthy.
 - **Upgrades without dropping requests.** On `docker compose up -d` with a new image, the old gateway stops accepting, lets open requests finish for up to `AMOEBA_DRAIN_SECONDS` (25 s, inside Compose's 30 s `stop_grace_period`), then exits. Your apps keep running, so nothing cold-boots after the upgrade.
-- **Safe upgrades with rollback.** `amoeba-admin upgrade` runs the new version's `amoeba --check-config` against your current config and state first and refuses, changing nothing, if it fails. Then it takes an encrypted backup, switches, and waits up to `--timeout` (120 s) for `/healthz` to pass three times in a row. If it does not, it puts the previous image or binary and the backed-up state back, restarts, and tells you what happened (exit 1).
+- **Safe upgrades with rollback.** `amoeba-admin upgrade` runs the new version's `amoeba --check-config` against your current config and state first and refuses, changing nothing, if it fails. Then it takes an encrypted backup, switches, and waits up to `--timeout` (120 s) for `/readyz` to pass three times in a row. If it does not, it puts the previous image or binary and the backed-up state back, restarts, and tells you what happened (exit 1).
 
   ```bash
   # Docker Compose install from scripts/install.sh (/opt/amoeba), on the host:
