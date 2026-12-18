@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 — 2026-12-18
+
+Amoeba's own request ID on every request, an optional work ledger with Work IDs, a console Activity page, and fixes for concurrent cold starts.
+
+### Upgrade notes
+
+- **`x-request-id` is now Amoeba's.** A caller's raw `x-request-id` is no longer forwarded to apps (it is kept as `client_request_id`), and an app's own `x-request-id` no longer reaches the client. Give a trusted service `"request_id_authority": true` on its token if its IDs should be the main ID.
+- **The work ledger is off by default.** Add a `[ledger]` table to the config to turn it on; the Activity page and `GET /ledger` need it.
+- **`amoeba-admin upgrade` waits for `/readyz`** instead of `/healthz`; `--health-url` still overrides it.
 
 ### Request records and `x-request-id`
 
@@ -31,6 +39,10 @@
 - **Concurrent first requests to a scale-to-zero app all start or join one wake.** A request now decides whether it needs a start before it touches the app, so a second request no longer finds nothing listening and gets 503 `app-restarting`.
 - **Activity summaries are bounded by rows examined**, not only by rows returned: each source examines at most 10,000 rows (coverage at most 1,000 markers per kind) and says when it stopped and from when its counts are complete.
 - **A finished start leaves its slot before anyone sees its result**, so the request after a failed start goes on to the app instead of getting `driver-start-failed` again.
+
+### Docs
+
+- **`lat.md/access-catalog.md`** plans one generic who × resource × action rule editor fed by per-service catalogs (static, endpoint, query, OpenAPI, MCP), with templated operations, external services, per-role upstream credentials and typed MCP tools generated from the catalog. Design only; nothing is built yet.
 
 ## 0.2.0 — 2026-12-15
 
