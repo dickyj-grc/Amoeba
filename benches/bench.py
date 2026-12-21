@@ -62,6 +62,8 @@ async def warm(url, headers, call):
         return {
             "median_ms": round(statistics.median(times), 2),
             "p95_ms": round(times[int(len(times) * 0.95) - 1], 2),
+            # Calls that completed; report.py checks it against LATENCY_CALLS.
+            "latency_calls": len(times),
         }
 
     async def load(s, end):
