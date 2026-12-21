@@ -455,12 +455,14 @@ async fn exchange(
         .map_err(|e| e.to_string())?;
     req.extensions_mut().insert(HubCall(claims.clone()));
     confirm::attach(&mut req);
-    let response = proxy_handler(
+    // Boxed: held inline, the proxy's large future enlarged every hub future
+    // and poll frame above it and overflowed a 2 MiB thread stack.
+    let response = Box::pin(proxy_handler(
         State(state.clone()),
         Path((service.to_string(), subpath.to_string())),
         peer,
         req,
-    )
+    ))
     .await
     .unwrap_or_else(|status| status.into_response());
 
@@ -528,6 +530,22 @@ async fn exchange(
     Ok((Some(reply), session))
 }
 
+/// A catalog tool call's future, boxed here in a plain function so that its
+/// size is not reserved in `call_tool`'s poll frame on every hub call.
+fn catalog_call<'a>(
+    state: &'a Arc<AppState>,
+    claims: &'a Claims,
+    service: &'a str,
+    config: &'a crate::config::schema::ServiceConfig,
+    tool: &'a str,
+    arguments: &'a Value,
+    attempt: &'a confirm::Attempt<'_>,
+) -> std::pin::Pin<Box<impl Future<Output = Result<Value, RpcError>> + 'a>> {
+    Box::pin(super::catalog_mcp::call(
+        state, claims, service, config, tool, arguments, attempt,
+    ))
+}
+
 /// `call_tool`: a risky call is first put to the user
 /// ([`confirm::gate`]) before anything reaches its app. An app still
 /// starting is a retryable JSON-RPC error.
@@ -551,10 +569,7 @@ async fn call_tool(
         return Ok(tool_text(format!("There is no service '{service}'."), true));
     };
     if super::catalog_mcp::uses_catalog(&config) {
-        return super::catalog_mcp::call(
-            state, claims, service, &config, tool, &arguments, attempt,
-        )
-        .await;
+        return catalog_call(state, claims, service, &config, tool, &arguments, attempt).await;
     }
     let subpath = hub::mcp_subpath(&config);
     // No one is asked to confirm a call they may not make: the proxy
