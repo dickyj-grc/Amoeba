@@ -351,6 +351,8 @@ async fn list_tools(
                 Ok(found) => tools.extend(allowed_tools(name, cfg, claims, &found)),
                 Err(error) => tools.push(http_tool(name, cfg, Some(&error))),
             }
+        } else if super::catalog_mcp::uses_catalog(cfg) {
+            tools.extend(super::catalog_mcp::list(&state, name, cfg, claims));
         } else {
             tools.push(http_tool(name, cfg, None));
         }
@@ -437,6 +439,12 @@ async fn call_tool(
             format!("unknown tool '{name}': service '{service}' is not installed"),
         ));
     };
+    if super::catalog_mcp::uses_catalog(&cfg) {
+        let tool = rest
+            .ok_or_else(|| RpcError::new(-32602, "Use an approved catalog tool on this service"))?;
+        return super::catalog_mcp::call(&state, claims, service, &cfg, tool, &arguments, attempt)
+            .await;
+    }
 
     // The proxy checks these again; asking first gives a clearer answer,
     // and no one is asked to confirm a call they may not make.
@@ -638,6 +646,17 @@ fn service_summaries(state: &AppState, claims: &Claims) -> Vec<Value> {
 
 fn may_see(service: &ServiceConfig, claims: &Claims) -> bool {
     service.public
+        || (super::catalog_mcp::uses_catalog(service)
+            && service
+                .permissions
+                .keys()
+                .chain(
+                    service
+                        .tenant_permissions
+                        .iter()
+                        .flat_map(|orgs| orgs.values().flat_map(|map| map.keys())),
+                )
+                .any(|operation| authorize(service, claims, operation).is_ok()))
         || ["read", "add", "update", "delete"]
             .iter()
             .any(|op| authorize(service, claims, op).is_ok())

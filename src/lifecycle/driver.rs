@@ -68,8 +68,12 @@ pub fn resolve_proxy_secrets(
 
 /// Reads one `"<service>/<key>"` secret reference. Trimmed; never logged.
 pub fn resolve_secret_ref(secret_ref: &str) -> Result<String, String> {
+    resolve_secret_ref_at(Path::new(&secrets_dir()), secret_ref)
+}
+
+pub(crate) fn resolve_secret_ref_at(dir: &Path, secret_ref: &str) -> Result<String, String> {
     let map = HashMap::from([(secret_ref.to_string(), secret_ref.to_string())]);
-    let mut resolved = resolve_secret_map(Path::new(&secrets_dir()), &map)?;
+    let mut resolved = resolve_secret_map(dir, &map)?;
     Ok(resolved.pop().map(|(_, value)| value).unwrap_or_default())
 }
 
@@ -188,6 +192,9 @@ pub fn build_all(
     let mut drivers = HashMap::with_capacity(catalog.services.len());
 
     for (name, svc) in &catalog.services {
+        if svc.external.is_some() {
+            continue;
+        }
         let driver = build_one(name, svc, catalog, config_dir, docker.clone(), &network);
         drivers.insert(name.clone(), Arc::new(driver));
     }

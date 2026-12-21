@@ -550,6 +550,12 @@ async fn call_tool(
     let Some(config) = state.catalog.load().services.get(service).cloned() else {
         return Ok(tool_text(format!("There is no service '{service}'."), true));
     };
+    if super::catalog_mcp::uses_catalog(&config) {
+        return super::catalog_mcp::call(
+            state, claims, service, &config, tool, &arguments, attempt,
+        )
+        .await;
+    }
     let subpath = hub::mcp_subpath(&config);
     // No one is asked to confirm a call they may not make: the proxy
     // refuses that one as before.

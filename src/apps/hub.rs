@@ -32,6 +32,8 @@ pub struct IndexedTool {
     #[serde(default)]
     pub input_schema: Value,
     pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<crate::routing::catalog_mcp::Binding>,
 }
 
 impl IndexedTool {
@@ -46,6 +48,7 @@ impl IndexedTool {
                 .to_string(),
             input_schema: tool.get("inputSchema").cloned().unwrap_or(Value::Null),
             fingerprint: fingerprint(tool),
+            catalog: None,
         })
     }
 }
@@ -83,7 +86,19 @@ impl ToolIndex {
             .iter()
             .filter_map(IndexedTool::from_definition)
             .collect();
-        let changed = self.lock().insert(service.to_string(), tools.clone()) != Some(tools);
+        self.replace(service, tools);
+    }
+
+    pub(crate) fn replace(&self, service: &str, tools: Vec<IndexedTool>) {
+        let changed = {
+            let mut index = self.lock();
+            if index.get(service) == Some(&tools) {
+                false
+            } else {
+                index.insert(service.to_string(), tools);
+                true
+            }
+        };
         if changed {
             self.persist();
         }
@@ -97,6 +112,10 @@ impl ToolIndex {
 
     pub fn snapshot(&self) -> BTreeMap<String, Vec<IndexedTool>> {
         self.lock().clone()
+    }
+
+    pub fn service_tools(&self, name: &str) -> Vec<IndexedTool> {
+        self.lock().get(name).cloned().unwrap_or_default()
     }
 
     fn persist(&self) {
@@ -142,8 +161,10 @@ pub fn may_call(name: &str, service: &ServiceConfig, claims: &Claims, tool: &str
     if service.public {
         return true;
     }
-    let operation = resolve_operation(service, "POST", &mcp_subpath(service));
-    if authorize(service, claims, operation).is_err() {
+    let Some(operation) = resolve_operation(service, "POST", &mcp_subpath(service)) else {
+        return false;
+    };
+    if authorize(service, claims, &operation).is_err() {
         return false;
     }
     tool_operation(service, tool).is_none_or(|op| authorize(service, claims, &op).is_ok())
@@ -225,13 +246,10 @@ pub fn search(
         let Some(service) = catalog.services.get(service_name) else {
             continue;
         };
-        if service
+        let native = service
             .interface
             .as_ref()
-            .is_none_or(|i| i.r#type != InterfaceType::Mcp)
-        {
-            continue;
-        }
+            .is_some_and(|i| i.r#type == InterfaceType::Mcp);
         for tool in tools {
             // Only definitions that are still the approved ones.
             if let Some(pins) = &service.tools
@@ -239,7 +257,12 @@ pub fn search(
             {
                 continue;
             }
-            if !may_call(service_name, service, claims, &tool.name) {
+            let allowed = if tool.catalog.is_some() {
+                crate::routing::catalog_mcp::may_call(service_name, service, claims, tool)
+            } else {
+                native && may_call(service_name, service, claims, &tool.name)
+            };
+            if !allowed {
                 continue;
             }
             let s = score(&query, service_name, tool);

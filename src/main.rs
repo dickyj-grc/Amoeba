@@ -234,6 +234,23 @@ async fn main() {
             unified_auth_middleware,
         ));
     let admin_routes = Router::new()
+        .route(
+            "/services/catalog/odoo",
+            get(amoeba::routing::apps_admin::odoo_catalog_template),
+        )
+        .route(
+            "/services/catalog/preview",
+            post(amoeba::routing::apps_admin::preview_catalog),
+        )
+        .route(
+            "/services/external",
+            post(amoeba::routing::apps_admin::register_external),
+        )
+        .route(
+            "/services/:name/catalog",
+            get(amoeba::routing::apps_admin::get_access_catalog)
+                .patch(amoeba::routing::apps_admin::update_access_catalog_grants),
+        )
         .route("/users", post(create_user).get(list_users))
         .route(
             "/users/:username",

@@ -55,7 +55,9 @@ export function toServiceItem(status: AppStatusResponse, localNowMs: number = Da
   const runtime = status.runtime;
   const lifecycle = status.state.state;
   const phase =
-    lifecycle === 'error'
+    status.external
+      ? 'External'
+      : lifecycle === 'error'
       ? 'Error'
       : lifecycle !== 'ready'
         ? 'Warming'
@@ -79,7 +81,7 @@ export function toServiceItem(status: AppStatusResponse, localNowMs: number = Da
       ...(runtime?.startup_timeout_seconds ? { startup_timeout_seconds: runtime.startup_timeout_seconds } : {}),
       ...(lifecycle === 'error' && status.state.message ? { error: status.state.message } : {}),
     },
-    ...(runtime ? { port: runtime.port, public: runtime.public } : {}),
+    ...(runtime && !status.external ? { port: runtime.port, public: runtime.public } : {}),
     ...(status.interface ? { interface: status.interface } : {}),
     ...(status.source ? { source: status.source } : {}),
     ...(status.settings ? { settings: status.settings } : {}),

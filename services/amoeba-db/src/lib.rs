@@ -8,6 +8,7 @@
 //! ignored, so a caller that reaches the service without the gateway cannot
 //! claim any roles.
 
+mod catalog;
 pub mod db;
 pub mod defs;
 pub mod mcp;
@@ -209,6 +210,7 @@ impl Service {
 pub fn router(svc: Arc<Service>) -> Router {
     Router::new()
         .route("/health", get(|| async { "ok" }))
+        .route("/access-catalog", get(catalog::get))
         .route("/tables/:table", get(list_rows).post(create_row))
         .route(
             "/tables/:table/:key",

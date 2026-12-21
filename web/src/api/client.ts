@@ -1,6 +1,9 @@
 import type { TokenKind } from '../lib/personalTokens';
 import {
   AppSettings,
+  CatalogDiagnostic,
+  CatalogGrant,
+  CatalogResource,
   AppsListResponse,
   AppStatusResponse,
   IssuedPersonalToken,
@@ -254,9 +257,10 @@ class AmoebaApiClient {
   }
 
   /** Approves an MCP app's current tool list, unblocking changed tools. */
-  public async approveTools(name: string): Promise<ToolsStatus> {
+  public async approveTools(name: string, review?: string): Promise<ToolsStatus> {
     return this.request<ToolsStatus>(`/admin/apps/${encodeURIComponent(name)}/tools/approve`, {
       method: 'POST',
+      headers: review ? { 'x-amoeba-catalog-review': review } : undefined,
     });
   }
 
@@ -265,6 +269,37 @@ class AmoebaApiClient {
     return this.request<AppStatusResponse>(`/admin/apps/${encodeURIComponent(name)}/settings`, {
       method: 'PATCH',
       body: JSON.stringify(settings),
+    });
+  }
+
+  public async accessCatalog(name: string): Promise<{ resources: CatalogResource[] | null; invalid?: CatalogDiagnostic[]; mcp_review?: string | null }> {
+    return this.request(`/admin/services/${encodeURIComponent(name)}/catalog`);
+  }
+
+  public async odooCatalogTemplate(): Promise<{ catalog: Record<string, unknown> }> {
+    return this.request('/admin/services/catalog/odoo');
+  }
+
+  public async previewCatalog(source: unknown, fixture: unknown): Promise<{ resources: CatalogResource[]; invalid?: CatalogDiagnostic[] }> {
+    return this.request('/admin/services/catalog/preview', {
+      method: 'POST', body: JSON.stringify({source, fixture}),
+    });
+  }
+
+  public async connectExternal(config: {
+    name: string;
+    external: {url: string; credentials: { role: string; secret: string }[]};
+    secrets: Record<string, string>;
+    template?: string;
+    catalog?: unknown;
+  }): Promise<void> {
+    await this.request('/admin/services/external', {method: 'POST', body: JSON.stringify(config)});
+  }
+
+  public async saveCatalogGrants(name: string, grants: CatalogGrant[]): Promise<void> {
+    await this.request(`/admin/services/${encodeURIComponent(name)}/catalog`, {
+      method: 'PATCH',
+      body: JSON.stringify(grants),
     });
   }
 
