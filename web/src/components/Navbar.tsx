@@ -5,6 +5,7 @@ import { usernameFromToken } from '../lib/users';
 
 interface NavbarProps {
   onOpenDeploy: () => void;
+  onConnectExternal: () => void;
   onLogout: () => void;
   onOpenCli: () => void;
   onOpenConnections: () => void;
@@ -15,6 +16,7 @@ interface NavbarProps {
 
 export const Navbar: React.FC<NavbarProps> = ({
   onOpenDeploy,
+  onConnectExternal,
   onLogout,
   onOpenCli,
   onOpenConnections,
@@ -77,6 +79,13 @@ export const Navbar: React.FC<NavbarProps> = ({
               >
                 <Link2 className="h-3.5 w-3.5 text-muted-foreground" />
                 <span>Connected apps</span>
+              </button>
+
+              <button type="button" onClick={onConnectExternal}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-secondary/80 px-3 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-secondary"
+                title="Connect existing service">
+                <Link2 className="h-3.5 w-3.5" />
+                <span>Connect service</span>
               </button>
 
               <button

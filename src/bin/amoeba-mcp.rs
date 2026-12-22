@@ -963,6 +963,7 @@ async fn install_app_on_amoeba(
         public,
         upstream_auth: None,
         operation_rules: Vec::new(),
+        catalog: None,
         local_upstream: false,
         interface: None,
         calls: calls.to_vec(),

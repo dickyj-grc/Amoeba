@@ -18,6 +18,8 @@
 - **Runs record what made them.** `raw/run.json` has the full harness commit and whether `benches/` had changes, and `raw/images.json` the image ID and registry digest of the gateway and server images, or none when an image has no registry digest.
 - **A stuck `docker stats` is killed with its children** (`timeout -k`), and a sampler that will not stop is killed with every process under it.
 - Regression tests in `benches/tests/` (Python and bash, no Docker), including an end-to-end run of `run.sh` against fakes and a replay of the saved DigitalOcean run. That run's files are unchanged; replayed, its awake density figure is 819.5 MiB for 20 awake apps of 21 installed, and its report says what that older script did not record.
+- Admins can read static Access Catalog suggestions or discover approved operations from `amoeba-db`. In Console Settings, admins can edit access for private apps with a single permission map. Suggestions alone never grant access.
+- Access Catalog can also use approved MCP tools, a configured query, or OpenAPI 3. Connect an existing guarded HTTPS API using an OpenAPI, custom query, or Odoo 19 template, with separate bearer keys by role. Approved HTTP actions become typed MCP tools, subject to the same gateway permissions. External requests fail closed before connecting if no configured role credential can be used.
 
 ## 0.2.1 — 2026-12-18
 

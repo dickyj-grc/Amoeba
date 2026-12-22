@@ -3,7 +3,7 @@ export interface AppLifecycleSnapshot {
   /** Warm: running. Warming: being prepared. Starting: a cold start is
    *  waiting for the port. Cold: scaled to zero or not started yet.
    *  Error: preparation failed; `error` says why. */
-  phase: 'Cold' | 'Warming' | 'Starting' | 'Warm' | 'Error';
+  phase: 'Cold' | 'Warming' | 'Starting' | 'Warm' | 'Error' | 'External';
   active_requests: number;
   error?: string;
   /** When the gateway will scale the service to zero if no request comes,
@@ -37,6 +37,40 @@ export interface AppSettings {
   rate_limit_per_minute?: number;
 }
 
+export interface CatalogAction {
+  id: string;
+  operation: string;
+  kind: 'read' | 'add' | 'update' | 'delete' | 'other';
+  description?: string;
+  input?: Record<string, unknown>;
+  match?: { path: string; methods: string[] };
+}
+
+export interface CatalogResource {
+  id: string;
+  label: string;
+  actions: CatalogAction[];
+}
+
+/** A suggestion the gateway will not accept as a grant, and why. */
+export interface CatalogDiagnostic {
+  resource: string;
+  action: string;
+  operation: string;
+  methods: string[];
+  path?: string;
+  reason: string;
+  /** Informational: a dedicated name for a custom action. */
+  suggestion?: string;
+}
+
+export interface CatalogGrant {
+  resource?: string;
+  action: CatalogAction;
+  expected_roles: string[];
+  roles: string[];
+}
+
 /** An MCP app's pinned tools: approved, and blocked because new or changed. */
 export interface ToolsStatus {
   approved: string[];
@@ -65,6 +99,7 @@ export interface AppsListResponse {
 /** `GET /admin/apps/<name>` as the gateway sends it. */
 export interface AppStatusResponse {
   name: string;
+  external?: boolean;
   state: {
     state: 'installed' | 'pulling' | 'ready' | 'error';
     message: string | null;

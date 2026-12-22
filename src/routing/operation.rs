@@ -3,6 +3,7 @@
 
 use crate::auth::Claims;
 use crate::config::schema::{OperationRule, ServiceConfig};
+use std::borrow::Cow;
 
 /// Maps an HTTP method to a coarse-grained operation name.
 pub fn classify_operation(method: &str) -> &'static str {
@@ -17,18 +18,94 @@ pub fn classify_operation(method: &str) -> &'static str {
 
 /// Picks the operation for a request: the first matching `operation_rules`
 /// entry, else the HTTP-method mapping.
-pub fn resolve_operation<'a>(service: &'a ServiceConfig, method: &str, subpath: &str) -> &'a str {
-    service
+pub fn resolve_operation<'a>(
+    service: &'a ServiceConfig,
+    method: &str,
+    subpath: &str,
+) -> Option<Cow<'a, str>> {
+    let rule = service
         .operation_rules
         .as_deref()
         .unwrap_or_default()
         .iter()
-        .find(|rule| rule_matches(rule, method, subpath))
-        .map(|rule| rule.operation.as_str())
-        .unwrap_or_else(|| classify_operation(method))
+        .find(|rule| rule_matches(rule, method, subpath));
+    let Some(rule) = rule else {
+        return Some(Cow::Borrowed(classify_operation(method)));
+    };
+    resolve_rule_name(rule, subpath)
 }
 
-fn rule_matches(rule: &OperationRule, method: &str, subpath: &str) -> bool {
+pub(crate) fn resolve_rule_name<'a>(
+    rule: &'a OperationRule,
+    subpath: &str,
+) -> Option<Cow<'a, str>> {
+    if !rule.operation.contains(['{', '}']) {
+        return Some(Cow::Borrowed(&rule.operation));
+    }
+    if path_segments(subpath).any(|segment| {
+        matches!(segment, "." | "..")
+            || segment.contains(['\\', '%', '?', '#'])
+            || segment.chars().any(char::is_control)
+    }) {
+        return None;
+    }
+    let pattern = rule.path.as_deref()?;
+    let operation = render_template(&rule.operation, |name| {
+        path_segments(pattern)
+            .zip(path_segments(subpath))
+            .find_map(|(segment, value)| {
+                (capture_name(segment) == Some(name) && valid_capture_value(value)).then_some(value)
+            })
+    })?;
+    Some(Cow::Owned(operation))
+}
+
+fn path_segments(path: &str) -> impl Iterator<Item = &str> {
+    path.split('/').filter(|segment| !segment.is_empty())
+}
+
+fn capture_name(segment: &str) -> Option<&str> {
+    segment.strip_prefix('{')?.strip_suffix('}')
+}
+
+fn valid_capture_value(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+}
+
+fn render_template<'a>(
+    mut template: &str,
+    mut value: impl FnMut(&str) -> Option<&'a str>,
+) -> Option<String> {
+    let mut result = String::new();
+    while let Some((before, rest)) = template.split_once('{') {
+        if before.contains('}') {
+            return None;
+        }
+        let (name, after) = rest.split_once('}')?;
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            return None;
+        }
+        result.push_str(before);
+        result.push_str(value(name)?);
+        template = after;
+    }
+    if template.contains('}') {
+        return None;
+    }
+    result.push_str(template);
+    Some(result)
+}
+
+pub(crate) fn rule_matches(rule: &OperationRule, method: &str, subpath: &str) -> bool {
     let method_ok = |required: bool| {
         if rule.values.is_empty() {
             !required
@@ -53,8 +130,8 @@ fn rule_matches(rule: &OperationRule, method: &str, subpath: &str) -> bool {
 /// `**` matches zero or more remaining segments. Leading/trailing slashes
 /// are ignored on both sides.
 pub fn path_matches(pattern: &str, subpath: &str) -> bool {
-    let mut pat = pattern.split('/').filter(|s| !s.is_empty()).peekable();
-    let mut path = subpath.split('/').filter(|s| !s.is_empty());
+    let mut pat = path_segments(pattern).peekable();
+    let mut path = path_segments(subpath);
     while let Some(p) = pat.next() {
         if p == "**" && pat.peek().is_none() {
             return true;
@@ -62,7 +139,7 @@ pub fn path_matches(pattern: &str, subpath: &str) -> bool {
         let Some(seg) = path.next() else {
             return false;
         };
-        let wildcard = p == "*" || (p.starts_with('{') && p.ends_with('}'));
+        let wildcard = p == "*" || capture_name(p).is_some();
         if !wildcard && p != seg {
             return false;
         }
@@ -77,6 +154,25 @@ pub fn validate_operation_rules(name: &str, rules: &[OperationRule]) -> Result<(
             return Err(format!(
                 "service '{name}' has an operation rule with no operation"
             ));
+        }
+        if rule.operation.contains(['{', '}']) {
+            let valid = rule.match_type == "path"
+                && rule.path.as_deref().is_some_and(|pattern| {
+                    render_template(&rule.operation, |name| {
+                        (path_segments(pattern)
+                            .filter(|segment| capture_name(segment) == Some(name))
+                            .count()
+                            == 1)
+                            .then_some("validated")
+                    })
+                    .is_some()
+                });
+            if !valid {
+                return Err(format!(
+                    "service '{name}' has an invalid operation template '{}': use named path captures",
+                    rule.operation
+                ));
+            }
         }
         match rule.match_type.as_str() {
             "http_method" if rule.values.is_empty() => {
@@ -232,21 +328,63 @@ mod tests {
             },
         ]);
         assert_eq!(
-            resolve_operation(&svc, "POST", "tables/loans"),
-            "loans.create"
+            resolve_operation(&svc, "POST", "tables/loans").as_deref(),
+            Some("loans.create")
         );
         assert_eq!(
-            resolve_operation(&svc, "GET", "tables/loans/7"),
-            "loans.read"
+            resolve_operation(&svc, "GET", "tables/loans/7").as_deref(),
+            Some("loans.read")
         );
         assert_eq!(
-            resolve_operation(&svc, "POST", "queries/by_branch"),
-            "queries.run"
+            resolve_operation(&svc, "POST", "queries/by_branch").as_deref(),
+            Some("queries.run")
         );
-        assert_eq!(resolve_operation(&svc, "DELETE", "tables/loans/7"), "purge");
+        assert_eq!(
+            resolve_operation(&svc, "DELETE", "tables/loans/7").as_deref(),
+            Some("purge")
+        );
         // No rule matches: method mapping.
-        assert_eq!(resolve_operation(&svc, "PUT", "tables/loans/7"), "update");
-        assert_eq!(resolve_operation(&bare_service(), "POST", "x"), "add");
+        assert_eq!(
+            resolve_operation(&svc, "PUT", "tables/loans/7").as_deref(),
+            Some("update")
+        );
+        assert_eq!(
+            resolve_operation(&bare_service(), "POST", "x").as_deref(),
+            Some("add")
+        );
+    }
+
+    // @lat: [[access-catalog#Templated operations]]
+    #[test]
+    fn resolves_templated_operations_without_falling_back_on_invalid_captures() {
+        let rule = path_rule("{model}.{method}", "json/2/{model}/{method}", &["POST"]);
+        assert!(validate_operation_rules("odoo", std::slice::from_ref(&rule)).is_ok());
+        let mut service = bare_service();
+        service.operation_rules = Some(vec![rule, path_rule("legacy", "json/**", &["POST"])]);
+        for (subpath, expected) in [
+            ("json/2/sale.order/write", Some("sale.order.write")),
+            (
+                "json/2/res.partner/search_read",
+                Some("res.partner.search_read"),
+            ),
+            ("json/2/sale.order/%2e", None),
+            ("json/2/../write", None),
+            ("json/2/sale.order", Some("legacy")),
+        ] {
+            assert_eq!(
+                resolve_operation(&service, "POST", subpath).as_deref(),
+                expected
+            );
+        }
+        for (operation, path) in [
+            ("{missing}.read", "json/{model}/read"),
+            ("{model}.{model", "json/{model}/read"),
+            ("{model}", "json/{model}/{model}"),
+        ] {
+            assert!(
+                validate_operation_rules("odoo", &[path_rule(operation, path, &["POST"])]).is_err()
+            );
+        }
     }
 
     #[test]
@@ -311,6 +449,7 @@ mod tests {
 
     fn bare_service() -> ServiceConfig {
         ServiceConfig {
+            external: None,
             placement: crate::config::schema::Placement {
                 r#type: "vm".into(),
                 ip: Some("svc".into()),
@@ -328,6 +467,7 @@ mod tests {
             upstream_auth: None,
             public: false,
             operation_rules: None,
+            catalog: None,
             env_from_secret: HashMap::new(),
             header_from_secret: HashMap::new(),
             local_upstream: false,

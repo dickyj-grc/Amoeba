@@ -156,6 +156,93 @@ fn is_gateway_identity_header(name: &HeaderName) -> bool {
         || lower.starts_with("x-amoeba-secret-")
 }
 
+fn external_target(
+    base: &str,
+    path: &str,
+    query: Option<&str>,
+) -> Result<reqwest::Url, &'static str> {
+    let mut url = crate::net::url_guard::check_url(base, &Default::default())
+        .map_err(|_| "external-url-invalid")?;
+    let segments = path.split('/').filter(|segment| !segment.is_empty());
+    {
+        let mut target = url
+            .path_segments_mut()
+            .map_err(|_| "external-url-invalid")?;
+        target.pop_if_empty();
+        for segment in segments {
+            if matches!(segment, "." | "..")
+                || segment.contains(['\\', '%'])
+                || segment.chars().any(char::is_control)
+            {
+                return Err("external-path-invalid");
+            }
+            target.push(segment);
+        }
+    }
+    url.set_query(query);
+    Ok(url)
+}
+
+async fn external_request(
+    upstream: &crate::config::schema::ExternalUpstream,
+    service: &str,
+    claims: Option<&Claims>,
+    path: &str,
+    method: axum::http::Method,
+    query: Option<&str>,
+    request: (&HeaderMap, &std::path::Path),
+) -> Result<reqwest::RequestBuilder, (StatusCode, &'static str)> {
+    use crate::net::url_guard::{Limits, pinned_client, resolve_public};
+    use axum::http::header::{ACCEPT, CONTENT_TYPE};
+    let (headers, secrets_dir) = request;
+    let token = if upstream.credentials.is_empty() {
+        None
+    } else {
+        let key = claims
+            .and_then(|caller| upstream.secret_for_roles(&caller.roles))
+            .ok_or((StatusCode::FORBIDDEN, "external-role-credential-required"))?;
+        let secret = crate::lifecycle::driver::resolve_secret_ref_at(
+            secrets_dir,
+            &format!("{service}/{key}"),
+        )
+        .ok()
+        .filter(|value| !value.is_empty())
+        .ok_or((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "external-secret-unavailable",
+        ))?;
+        let mut header = HeaderValue::from_str(&format!("Bearer {secret}")).map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "external-secret-unavailable",
+            )
+        })?;
+        header.set_sensitive(true);
+        Some(header)
+    };
+    let url = external_target(&upstream.url, path, query)
+        .map_err(|reason| (StatusCode::BAD_REQUEST, reason))?;
+    let address = resolve_public(&url)
+        .await
+        .map_err(|_| (StatusCode::BAD_GATEWAY, "external-address-rejected"))?;
+    let limits = Limits {
+        timeout: std::time::Duration::from_secs(30),
+        ..Default::default()
+    };
+    let client = pinned_client(url.host_str().unwrap_or_default(), address, &limits)
+        .map_err(|_| (StatusCode::BAD_GATEWAY, "external-client-unavailable"))?;
+    let mut outbound = client.request(method, url);
+    for header in [ACCEPT, CONTENT_TYPE] {
+        if let Some(value) = headers.get(&header) {
+            outbound = outbound.header(header, value);
+        }
+    }
+    if let Some(token) = token {
+        outbound = outbound.header(AUTHORIZATION, token);
+    }
+    Ok(outbound)
+}
+
 /// Copies the client's headers. Skips hop-by-hop headers, HOST (reqwest sets
 /// the upstream host), AUTHORIZATION (handled by upstream_auth injection) and
 /// gateway identity headers. SSE/MCP clients need Accept, Mcp-Session-Id,
@@ -306,6 +393,13 @@ pub async fn proxy_handler_root(
     proxy_handler(state, Path((service_name, String::new())), peer, req).await
 }
 
+/// Restricts an internal catalog request to the configured app; redirects are not followed.
+#[derive(Clone, Copy)]
+pub(crate) enum CatalogFetch {
+    Read,
+    Query,
+}
+
 /// Every call to an app, direct or from `/mcp` and the hub. Each call is
 /// noted in the request's record ([`request_log`]); a refusal is told by its
 /// `x-amoeba-rejection-reason`.
@@ -347,7 +441,10 @@ async fn proxy_request(
 
     // 1.5. Fail fast if the app is known but not yet ready. This prevents the
     // first request from blocking on a slow or failing image pull.
-    if let Some(app_state) = state.app_state(&service_name) {
+    if let Some(app_state) = state
+        .app_state(&service_name)
+        .filter(|_| service_cfg.external.is_none())
+    {
         if !app_state.is_ready() {
             // A start that failed may have failed for a passing reason (the
             // host lost its container network, a registry was down), so a
@@ -387,7 +484,7 @@ async fn proxy_request(
                 detail,
             ));
         }
-    } else {
+    } else if service_cfg.external.is_none() {
         // Services that pre-date the lifecycle state map are treated as ready
         // so existing config-file services keep working without an explicit
         // install step. They will get a lifecycle entry on the next catalog
@@ -443,13 +540,45 @@ async fn proxy_request(
 
     // 3. Classify Operation: the service's operation_rules (method + subpath),
     // else the HTTP-method mapping.
-    let operation = resolve_operation(service_cfg, req.method().as_str(), &subpath);
-    request_log::note_operation(operation);
+    let Some(operation) = resolve_operation(service_cfg, req.method().as_str(), &subpath) else {
+        return Ok(rejection(
+            StatusCode::FORBIDDEN,
+            "invalid-operation-capture",
+        ));
+    };
+    if matches!(
+        req.extensions().get::<CatalogFetch>(),
+        Some(CatalogFetch::Query)
+    ) && operation != "catalog.read"
+    {
+        return Ok(rejection(
+            StatusCode::FORBIDDEN,
+            "catalog-query-rule-required",
+        ));
+    }
+    request_log::note_operation(&operation);
+    if let Some(bound) = req.extensions().get::<super::catalog_mcp::BoundCall>()
+        && claims.as_ref().is_none_or(|claims| {
+            !super::catalog_mcp::still_bound(
+                &state,
+                &service_name,
+                service_cfg,
+                claims,
+                bound,
+                &operation,
+            )
+        })
+    {
+        return Ok(rejection(
+            StatusCode::FORBIDDEN,
+            "catalog-tool-not-approved",
+        ));
+    }
 
     // 4. ACL Check. Public services skip this. Otherwise the service's access
     // form (tenant-unaware, single-tenant, or per-org maps) selects the role list.
     if let Some(claims) = &claims {
-        if let Err(deny) = authorize(service_cfg, claims, operation) {
+        if let Err(deny) = authorize(service_cfg, claims, &operation) {
             info!(
                 user = %claims.sub,
                 org = ?claims.org_id,
@@ -639,10 +768,11 @@ async fn proxy_request(
     // counts the service as occupying) also sees the start it is about to
     // begin, and starts or joins it instead of forwarding to a workload that
     // may not be up yet.
-    let needs_start = !was_already_occupying
-        || runtime.is_running() == Some(false)
-        || runtime.start_in_flight()
-        || runtime.start_pending();
+    let needs_start = service_cfg.external.is_none()
+        && (!was_already_occupying
+            || runtime.is_running() == Some(false)
+            || runtime.start_in_flight()
+            || runtime.start_pending());
     let pending_start = needs_start.then(|| runtime.announce_start());
 
     runtime.touch();
@@ -874,60 +1004,96 @@ async fn proxy_request(
     // prior cold-boot (this request's or an earlier one, for an
     // already-warm service) resolved a dynamic host; otherwise falls back to
     // the static `placement.ip`/`primary_service` config value.
-    let host = runtime
-        .resolved_host()
-        .unwrap_or_else(|| service_cfg.upstream_host().to_string());
-    let target_url = with_query(
-        build_target_url(&host, service_cfg.placement.port, &subpath),
-        req.uri().query(),
-    );
-    let mut outbound_req = state.http_client.request(req.method().clone(), &target_url);
-
-    // 6.5. Forward client headers before consuming the body.
-    outbound_req = forward_client_headers(outbound_req, req.headers(), service_cfg);
-    // The request's main ID, also on the calls `/mcp` and the hub make for
-    // it. A caller's own `x-request-id` was dropped above and never reaches
-    // the app as the ID.
-    if let Some(id) = request_log::current_request_id() {
-        outbound_req = outbound_req.header(request_log::REQUEST_ID_HEADER, id);
-    }
-
-    // The caller's org and user come from the verified token, never from
-    // headers the client supplied (those were dropped above).
-    outbound_req = apply_caller_identity(outbound_req, claims.as_ref());
-
-    // The same facts, signed, for apps that must not trust plain headers.
-    if let Some(claims) = &claims {
-        match identity::issue(claims, &service_name) {
-            Ok(token) => outbound_req = outbound_req.header(identity::IDENTITY_HEADER, token),
-            Err(message) => error!(service = %service_name, "{message}"),
-        }
-    }
-
-    // An app that calls other services for its caller gets a token to do so
-    // as that caller, limited to the services it declared.
-    if let Some(claims) = &claims
-        && !service_cfg.calls.is_empty()
-    {
-        match delegation::issue(claims, &service_name, &service_cfg.calls) {
-            Ok(token) => outbound_req = outbound_req.header(delegation::CALLER_TOKEN_HEADER, token),
-            Err(message) => error!(service = %service_name, "{message}"),
-        }
-    }
-
-    // 7. Handle Upstream Token Translation / Credential Injection
-    outbound_req = match apply_upstream_auth(outbound_req, service_cfg)
-        .and_then(|req| apply_proxy_secrets(req, service_cfg))
-    {
-        Ok(req) => req,
-        Err(message) => {
-            error!(service = %service_name, "{message}");
+    let host = service_cfg.external.is_none().then(|| {
+        runtime
+            .resolved_host()
+            .unwrap_or_else(|| service_cfg.upstream_host().to_string())
+    });
+    let client = if req.extensions().get::<CatalogFetch>().is_some() {
+        &state.catalog_http_client
+    } else {
+        &state.http_client
+    };
+    let mut outbound_req = if let Some(external) = &service_cfg.external {
+        if websocket::is_websocket_upgrade(req.headers()) {
             return Ok(rejection(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "secret-unavailable",
+                StatusCode::BAD_REQUEST,
+                "external-websocket-disabled",
             ));
         }
+        match external_request(
+            external,
+            &service_name,
+            claims.as_ref(),
+            &subpath,
+            req.method().clone(),
+            req.uri().query(),
+            (req.headers(), &state.config_dir().join("secrets")),
+        )
+        .await
+        {
+            Ok(request) => request,
+            Err((status, reason)) => return Ok(rejection(status, reason)),
+        }
+    } else {
+        let host = host.as_deref().ok_or(StatusCode::BAD_GATEWAY)?;
+        let target_url = with_query(
+            build_target_url(host, service_cfg.placement.port, &subpath),
+            req.uri().query(),
+        );
+        client.request(req.method().clone(), &target_url)
     };
+
+    if service_cfg.external.is_none() {
+        // 6.5. Forward client headers before consuming the body.
+        outbound_req = forward_client_headers(outbound_req, req.headers(), service_cfg);
+        // The request's main ID, also on the calls `/mcp` and the hub make for
+        // it. A caller's own `x-request-id` was dropped above and never reaches
+        // the app as the ID.
+        if let Some(id) = request_log::current_request_id() {
+            outbound_req = outbound_req.header(request_log::REQUEST_ID_HEADER, id);
+        }
+
+        // The caller's org and user come from the verified token, never from
+        // headers the client supplied (those were dropped above).
+        outbound_req = apply_caller_identity(outbound_req, claims.as_ref());
+
+        // The same facts, signed, for apps that must not trust plain headers.
+        if let Some(claims) = &claims {
+            match identity::issue(claims, &service_name) {
+                Ok(token) => outbound_req = outbound_req.header(identity::IDENTITY_HEADER, token),
+                Err(message) => error!(service = %service_name, "{message}"),
+            }
+        }
+
+        // An app that calls other services for its caller gets a token to do so
+        // as that caller, limited to the services it declared.
+        if let Some(claims) = &claims
+            && req.extensions().get::<CatalogFetch>().is_none()
+            && !service_cfg.calls.is_empty()
+        {
+            match delegation::issue(claims, &service_name, &service_cfg.calls) {
+                Ok(token) => {
+                    outbound_req = outbound_req.header(delegation::CALLER_TOKEN_HEADER, token)
+                }
+                Err(message) => error!(service = %service_name, "{message}"),
+            }
+        }
+
+        // 7. Handle Upstream Token Translation / Credential Injection
+        outbound_req = match apply_upstream_auth(outbound_req, service_cfg)
+            .and_then(|req| apply_proxy_secrets(req, service_cfg))
+        {
+            Ok(req) => req,
+            Err(message) => {
+                error!(service = %service_name, "{message}");
+                return Ok(rejection(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "secret-unavailable",
+                ));
+            }
+        };
+    }
 
     // 7.5. A WebSocket handshake: hand the connection to the app instead of
     // proxying one request. Same checks and headers as any request.
@@ -939,6 +1105,7 @@ async fn proxy_request(
             Some(query) => format!("{}?{query}", url.path()),
             None => url.path().to_string(),
         };
+        let host = host.as_deref().ok_or(StatusCode::BAD_GATEWAY)?;
         let port = service_cfg.placement.port;
         let host_header = if service_cfg.local_upstream {
             format!("localhost:{port}")
@@ -948,7 +1115,7 @@ async fn proxy_request(
         let session = WsSession(guard);
         let handshake = Instant::now();
         let result = websocket::tunnel(
-            &host,
+            host,
             port,
             &path_and_query,
             &host_header,
@@ -968,7 +1135,7 @@ async fn proxy_request(
                     &caller_label,
                     claims.as_ref().and_then(|c| c.org_id.as_deref()),
                     &service_name,
-                    operation,
+                    &operation,
                     response.status().as_u16(),
                     start_time.elapsed().as_millis(),
                 );
@@ -1000,6 +1167,12 @@ async fn proxy_request(
         Ok(res) => {
             request_log::note_forwarded();
             let status = res.status();
+            if service_cfg.external.is_some() && status.is_redirection() {
+                return Ok(rejection(
+                    StatusCode::BAD_GATEWAY,
+                    "external-redirect-refused",
+                ));
+            }
             if status.is_success()
                 && let Some((session, target, flags)) = &flow_record
             {
@@ -1012,7 +1185,7 @@ async fn proxy_request(
                 &caller_label,
                 claims.as_ref().and_then(|c| c.org_id.as_deref()),
                 &service_name,
-                operation,
+                &operation,
                 status.as_u16(),
                 start_time.elapsed().as_millis(),
             );
@@ -1021,9 +1194,21 @@ async fn proxy_request(
             let response_headers: Vec<_> = res
                 .headers()
                 .iter()
-                .filter(|(name, _)| !is_hop_by_hop(name))
+                .filter(|(name, _)| {
+                    !is_hop_by_hop(name)
+                        && (service_cfg.external.is_none() || name.as_str() == "content-encoding")
+                })
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect();
+            let res_content_is_json = res
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.split(';').next())
+                .is_some_and(|mime| {
+                    mime.eq_ignore_ascii_case("application/json")
+                        || mime.to_ascii_lowercase().ends_with("+json")
+                });
 
             // 10. Stream the response body back to the client. The connection
             // guard is moved into the stream closure so `active_connections`
@@ -1055,6 +1240,26 @@ async fn proxy_request(
             let body = Body::from_stream(stream);
 
             let mut builder = Response::builder().status(status);
+            if service_cfg.external.is_some() {
+                // External responses share the gateway origin. Never serve
+                // upstream HTML, scripts, redirects or cookies on that origin.
+                let is_json = res_content_is_json;
+                builder = builder
+                    .header("content-security-policy", "sandbox")
+                    .header("x-content-type-options", "nosniff")
+                    .header("cache-control", "no-store")
+                    .header(
+                        "content-type",
+                        if is_json {
+                            "application/json"
+                        } else {
+                            "application/octet-stream"
+                        },
+                    );
+                if !is_json {
+                    builder = builder.header("content-disposition", "attachment");
+                }
+            }
             for (name, value) in response_headers {
                 builder = builder.header(name, value);
             }
@@ -1098,11 +1303,83 @@ async fn proxy_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_target_keeps_base_authority_and_refuses_ambiguous_segments() {
+        let url = external_target(
+            "https://api.example.com:8443/v2/",
+            "records/asset 1",
+            Some("limit=2"),
+        )
+        .unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://api.example.com:8443/v2/records/asset%201?limit=2"
+        );
+        assert!(external_target("https://api.example.com/v2", "records/../admin", None).is_err());
+        assert!(external_target("https://api.example.com/v2", "records/%2e", None).is_err());
+    }
+    // @lat: [[access-catalog#Per-role upstream credentials#Credential selection and header isolation]]
+    #[tokio::test]
+    async fn external_request_injects_only_the_selected_role_credential() {
+        let secrets = tempfile::tempdir().unwrap();
+        let service_secrets = secrets.path().join("fixture");
+        std::fs::create_dir(&service_secrets).unwrap();
+        std::fs::write(service_secrets.join("WRITER"), "synthetic-writer").unwrap();
+        std::fs::write(service_secrets.join("READER"), "synthetic-reader").unwrap();
+        let upstream = serde_json::from_value(serde_json::json!({
+            "url": "https://8.8.8.8/api",
+            "credentials": [
+                {"role":"writer","secret":"WRITER"},
+                {"role":"reader","secret":"READER"}
+            ]
+        }))
+        .unwrap();
+        let claims = Claims {
+            roles: vec!["reader".into(), "writer".into()],
+            ..Default::default()
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            AUTHORIZATION,
+            HeaderValue::from_static("Bearer caller-fixture"),
+        );
+        headers.insert("x-amoeba-user", HeaderValue::from_static("caller-fixture"));
+        headers.insert("x-request-id", HeaderValue::from_static("caller-fixture"));
+        headers.insert("cookie", HeaderValue::from_static("caller-fixture"));
+        headers.insert("accept", HeaderValue::from_static("application/json"));
+
+        // Build the request but do not send it. A literal public IP requires no DNS.
+        let request = external_request(
+            &upstream,
+            "fixture",
+            Some(&claims),
+            "records",
+            axum::http::Method::GET,
+            Some("limit=2"),
+            (&headers, secrets.path()),
+        )
+        .await
+        .unwrap()
+        .build()
+        .unwrap();
+        assert_eq!(
+            request.url().as_str(),
+            "https://8.8.8.8/api/records?limit=2"
+        );
+        assert_eq!(request.headers()[AUTHORIZATION], "Bearer synthetic-writer");
+        assert!(request.headers()[AUTHORIZATION].is_sensitive());
+        assert_eq!(request.headers()["accept"], "application/json");
+        for header in ["cookie", "x-amoeba-user", "x-request-id"] {
+            assert!(!request.headers().contains_key(header));
+        }
+    }
     use crate::config::schema::{ContainerSpec, Placement, UpstreamAuth};
     use std::collections::HashMap;
 
     fn base_service_cfg(upstream_auth: Option<UpstreamAuth>) -> ServiceConfig {
         ServiceConfig {
+            external: None,
             placement: Placement {
                 r#type: "vm".into(),
                 ip: Some("127.0.0.1".into()),
@@ -1121,6 +1398,7 @@ mod tests {
             }),
             stack_spec: None,
             operation_rules: None,
+            catalog: None,
             permissions: HashMap::new(),
             tenant: None,
             tenant_permissions: None,

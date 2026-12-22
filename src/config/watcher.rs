@@ -47,6 +47,9 @@ pub(crate) fn validate_catalog(catalog: &ServiceCatalog) -> Result<(), String> {
 /// A service picks one access form. `public` may still carry a `permissions`
 /// map (the proxy ignores it); it may not also bind a tenant.
 pub fn validate_service_access(name: &str, svc: &ServiceConfig) -> Result<(), String> {
+    if let Some(external) = &svc.external {
+        validate_external(name, svc, external)?;
+    }
     let multi = svc.tenant_permissions.is_some();
     let single = svc.tenant.is_some();
     if multi && single {
@@ -82,7 +85,83 @@ pub fn validate_service_access(name: &str, svc: &ServiceConfig) -> Result<(), St
     if let Some(rules) = &svc.operation_rules {
         crate::routing::operation::validate_operation_rules(name, rules)?;
     }
+    if let Some(catalog) = &svc.catalog {
+        catalog.validate(name)?;
+        if matches!(catalog.as_ref(), super::access_catalog::CatalogSource::Mcp)
+            && !svc
+                .interface
+                .as_ref()
+                .is_some_and(|interface| interface.r#type == super::schema::InterfaceType::Mcp)
+        {
+            return Err(format!(
+                "service '{name}': MCP catalog requires an MCP interface"
+            ));
+        }
+    }
     validate_files(name, svc)?;
+    Ok(())
+}
+
+fn validate_external(
+    name: &str,
+    svc: &ServiceConfig,
+    external: &super::schema::ExternalUpstream,
+) -> Result<(), String> {
+    use crate::net::url_guard::{Limits, check_url, is_public_ip};
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        return Err("Invalid external service name".into());
+    }
+    let url = check_url(&external.url, &Limits::default())
+        .map_err(|e| format!("service '{name}': {e}"))?;
+    let private_literal = match url.host() {
+        Some(url::Host::Ipv4(ip)) => !is_public_ip(ip.into()),
+        Some(url::Host::Ipv6(ip)) => !is_public_ip(ip.into()),
+        _ => false,
+    };
+    if private_literal || url.query().is_some() {
+        return Err(format!(
+            "service '{name}': external URL cannot use a private address or query"
+        ));
+    }
+    if svc.public
+        || svc.local_upstream
+        || !svc.calls.is_empty()
+        || svc.upstream_auth.is_some()
+        || !svc.header_from_secret.is_empty()
+        || !svc.env_from_secret.is_empty()
+        || svc.sandbox.is_some()
+        || svc.placement.machine.is_some()
+        || svc.placement.ip.is_some()
+        || svc.placement.primary_service.is_some()
+        || svc.placement.cooldown_seconds.is_some()
+        || svc.placement.startup_timeout_seconds.is_some()
+        || svc.placement.port != 0
+        || svc
+            .interface
+            .as_ref()
+            .is_some_and(|interface| interface.r#type == super::schema::InterfaceType::Mcp)
+    {
+        return Err(format!(
+            "service '{name}': external service cannot use public access, workload placement, MCP, or workload credentials"
+        ));
+    }
+    let mut roles = std::collections::HashSet::new();
+    for credential in &external.credentials {
+        if credential.role.trim() != credential.role
+            || credential.role.is_empty()
+            || !roles.insert(&credential.role)
+            || !crate::apps::manager::is_safe_secret_key(&credential.secret)
+        {
+            return Err(format!(
+                "service '{name}': invalid or duplicate external credential mapping"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -141,6 +220,9 @@ fn validate_access_mode(catalog: &ServiceCatalog) -> Result<(), String> {
 /// on rather than defaulting to an arbitrary one.
 fn validate_machine_references(catalog: &ServiceCatalog) -> Result<(), String> {
     for (name, svc) in &catalog.services {
+        if svc.external.is_some() {
+            continue;
+        }
         match &svc.placement.machine {
             Some(machine) => {
                 if !catalog.machines.contains_key(machine) {
@@ -168,6 +250,14 @@ fn validate_machine_references(catalog: &ServiceCatalog) -> Result<(), String> {
 /// via bollard, vs. a compose stack via the `docker compose` CLI).
 fn validate_workload_exclusivity(catalog: &ServiceCatalog) -> Result<(), String> {
     for (name, svc) in &catalog.services {
+        if svc.external.is_some() {
+            if svc.container.is_some() || svc.stack_spec.is_some() {
+                return Err(format!(
+                    "service '{name}' mixes an external URL with a workload"
+                ));
+            }
+            continue;
+        }
         match (&svc.container, &svc.stack_spec) {
             (Some(_), None) | (None, Some(_)) => {}
             (Some(_), Some(_)) => {
@@ -292,7 +382,7 @@ fn validate_placement_type(catalog: &ServiceCatalog) -> Result<(), String> {
         }
     }
     for (name, svc) in &catalog.services {
-        if svc.placement.r#type != "vm" {
+        if svc.external.is_none() && svc.placement.r#type != "vm" {
             return Err(format!(
                 "service '{name}' has unsupported placement.type '{}': only \"vm\" is supported today",
                 svc.placement.r#type

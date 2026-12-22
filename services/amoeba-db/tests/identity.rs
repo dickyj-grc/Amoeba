@@ -143,3 +143,36 @@ async fn without_the_key_the_plain_headers_still_work() {
         ["query_overdue"]
     );
 }
+
+// @lat: [[database#Access catalog endpoint]]
+#[tokio::test]
+async fn catalog_requires_a_signed_admin_and_returns_only_approved_metadata() {
+    let admin = identity(&["admin"], "finance-db", SEED);
+    let analyst = identity(&["analyst"], "finance-db", SEED);
+    for (signed, token, expected) in [
+        (true, "", StatusCode::UNAUTHORIZED),
+        (false, &admin, StatusCode::UNAUTHORIZED),
+        (true, &analyst, StatusCode::FORBIDDEN),
+        (true, &admin, StatusCode::OK),
+    ] {
+        let response = app(signed)
+            .oneshot(
+                Request::get("/access-catalog")
+                    .header("x-amoeba-roles", "admin")
+                    .header("x-amoeba-identity", token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        if expected == StatusCode::OK {
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let result: Value = serde_json::from_slice(&body).unwrap();
+            let action = &result["resources"][0]["actions"][0];
+            assert_eq!(action["operation"], "db.query.overdue");
+            assert_eq!(action["match"]["path"], "queries/overdue");
+            assert!(!String::from_utf8_lossy(&body).contains("SELECT 1"));
+        }
+    }
+}

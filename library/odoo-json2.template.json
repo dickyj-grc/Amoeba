@@ -1,0 +1,79 @@
+{
+  "catalog": {
+    "source": "query",
+    "request": {
+      "method": "POST",
+      "path": "/json/2/ir.model/search_read",
+      "body": {
+        "domain": [["transient", "=", false]],
+        "fields": ["model", "name"],
+        "limit": 512
+      }
+    },
+    "items": "$[*]",
+    "resource": { "id": "{model}", "label": "{name}" },
+    "actions": [
+      {
+        "id": "search_read",
+        "operation": "{model}.search_read",
+        "kind": "read",
+        "description": "Search the selected model and return the requested fields.",
+        "match": { "path": "json/2/{model}/search_read", "methods": ["POST"] },
+        "input": {
+          "type": "object",
+          "properties": {
+            "domain": { "type": "array", "items": {} },
+            "fields": { "type": "array", "items": { "type": "string" } },
+            "limit": { "type": "integer", "minimum": 1 },
+            "offset": { "type": "integer", "minimum": 0 }
+          },
+          "required": ["domain"]
+        }
+      },
+      {
+        "id": "create",
+        "operation": "{model}.create",
+        "kind": "add",
+        "description": "Create records in the selected model.",
+        "match": { "path": "json/2/{model}/create", "methods": ["POST"] },
+        "input": {
+          "type": "object",
+          "properties": { "vals_list": { "type": "array", "items": { "type": "object" }, "minItems": 1 } },
+          "required": ["vals_list"]
+        }
+      },
+      {
+        "id": "write",
+        "operation": "{model}.write",
+        "kind": "update",
+        "description": "Update fields on the selected record IDs.",
+        "match": { "path": "json/2/{model}/write", "methods": ["POST"] },
+        "input": {
+          "type": "object",
+          "properties": {
+            "ids": { "type": "array", "items": { "type": "integer" }, "minItems": 1 },
+            "vals": { "type": "object" }
+          },
+          "required": ["ids", "vals"]
+        }
+      },
+      {
+        "id": "unlink",
+        "operation": "{model}.unlink",
+        "kind": "delete",
+        "description": "Delete the selected record IDs.",
+        "match": { "path": "json/2/{model}/unlink", "methods": ["POST"] },
+        "input": {
+          "type": "object",
+          "properties": { "ids": { "type": "array", "items": { "type": "integer" }, "minItems": 1 } },
+          "required": ["ids"]
+        }
+      }
+    ]
+  },
+  "operation_rules": [
+    { "operation": "catalog.read", "match_type": "path", "path": "json/2/ir.model/search_read", "values": ["POST"] },
+    { "operation": "{model}.{method}", "match_type": "path", "path": "json/2/{model}/{method}", "values": ["POST"] }
+  ],
+  "permissions": { "catalog.read": ["admin"] }
+}

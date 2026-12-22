@@ -78,6 +78,8 @@ export const ServicesTable: React.FC<ServicesTableProps> = ({
 
   const renderStatusBadge = (phase: string) => {
     switch (phase) {
+      case 'External':
+        return <span className="rounded-full border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-foreground">External API</span>;
       case 'Warm':
         return (
           <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-400 border border-emerald-500/20">

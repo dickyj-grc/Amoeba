@@ -282,6 +282,7 @@ pub async fn list_apps(
 #[derive(Serialize)]
 pub struct AppStatusResponse {
     pub name: String,
+    pub external: bool,
     pub state: AppLifecycleSnapshot,
     pub runtime: AppRuntimeStatus,
     /// How to call the app, from its package.
@@ -360,6 +361,347 @@ pub async fn get_app_status(
     Ok(Json(app_status(&state, app_name)))
 }
 
+/// Read suggestions and refresh typed MCP definitions without approving them.
+pub async fn get_access_catalog(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Result<impl axum::response::IntoResponse, (StatusCode, &'static str)> {
+    let source = access_catalog_source(&state, &name)?;
+    let mut review = None;
+    let mut invalid = Vec::new();
+    let resources = match source {
+        Some(source) => {
+            let typed = state
+                .catalog
+                .load()
+                .services
+                .get(&name)
+                .is_some_and(super::catalog_mcp::uses_catalog);
+            match read_access_catalog(&state, &name, &source, &headers).await {
+                Ok(resources) => {
+                    invalid = crate::config::access_catalog::catalog_diagnostics(&resources);
+                    if typed {
+                        let tools = super::catalog_mcp::eligible_definitions(&source, &resources);
+                        review = Some(super::catalog_mcp::revision(&tools));
+                        state.tool_index.replace(&name, tools);
+                    }
+                    Some(resources)
+                }
+                Err(error) => {
+                    if typed {
+                        state.tool_index.forget(&name);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        None => None,
+    };
+    Ok((
+        [("cache-control", "no-store")],
+        Json(serde_json::json!({"resources": resources, "invalid": invalid, "mcp_review": review})),
+    ))
+}
+
+fn access_catalog_source(
+    state: &AppState,
+    name: &str,
+) -> Result<Option<Arc<crate::config::access_catalog::CatalogSource>>, (StatusCode, &'static str)> {
+    Ok(state
+        .catalog
+        .load()
+        .services
+        .get(name)
+        .ok_or((StatusCode::NOT_FOUND, "Unknown service"))?
+        .catalog
+        .clone())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterExternal {
+    pub name: String,
+    pub external: crate::config::schema::ExternalUpstream,
+    pub catalog: Option<Arc<crate::config::access_catalog::CatalogSource>>,
+    pub template: Option<String>,
+    #[serde(default)]
+    pub secrets: std::collections::HashMap<String, String>,
+}
+
+pub async fn odoo_catalog_template() -> Json<serde_json::Value> {
+    Json(odoo_template())
+}
+
+fn odoo_template() -> serde_json::Value {
+    serde_json::from_str(include_str!("../../library/odoo-json2.template.json"))
+        .expect("bundled Odoo catalog template is valid JSON")
+}
+
+pub async fn register_external(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<RegisterExternal>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    use crate::config::access_catalog::{CatalogSource, QueryMethod};
+    let mut config = match (input.template.as_deref(), input.catalog.as_deref()) {
+        (Some("odoo-json2"), None) => odoo_template(),
+        (None, source) => {
+            let mut config = serde_json::json!({"catalog":source});
+            // Connecting explicitly grants only administrative introspection,
+            // never the actual resource operations proposed by it.
+            let introspection = match source {
+                Some(CatalogSource::Query { request, .. }) => Some((
+                    &request.path,
+                    match request.method {
+                        QueryMethod::Get => "GET",
+                        QueryMethod::Post => "POST",
+                    },
+                )),
+                Some(
+                    CatalogSource::Openapi {
+                        path: Some(path), ..
+                    }
+                    | CatalogSource::Endpoint { path },
+                ) => Some((path, "GET")),
+                _ => None,
+            };
+            if let Some((path, method)) = introspection {
+                config["operation_rules"] = serde_json::json!([{"operation":"catalog.read","match_type":"path",
+                    "path":path,"values":[method]}]);
+                config["permissions"] = serde_json::json!({"catalog.read":["admin"]});
+            }
+            config
+        }
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Choose one supported template or catalog source".into(),
+            ));
+        }
+    };
+    config["external"] = serde_json::json!(input.external);
+    let service: crate::config::schema::ServiceConfig =
+        serde_json::from_value(config).map_err(|_| {
+            (
+                StatusCode::BAD_REQUEST,
+                "Invalid external service configuration".into(),
+            )
+        })?;
+    app_manager(&state)
+        .register_external(&input.name, service, input.secrets)
+        .await
+        .map_err(map_manager_error)?;
+    reload_catalog(&state);
+    Ok(StatusCode::CREATED)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogPreview {
+    pub source: crate::config::access_catalog::CatalogSource,
+    pub fixture: Option<serde_json::Value>,
+}
+
+/// Lets an admin check a draft against a fixture without connecting to an
+/// unregistered service or saving any configuration.
+pub async fn preview_catalog(
+    Json(input): Json<CatalogPreview>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    use crate::config::access_catalog::{CatalogSource, openapi_resources};
+    let invalid = |message| (StatusCode::BAD_REQUEST, message);
+    input.source.validate("preview").map_err(invalid)?;
+    let resources = match (&input.source, input.fixture.as_ref()) {
+        (CatalogSource::Query { .. }, Some(fixture)) => input.source.map_query("preview", fixture),
+        (CatalogSource::Openapi { spec, .. }, fixture) => fixture
+            .or(spec.as_ref())
+            .ok_or_else(|| "Supply an OpenAPI fixture or bundled spec".into())
+            .and_then(|spec| openapi_resources("preview", spec)),
+        _ => Err("Preview accepts Query or OpenAPI with sample JSON".into()),
+    }
+    .map_err(invalid)?;
+    let diagnostics = crate::config::access_catalog::catalog_diagnostics(&resources);
+    Ok(Json(
+        serde_json::json!({"resources": resources, "invalid": diagnostics}),
+    ))
+}
+
+pub async fn update_access_catalog_grants(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    headers: axum::http::HeaderMap,
+    Json(grants): Json<Vec<crate::config::access_catalog::CatalogGrant>>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    if grants.is_empty() || grants.len() > 128 {
+        return Err((StatusCode::BAD_REQUEST, "Send 1–128 catalog edits".into()));
+    }
+    let error_text = |(status, message): (StatusCode, &'static str)| (status, message.to_string());
+    let source = access_catalog_source(&state, &name)
+        .map_err(error_text)?
+        .ok_or((
+            StatusCode::NOT_FOUND,
+            "Service has no access catalog".into(),
+        ))?;
+    if grants.iter().any(|grant| grant.resource.is_some()) {
+        let resources = read_access_catalog(&state, &name, &source, &headers)
+            .await
+            .map_err(error_text)?;
+        for grant in &grants {
+            if let Some(id) = &grant.resource
+                && !resources
+                    .iter()
+                    .any(|resource| resource.id == *id && resource.actions.contains(&grant.action))
+            {
+                return Err((
+                    StatusCode::CONFLICT,
+                    "A catalog suggestion changed; reopen settings".into(),
+                ));
+            }
+        }
+        let invalid = crate::config::access_catalog::catalog_diagnostics(&resources);
+        for grant in &grants {
+            if let Some(item) = invalid.iter().find(|item| {
+                grant.resource.as_deref() == Some(item.resource.as_str())
+                    && item.action == grant.action.id
+            }) {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "Catalog action '{}/{}' ({} {}) cannot be granted: {}",
+                        item.resource,
+                        item.action,
+                        item.methods.join(","),
+                        item.path.as_deref().unwrap_or("-"),
+                        item.reason
+                    ),
+                ));
+            }
+        }
+    }
+    app_manager(&state)
+        .update_catalog_grants(&name, &source, grants)
+        .await
+        .map_err(map_manager_error)?;
+    reload_catalog(&state);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn read_access_catalog(
+    state: &Arc<AppState>,
+    name: &str,
+    source: &crate::config::access_catalog::CatalogSource,
+    headers: &axum::http::HeaderMap,
+) -> Result<Vec<crate::config::access_catalog::CatalogResource>, (StatusCode, &'static str)> {
+    use crate::config::access_catalog::{
+        CatalogDocument, CatalogSource, QueryMethod, openapi_resources, validate_resources,
+    };
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, header},
+    };
+
+    use super::proxy::CatalogFetch;
+    let (path, method, body, intent) = match source {
+        CatalogSource::Static { resources } => return Ok(resources.clone()),
+        CatalogSource::Endpoint { path } => (path, "GET", None, CatalogFetch::Read),
+        CatalogSource::Query { request, .. } => (
+            &request.path,
+            match request.method {
+                QueryMethod::Get => "GET",
+                QueryMethod::Post => "POST",
+            },
+            request.body.as_ref(),
+            CatalogFetch::Query,
+        ),
+        CatalogSource::Openapi {
+            spec: Some(spec), ..
+        } => {
+            return openapi_resources(name, spec)
+                .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid bundled OpenAPI spec"));
+        }
+        CatalogSource::Openapi {
+            path: Some(path), ..
+        } => (path, "GET", None, CatalogFetch::Read),
+        CatalogSource::Openapi { .. } => {
+            return Err((StatusCode::BAD_REQUEST, "Missing OpenAPI spec"));
+        }
+        CatalogSource::Mcp => {
+            let snapshot = state.catalog.load();
+            let service = snapshot
+                .services
+                .get(name)
+                .ok_or((StatusCode::NOT_FOUND, "Unknown service"))?;
+            let resources = crate::config::access_catalog::mcp_resources(
+                name,
+                service.tools.as_ref(),
+                state.tool_index.service_tools(name),
+            );
+            return Ok(resources);
+        }
+    };
+    let path = path.trim_start_matches('/');
+    let mut request = Request::builder()
+        .method(method)
+        .uri(format!("/{path}"))
+        .header(header::ACCEPT, "application/json");
+    if let Some(auth) = headers.get(header::AUTHORIZATION) {
+        request = request.header(header::AUTHORIZATION, auth);
+    }
+    if body.is_some() {
+        request = request.header(header::CONTENT_TYPE, "application/json");
+    }
+    let mut request = request
+        .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid catalog path"))?;
+    request.extensions_mut().insert(intent);
+    let document = tokio::time::timeout(std::time::Duration::from_secs(45), async {
+        let response = super::proxy::proxy_handler(
+            State(state.clone()),
+            Path((name.to_string(), path.to_string())),
+            None,
+            request,
+        )
+        .await
+        .map_err(|status| (status, "Catalog proxy rejected the request"))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            return Err((
+                if status == StatusCode::SERVICE_UNAVAILABLE {
+                    status
+                } else {
+                    StatusCode::BAD_GATEWAY
+                },
+                "Catalog endpoint did not return suggestions",
+            ));
+        }
+        let body = to_bytes(response.into_body(), 256 * 1024)
+            .await
+            .map_err(|_| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    "Catalog response is too large or incomplete",
+                )
+            })?;
+        let resources = match source {
+            CatalogSource::Query { .. } => serde_json::from_slice(&body)
+                .map_err(|_| "Invalid catalog response".to_string())
+                .and_then(|value| source.map_query(name, &value)),
+            CatalogSource::Openapi { .. } => serde_json::from_slice(&body)
+                .map_err(|_| "Invalid OpenAPI response".to_string())
+                .and_then(|spec| openapi_resources(name, &spec)),
+            _ => serde_json::from_slice::<CatalogDocument>(&body)
+                .map_err(|_| "Invalid catalog response".to_string())
+                .map(|document| document.resources),
+        }
+        .map_err(|_| (StatusCode::BAD_GATEWAY, "Invalid catalog suggestions"))?;
+        validate_resources(name, &resources)
+            .map_err(|_| (StatusCode::BAD_GATEWAY, "Invalid catalog suggestions"))?;
+        Ok(resources)
+    })
+    .await
+    .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "Catalog endpoint timed out"))??;
+    Ok(document)
+}
+
 /// Lifecycle state plus what the gateway knows about the running workload.
 fn app_status(state: &AppState, app_name: String) -> AppStatusResponse {
     let snapshot = state
@@ -407,6 +749,9 @@ fn app_status(state: &AppState, app_name: String) -> AppStatusResponse {
 
     AppStatusResponse {
         name: app_name,
+        external: service
+            .as_ref()
+            .is_some_and(|service| service.external.is_some()),
         state: snapshot,
         runtime,
         settings: service.as_ref().map(AppOverrides::current),
@@ -490,12 +835,52 @@ pub async fn get_app_tools(
 pub async fn approve_app_tools(
     State(state): State<Arc<AppState>>,
     Path(app_name): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<ToolsStatus>, (StatusCode, String)> {
-    if !state.catalog.load().services.contains_key(&app_name) {
-        return Err((
+    let service = state
+        .catalog
+        .load()
+        .services
+        .get(&app_name)
+        .cloned()
+        .ok_or((
             StatusCode::NOT_FOUND,
             format!("app '{app_name}' is not installed"),
-        ));
+        ))?;
+    if super::catalog_mcp::uses_catalog(&service) {
+        let source = service
+            .catalog
+            .as_ref()
+            .expect("catalog service has source");
+        let resources = read_access_catalog(&state, &app_name, source, &headers)
+            .await
+            .map_err(|(status, message)| (status, message.to_string()))?;
+        let tools = super::catalog_mcp::eligible_definitions(source, &resources);
+        let revision = super::catalog_mcp::revision(&tools);
+        if headers
+            .get("x-amoeba-catalog-review")
+            .and_then(|value| value.to_str().ok())
+            != Some(revision.as_str())
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                "Catalog tools changed; reopen Settings and review the current definitions".into(),
+            ));
+        }
+        let pins = crate::config::schema::ToolPins {
+            approved: tools
+                .iter()
+                .map(|tool| (tool.name.clone(), tool.fingerprint.clone()))
+                .collect(),
+            changed: Default::default(),
+        };
+        app_manager(&state)
+            .set_tool_pins(&app_name, pins.clone())
+            .await
+            .map_err(map_manager_error)?;
+        state.tool_index.replace(&app_name, tools);
+        reload_catalog(&state);
+        return Ok(Json(ToolsStatus::from(&pins)));
     }
     let pins = crate::apps::tools::approve(&state, &app_name)
         .await

@@ -34,6 +34,7 @@ pub struct AppState {
     /// The latest source build per app name, for progress and cancel.
     pub builds: std::sync::Mutex<HashMap<String, Arc<BuildProgress>>>,
     pub http_client: reqwest::Client,
+    pub(crate) catalog_http_client: reqwest::Client,
     /// Rate limits for sign-ins and per-caller requests.
     pub limits: crate::routing::ratelimit::Limits,
     /// Authorization servers named in each service's OAuth Protected
@@ -103,8 +104,9 @@ impl AppState {
 
         let initial_app_states = initial_catalog
             .services
-            .keys()
-            .map(|key| (key.clone(), Arc::new(AppLifecycleState::installed())))
+            .iter()
+            .filter(|(_, service)| service.external.is_none())
+            .map(|(key, _)| (key.clone(), Arc::new(AppLifecycleState::installed())))
             .collect();
 
         // Connecting is best-effort: a missing/unreachable Docker socket must not
@@ -129,11 +131,19 @@ impl AppState {
         // timeout would guillotine long-lived SSE streams once the deadline is hit,
         // whereas a read timeout only fires when the upstream sends nothing for the
         // configured window — exactly what scale-to-zero needs to know.
-        let http_client = reqwest::Client::builder()
-            .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
-            .read_timeout(UPSTREAM_READ_TIMEOUT)
+        let upstream_client = || {
+            reqwest::Client::builder()
+                .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
+                .read_timeout(UPSTREAM_READ_TIMEOUT)
+        };
+        let http_client = upstream_client()
             .build()
             .expect("failed to build upstream HTTP client");
+        let catalog_http_client = upstream_client()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("failed to build catalog HTTP client");
 
         let state = Arc::new(Self {
             catalog: ArcSwap::from_pointee(initial_catalog),
@@ -145,6 +155,7 @@ impl AppState {
             issued_tokens: IssuedTokenStore::persistent(config_dir.join("issued_tokens.json")),
             builds: std::sync::Mutex::new(HashMap::new()),
             http_client,
+            catalog_http_client,
             limits: Default::default(),
             authorization_servers: Default::default(),
             oauth: Default::default(),
@@ -211,7 +222,16 @@ impl AppState {
         });
         self.app_states.rcu(|current| {
             let mut states = (**current).clone();
-            for key in new_catalog.services.keys() {
+            states.retain(|key, _| {
+                new_catalog
+                    .services
+                    .get(key)
+                    .is_none_or(|service| service.external.is_none())
+            });
+            for (key, service) in &new_catalog.services {
+                if service.external.is_some() {
+                    continue;
+                }
                 states
                     .entry(key.clone())
                     .or_insert_with(|| Arc::new(AppLifecycleState::installed()));
