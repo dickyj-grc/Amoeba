@@ -6,6 +6,27 @@ It is its own crate and image (`ghcr.io/dickyj-grc/amoeba-db`), deployed as an a
 
 Every call, over HTTP or MCP, goes through [[services/amoeba-db/src/ops.rs#execute]], which checks the definition and roles, runs it under the guardrails, and writes one audit record.
 
+## Access catalog endpoint
+
+`GET /access-catalog` returns advisory actions from approved table and query definitions. It requires a gateway-signed admin identity and does not query PostgreSQL or disclose SQL, column policy, or credentials.
+
+On a package using a database service version with this endpoint, add the catalog and merge this rule and grant into the existing manifest:
+
+```yaml
+catalog:
+  source: endpoint
+  path: /access-catalog
+operation_rules:
+  - operation: catalog.read
+    match_type: path
+    path: access-catalog
+    values: [GET]
+permissions:
+  catalog.read: [admin]
+```
+
+The grid writes gateway permissions only; the database still checks its definitions, roles, column masking, and organisation rules. A proposed action that conflicts with a legacy broad rule is rejected rather than replacing that rule.
+
 ## Definitions
 
 A JSON document from `DB_DEFINITIONS_FILE` (re-read when it changes) or `DB_DEFINITIONS`. Nothing a caller sends can add to it.

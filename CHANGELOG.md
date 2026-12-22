@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Admins can read static Access Catalog suggestions or discover approved operations from `amoeba-db`. In Console Settings, admins can edit access for private apps with a single permission map. Suggestions alone never grant access.
+- Access Catalog can also use approved MCP tools, a configured query, or OpenAPI 3. Connect an existing guarded HTTPS API using an OpenAPI, custom query, or Odoo 19 template, with separate bearer keys by role. Approved HTTP actions become typed MCP tools, subject to the same gateway permissions. External requests fail closed before connecting if no configured role credential can be used.
+
 ## 0.2.1 — 2026-12-18
 
 Amoeba's own request ID on every request, an optional work ledger with Work IDs, a console Activity page, and fixes for concurrent cold starts.

@@ -121,6 +121,47 @@ fn rejection_reason(res: axum::response::Response) -> Option<String> {
         .map(str::to_string)
 }
 
+// @lat: [[access-catalog#Per-role upstream credentials]]
+#[tokio::test]
+async fn external_service_without_placement_fails_closed_before_connecting() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("services.json");
+    let path = file.to_str().unwrap();
+    // Registration permits referencing a secret that is not present yet.
+    // Network access must never occur when the role or its secret is missing.
+    write_catalog(
+        path,
+        json!({
+            "external": {
+                "url": "https://8.8.8.8",
+                "credentials": [{"role":"writer","secret":"MISSING"}]
+            },
+            "permissions": {"read": ["reader", "writer"]}
+        }),
+    );
+    let app = build_app(path);
+    for (role, status, reason) in [
+        (
+            "reader",
+            StatusCode::FORBIDDEN,
+            "external-role-credential-required",
+        ),
+        (
+            "writer",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "external-secret-unavailable",
+        ),
+    ] {
+        let token = token_with_roles(&[role]);
+        let response = app
+            .clone()
+            .oneshot(get_request("/v1/svc/records", Some(&token)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(rejection_reason(response).as_deref(), Some(reason));
+    }
+}
 #[tokio::test]
 async fn private_service_without_token_is_unauthorized() {
     let path = temp_services_file("private-no-token");

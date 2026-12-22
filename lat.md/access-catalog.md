@@ -1,8 +1,8 @@
 # Access catalog
 
-Planned, not built: one generic rule editor that lists what each service offers, so admins grant who × resource × action by picking, not typing operation names.
+The access catalog describes what a service offers. Admins can read static or endpoint suggestions and choose role × resource × action in the Console.
 
-Status: design only. Today the console's "Who can call it" form edits operation-to-roles as free text ([[web/src/components/SettingsFields.tsx#SettingsFields]]), with no list of what the upstream offers.
+Services without a catalog keep the Console's free-text "Who can call it" form ([[web/src/components/SettingsFields.tsx#SettingsFields]]).
 
 ## Principle: the catalog only suggests
 
@@ -42,6 +42,14 @@ A manifest's optional `catalog` block names one source. Amoeba needs new code on
 | `openapi` | most SaaS APIs | paths × methods of a spec, from a URL or bundled |
 | `mcp` | MCP servers | the approved `tools/list`, one action per tool |
 
+### Static source and read API
+
+Declare `catalog: {source: static, resources: [...]}` in the app manifest or service configuration. A static catalog is optional and does not change permissions or operation rules.
+
+`GET /admin/services/<name>/catalog` returns `{"resources":[...]}`, `{"resources":null}` when the service has no catalog, or `404` for an unknown service. Static data is cached in the gateway's active configuration snapshot and follows existing config reloads. The HTTP response uses `Cache-Control: no-store`. Reading a static catalog never contacts or wakes the app.
+
+App installation and configuration load reject duplicate or empty IDs and invalid path rules. The same action ID can be reused across distinct resources.
+
 ### Query source
 
 A declarative request plus mapping: call this, take items from here, build a resource from each, attach these action templates. Odoo, Airtable, Notion and Salesforce fit it without Rust code.
@@ -58,15 +66,27 @@ catalog:
     - { id: write, operation: "{model}.write", kind: update, match: { path: "json/2/{model}/write",       methods: [POST] } }
 ```
 
-The request goes out with the service's own upstream credential and through the [[security#URL guard]].
+The request uses the normal proxy and must match an explicit `catalog.read` operation granted to the admin. External destinations also pass the [[security#URL guard]] and role credential selection. Items supports `$[*]` and nested field paths like `$.data.models[*]`; placeholder values used in paths must be safe identifiers.
+
+### OpenAPI source
+
+Use `catalog: {source: openapi, path: /openapi.json}` or embed a `spec` object. Supported JSON OpenAPI 3 documents map paths and HTTP methods to suggestions. Server URLs and reference URLs in a spec are not fetched.
+
+An action without an `operationId` is named `openapi.<method>.<path>`; an `operationId` that is reserved or collides with another action's name is reported, not renamed (see [[access-catalog#Console flow#Editing access#Refused suggestions]]).
+
+For any configured source, `GET /admin/services/<name>/catalog` tests its resolution. `POST /admin/services/catalog/preview` maps a Query or OpenAPI draft against sample JSON without connecting or writing settings.
 
 ### MCP source
 
 One resource per MCP app, one action per approved tool, with operation `tool:<name>`. It reuses the per-tool permissions that already exist ([[gateway#MCP tools#Per-tool permissions]]); no new matcher is needed.
 
+Set `catalog: {source: mcp}` on a service with an MCP interface. The read API uses the existing tool index and returns only fingerprints that still match approval, without waking the app. A tool grant still requires the normal MCP transport grant. Revoking the last tool role keeps an explicit empty permission so it cannot fall through to `tool:*` or the transport role.
+
 ### Endpoint source and adapter apps
 
-`amoeba-db` should serve its tables × CRUD and named queries this way ([[database#Definitions]]). For APIs too odd for `query` (SOAP, OData `$metadata`, multi-step), an adapter is a small app deployed on Amoeba that serves the catalog shape.
+Use `catalog: {source: endpoint, path: /access-catalog}` to read a catalog from the service through the existing proxy and ACL. The gateway accepts only app-relative paths, bounds and validates the JSON, and never saves the suggestions as policy.
+
+`amoeba-db` derives metadata from approved definitions and requires a gateway-signed admin identity ([[database#Access catalog endpoint]]). The service needs a gateway rule for `GET access-catalog` granted to `admin`. Endpoint reads can wake the service and are refreshed on demand to avoid serving another caller's response or stale definitions.
 
 ### Resources are found, actions often are not
 
@@ -76,14 +96,14 @@ The editor therefore always allows custom actions, because no source is complete
 
 ## Templated operations
 
-Planned engine change: a `path` rule whose operation uses captures from its pattern, so one rule covers every model and method.
+A `path` rule can use named captures in its operation, so one rule can cover many concrete model and method combinations.
 
 ```yaml
 operation_rules:
   - { operation: "{model}.{method}", match_type: path, path: "json/2/{model}/{method}", values: [POST] }
 ```
 
-Without it an Odoo service needs one rule per model and method. Change goes in [[src/routing/operation.rs#resolve_operation]], which would return an owned name; validation rejects a template that names a capture the pattern lacks.
+[[src/routing/operation.rs#resolve_operation]] expands only a matching rule. Validation rejects missing or duplicate capture names, and a matched rule with unsafe path values fails closed instead of falling through to a broader grant. Literal rules retain first-match behavior.
 
 ## Body matchers per protocol
 
@@ -91,27 +111,30 @@ Path rules cover REST and Odoo 19 JSON-2. Protocols that put the target in the b
 
 ## External services
 
-Planned: a service that points at a URL Amoeba does not run, for SaaS and existing Odoo. Today every service needs a `container` or `stack_spec` ([[src/config/schema.rs#ServiceConfig]]).
+An external service points at an HTTPS API Amoeba does not run. It has no workload, Docker driver, capacity check, wake, or idle stop.
 
-An external service has no lifecycle (no deploy, idle stop or capacity check), forwards to `https://` only, and checks its host with the [[security#URL guard]] at save and on each connection. Odoo then is proxy only: Amoeba decides models and methods, Odoo decides rows.
+Admins can register a private service through `POST /admin/services/external` with `name`, `external: {url, credentials}`, and an optional `catalog`. The API checks the destination before saving, then the proxy uses the [[security#URL guard]] on each connection with pinned DNS and no redirects, proxy settings, or WebSocket upgrades. Gateway identity headers and client credentials are not forwarded. URL-only services bypass managed-workload host resolution; an absent role credential or secret rejects the proxy call before an outbound connection.
 
 ## Per-role upstream credentials
 
-Planned: map a caller's role to its own upstream credential, so each agent role acts as its own Odoo integration user and Odoo's record rules and company limits still apply.
+External services can map roles to separate bearer secrets, so each role acts under its own upstream identity and its permissions remain subject to the upstream.
 
-Today `upstream_auth` sends one credential per service ([[gateway#Upstream credentials]]). The extension is a role-to-secret map, first match in a declared order, failing closed when no role matches.
+`external.credentials` is an ordered list of `{role, secret}` entries; each secret refers to a local key in that service's existing secret directory. The first matching role wins; a configured map never falls back to anonymous access when no role or secret is available. Managed workloads still use [[gateway#Upstream credentials]].
 
+### Credential selection and header isolation
+
+The external proxy uses the first configured matching role and carries only its own bearer credential. A request-builder test verifies that caller authorization, identity headers, cookies, and request IDs are excluded without sending the request.
 ## Tools from the catalog
 
-Planned: each granted resource × action becomes a typed MCP tool on `/mcp` and in the hub index, so one MCP server per user combines Odoo, databases, REST apps and MCP apps.
+An approved, granted HTTP catalog action with one method and a concrete or named path can appear on `/mcp` and in the existing hub index.
 
-Today a non-MCP service appears on `/mcp` as one generic HTTP tool ([[gateway#Installed-service MCP]]), and `/mcp/hub` indexes only MCP apps ([[gateway#Zero-idle tool hub]]). For Odoo that means one "call any path" tool: safe, because rules still apply per call, but the model must guess paths and bodies and learns its limits from 403s.
+Non-MCP services without a catalog keep the generic HTTP tool ([[gateway#Installed-service MCP]]). Native MCP apps retain their existing discovery, approval and routing.
 
 ### Naming and listing
 
 A tool is named `<service>__<resource>_<action>` with dots as underscores, e.g. `odoo__sale_order_write`. A caller is listed only the actions their roles grant, by the same check as the call.
 
-Description and input schema come from the catalog action. An action without an `input` gets a free-form object body. The generic HTTP tool stays for services with no catalog.
+Description and input schema come from the catalog action. Arguments have an optional `body` (or `query` for GET/HEAD) and a `path` object when named segments are required. Name collisions are omitted rather than sending a caller to the wrong action.
 
 ### Calls go through the proxy
 
@@ -123,7 +146,7 @@ So operation rules, permissions, per-role upstream credentials, rate limits, the
 
 Generated tools are added to the hub's tool index when the catalog is refreshed, so a hub search finds them without waking anything; an external service has nothing to wake.
 
-Catalog text is untrusted like MCP tool text: a changed description or schema needs approval again before it is listed, as with pinned MCP tools ([[gateway#Installed-service MCP#Only approved tools are listed]]).
+Catalog text is untrusted like MCP tool text: after refresh, a changed description, schema or route needs approval again. Settings shows the action definitions and the explicit approval action. The approval endpoint compares the reviewed revision, and listing and calls enforce existing pins and grants ([[gateway#Installed-service MCP#Only approved tools are listed]]).
 
 ## Console flow
 
@@ -137,18 +160,44 @@ All in the console, nothing deployed: Connect existing service → pick a templa
 
 A Custom template exposes the `query` fields with a Preview button, for an IT admin defining a new API without code.
 
+### Editing access
+
+In installed-service Settings, choose a role or scoped token role, search actions, select grants, and click Save access. Custom operations remain available. The grid edits private services with a single permission map.
+
+The grid keeps role and search controls above the Resource, Action, and Grant columns. The Grant column reflects the selected role, while Save access keeps policy changes separate from runtime settings.
+
+The admin-only `PATCH /admin/services/<name>/catalog` checks current suggestions and the expected roles before saving. It preserves unrelated rules and grants, rejects ambiguous or overlapping rules, and stores new rules alongside the existing permission settings. Revoking the last grant keeps the rule to prevent a fall-through to a broader default permission. Existing per-org policies continue to use the policy API.
+
+#### Refused suggestions
+
+A suggestion that cannot be granted as offered is listed in `invalid` with its operation, methods, path and reason, and is shown without a checkbox.
+
+[[src/config/access_catalog.rs#catalog_diagnostics]] refuses a path-bound action named after a method-wide operation (`read`, `add`, `update`, `delete`) or a `tool:` name, and every action of an operation bound to more than one path or method set: one permission would otherwise look granted on paths it does not cover. Actions sharing an operation without a matcher, or with the same matcher, stay valid, and unrelated suggestions stay usable. Save refuses a refused suggestion with 400 and writes nothing. A stored permission whose only suggestion is refused stays editable as Existing access ([[web/src/lib/catalogEdits.ts#catalogRows]]). Refused actions are never catalog tools: the catalog read and the tool approval both use [[src/routing/catalog_mcp.rs#eligible_definitions]], so the revision shown is the one approval checks. The `suggestion` field is an example name for a custom action and is never applied. Stored rules and permissions are never renamed: a changed or removed upstream `operationId` only changes what is suggested.
+
+#### Editor limits
+
+Save access sends 1 to 128 edits in one request, matching the gateway's limit; above that the grid explains the limit and keeps Save disabled.
+
+[[web/src/lib/catalogEdits.ts#catalogSaveBlock]] decides this. Edits are never split across requests, so one Save stays all or nothing.
+
+## Odoo template
+
+The bundled `library/odoo-json2.template.json` targets Odoo 19 JSON-2. It discovers models via `ir.model.search_read` and supplies typed `search_read`, `create`, `write`, and `unlink` actions.
+
+In **Connect service**, select Odoo, OpenAPI, or Custom query. Preview accepts sample JSON and makes no network request. Connecting writes the configured service and its role keys to the service secret store; it grants only admin catalog discovery. **Test catalog** in Settings reads the registered source. The instance's Odoo account still decides which models and records each role can access.
+
 ## Build order
 
 Each step is usable alone, and Odoo comes last because it is only a template once the rest exists.
 
-1. Catalog shape, `GET /admin/services/<name>/catalog` with caching, and the `static` source.
-2. `endpoint` source, served by `amoeba-db`.
-3. Grid editor in the console, replacing the free-text form when a catalog exists.
-4. `mcp` source over `tool:<name>`.
-5. Templated operations.
-6. External services and per-role credentials.
-7. `query` and `openapi` sources, Test and Preview.
-8. Tools from the catalog on `/mcp` and in the hub index.
-9. Odoo template in `library/`, with input schemas for its standard methods.
+1. Implemented: catalog shape, `GET /admin/services/<name>/catalog` with caching, and the `static` source.
+2. Implemented: `endpoint` source, served by `amoeba-db`.
+3. Implemented: grid editor in installed-service Settings for private services with a single permission map.
+4. Implemented: `mcp` source over `tool:<name>`.
+5. Implemented: templated operations.
+6. Implemented: guarded external services and per-role bearer credentials (configuration and admin API).
+7. Implemented: Query and OpenAPI sources with Test and fixture Preview.
+8. Implemented: typed HTTP catalog tools on `/mcp` and in the hub index.
+9. Implemented: Odoo 19 JSON-2 template with input schemas for the standard methods.
 
 Out of Amoeba's scope: business-language policies and approvals (AptiWise), and an Odoo module showing agent access per model.

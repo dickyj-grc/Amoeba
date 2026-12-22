@@ -49,6 +49,9 @@ pub struct AppManifest {
     /// Same shape and validation as a catalog service's `operation_rules`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operation_rules: Vec<crate::config::schema::OperationRule>,
+    /// Optional suggestions for the access editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<std::sync::Arc<crate::config::access_catalog::CatalogSource>>,
 
     /// Call the app as a local client (no `Origin`, `Host: localhost:<port>`),
     /// for apps that refuse browser or remote callers.

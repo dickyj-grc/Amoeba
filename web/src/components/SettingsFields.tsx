@@ -13,9 +13,10 @@ export const SettingsFields: React.FC<{
   onChange: (draft: SettingsDraft) => void;
   /** Off where the form already has its own public checkbox. */
   showPublic?: boolean;
-}> = ({ draft, onChange, showPublic = true }) => (
+  showPermissions?: boolean;
+}> = ({ draft, onChange, showPublic = true, showPermissions = true }) => (
   <div className="space-y-3 text-xs">
-    <div>
+    {showPermissions && <div>
       <span className="block font-medium text-foreground mb-1">Who can call it</span>
       <div className="grid grid-cols-[4rem_1fr] items-center gap-x-2 gap-y-1.5">
         {Object.entries(draft.permissions).map(([op, roles]) => (
@@ -34,7 +35,7 @@ export const SettingsFields: React.FC<{
       <p className="mt-1 text-[10px] text-muted-foreground">
         Roles, comma-separated. Tokens from the Token button carry <span className="font-mono">mcp:&lt;name&gt;</span>.
       </p>
-    </div>
+    </div>}
     {showPublic && (
       <label className="flex items-center gap-2 cursor-pointer">
         <input

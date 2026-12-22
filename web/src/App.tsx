@@ -5,6 +5,7 @@ import { ConnectCard } from './components/ConnectCard';
 import { ConnectionsModal } from './components/ConnectionsModal';
 import { UsersModal } from './components/UsersModal';
 import { ActivityModal } from './components/ActivityModal';
+import { ExternalCatalogModal } from './components/ExternalCatalogModal';
 import { DeployModal } from './components/DeployModal';
 import { LoginModal } from './components/LoginModal';
 import { Navbar } from './components/Navbar';
@@ -24,6 +25,7 @@ export const App: React.FC = () => {
   // does not flicker.
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isDeployOpen, setIsDeployOpen] = useState<boolean>(false);
+  const [isExternalOpen, setIsExternalOpen] = useState(false);
   const [isCliOpen, setIsCliOpen] = useState<boolean>(false);
   const [isConnectionsOpen, setIsConnectionsOpen] = useState<boolean>(false);
   const [isUsersOpen, setIsUsersOpen] = useState<boolean>(false);
@@ -93,6 +95,7 @@ export const App: React.FC = () => {
     <div className="min-h-screen bg-background text-foreground flex flex-col selection:bg-primary/20 selection:text-primary">
       <Navbar
         onOpenDeploy={() => setIsDeployOpen(true)}
+        onConnectExternal={() => setIsExternalOpen(true)}
         onLogout={handleLogout}
         onOpenCli={() => setIsCliOpen(true)}
         onOpenConnections={() => setIsConnectionsOpen(true)}
@@ -159,6 +162,13 @@ export const App: React.FC = () => {
       <UsersModal isOpen={isUsersOpen} onClose={() => setIsUsersOpen(false)} />
 
       <ActivityModal isOpen={isActivityOpen} onClose={() => setIsActivityOpen(false)} />
+      {isExternalOpen && <ExternalCatalogModal onClose={() => setIsExternalOpen(false)} onConnected={name => {
+        setIsExternalOpen(false);
+        api.listApps().then(updated => {
+          setServices(updated);
+          setSettingsService(updated.find(service => service.name === name) ?? null);
+        }).catch(() => { void fetchServices(); });
+      }} />}
 
       <ConnectionsModal isOpen={isConnectionsOpen} onClose={() => setIsConnectionsOpen(false)} />
 

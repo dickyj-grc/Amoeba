@@ -16,6 +16,31 @@ pub struct UpstreamAuth {
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalUpstream {
+    pub url: String,
+    /// First matching role wins. Each reference names a secret owned by this service.
+    #[serde(default)]
+    pub credentials: Vec<ExternalCredential>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalCredential {
+    pub role: String,
+    pub secret: String,
+}
+
+impl ExternalUpstream {
+    pub fn secret_for_roles(&self, roles: &[String]) -> Option<&str> {
+        self.credentials
+            .iter()
+            .find(|credential| roles.contains(&credential.role))
+            .map(|credential| credential.secret.as_str())
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 pub struct OperationRule {
     pub operation: String,
     /// `"http_method"`: `values` lists the methods. `"path"`: `path` is the
@@ -194,6 +219,18 @@ pub struct Placement {
     pub machine: Option<String>,
 }
 
+fn external_placement() -> Placement {
+    Placement {
+        r#type: "external".into(),
+        ip: None,
+        primary_service: None,
+        port: 0,
+        cooldown_seconds: None,
+        startup_timeout_seconds: None,
+        machine: None,
+    }
+}
+
 /// Scenario 1: Amoeba owns the full container lifecycle directly via the
 /// Docker Engine API (create/start/stop) rather than shelling out to compose.
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -368,12 +405,16 @@ impl StackSpec {
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct ServiceConfig {
+    #[serde(default = "external_placement")]
     pub placement: Placement,
     /// Scenario 1. Exactly one of `container`/`stack_spec` is populated
     /// (validated at load time — see `config::watcher::validate_workload_exclusivity`).
     pub container: Option<ContainerSpec>,
     /// Scenarios 2 & 3.
     pub stack_spec: Option<StackSpec>,
+    /// A guarded HTTPS upstream with no Amoeba workload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<ExternalUpstream>,
     /// operation -> roles allowed to perform it. Missing/empty means no role is
     /// granted access (fails closed) unless `public` is set.
     ///
@@ -400,6 +441,9 @@ pub struct ServiceConfig {
     /// HTTP-method mapping (`read`/`add`/`update`/`delete`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_rules: Option<Vec<OperationRule>>,
+    /// Optional suggestions for the access editor; never used for authorization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<std::sync::Arc<super::access_catalog::CatalogSource>>,
     /// env var name -> `"<service>/<key>"` secret reference, resolved at
     /// start-time by the driver and injected directly into the container/
     /// compose-subprocess environment. Never stored inline in the generated
@@ -740,6 +784,9 @@ impl AppSource {
 pub struct AppOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<HashMap<String, Vec<String>>>,
+    /// Additional path rules explicitly saved through the Access Catalog.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub catalog_rules: Vec<OperationRule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public: Option<bool>,
     /// e.g. `512Mi`, `2Gi`.
@@ -765,6 +812,9 @@ impl AppOverrides {
         if newer.permissions.is_some() {
             self.permissions = newer.permissions;
         }
+        if !newer.catalog_rules.is_empty() {
+            self.catalog_rules = newer.catalog_rules;
+        }
         if newer.public.is_some() {
             self.public = newer.public;
         }
@@ -786,6 +836,12 @@ impl AppOverrides {
     pub fn apply(&self, service: &mut ServiceConfig) -> Result<(), String> {
         if let Some(permissions) = &self.permissions {
             service.permissions = permissions.clone();
+        }
+        if !self.catalog_rules.is_empty() {
+            let rules = service.operation_rules.get_or_insert_with(Vec::new);
+            for rule in &self.catalog_rules {
+                super::access_catalog::add_path_rule(rules, rule.clone())?;
+            }
         }
         if let Some(public) = self.public {
             service.public = public;
@@ -831,6 +887,7 @@ impl AppOverrides {
             .map(|r| &r.limits);
         AppOverrides {
             permissions: Some(service.permissions.clone()),
+            catalog_rules: Vec::new(),
             public: Some(service.public),
             memory: limits.and_then(|l| l.memory).map(|q| format!("{}Mi", q.0)),
             cpu_cores: limits.and_then(|l| l.cpu_cores),
@@ -873,6 +930,9 @@ impl ServiceConfig {
     /// ambiguous (only possible pre-validation, since `load_catalog` rejects
     /// an omitted `machine` once a second machine exists).
     pub fn machine_name<'a>(&'a self, catalog: &'a ServiceCatalog) -> Option<&'a str> {
+        if self.external.is_some() {
+            return None;
+        }
         if let Some(machine) = &self.placement.machine {
             return Some(machine.as_str());
         }

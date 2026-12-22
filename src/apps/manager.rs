@@ -284,6 +284,11 @@ impl AppManager {
             .and_then(|e| e.overrides.clone())
             .unwrap_or_default();
         if let Some(newer) = values.overrides.clone() {
+            if !newer.catalog_rules.is_empty() {
+                return Err(AppManagerError::Validation(
+                    "Save catalog rules through the access catalog endpoint".into(),
+                ));
+            }
             overrides.merge(newer);
         }
         let mut service_config = build_service_config(&manifest, &values, &self.stacks_dir());
@@ -542,6 +547,98 @@ impl AppManager {
         })
     }
 
+    /// Registers a proxy-only service without allocating a workload.
+    pub async fn register_external(
+        &self,
+        name: &str,
+        service: ServiceConfig,
+        secrets: HashMap<String, String>,
+    ) -> Result<(), AppManagerError> {
+        use crate::net::url_guard::{Limits, check_url, resolve_public};
+        if name.is_empty()
+            || name.len() > 64
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        {
+            return Err(AppManagerError::Validation(
+                "Invalid external service name".into(),
+            ));
+        }
+        let external = service
+            .external
+            .as_ref()
+            .ok_or_else(|| AppManagerError::Validation("Missing external upstream".into()))?;
+        crate::config::watcher::validate_service_access(name, &service)
+            .map_err(AppManagerError::Validation)?;
+        if secrets.iter().any(|(key, value)| {
+            !external
+                .credentials
+                .iter()
+                .any(|entry| &entry.secret == key)
+                || value.is_empty()
+                || value.len() > 8192
+                || value.bytes().any(|byte| !byte.is_ascii_graphic())
+        }) {
+            return Err(AppManagerError::Validation(
+                "Invalid external secret values or references".into(),
+            ));
+        }
+        let url = check_url(&external.url, &Limits::default())
+            .map_err(|error| AppManagerError::Validation(error.to_string()))?;
+        resolve_public(&url)
+            .await
+            .map_err(|error| AppManagerError::Validation(error.to_string()))?;
+        let _guard = catalog_lock().lock().await;
+        let mut catalog = load_catalog(&self.catalog_path)?;
+        check_name_free(name, catalog.services.get(name), false)?;
+        enforce_tenant_quota(&catalog, name, &service)?;
+        catalog.services.insert(name.to_string(), service);
+        crate::config::watcher::validate_catalog(&catalog).map_err(AppManagerError::Validation)?;
+        if secrets.is_empty() {
+            return save_catalog(&self.catalog_path, &catalog);
+        }
+        let parent = self.secrets_dir();
+        fs::create_dir_all(&parent)?;
+        if fs::symlink_metadata(&parent)?.file_type().is_symlink() {
+            return Err(AppManagerError::Validation(
+                "External secret directory must not be a symlink".into(),
+            ));
+        }
+        let directory = parent.join(name);
+        let mut create_directory = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            create_directory.mode(0o700);
+        }
+        create_directory.create(&directory)?;
+        let save = || {
+            use std::io::Write;
+            for (key, value) in &secrets {
+                let mut options = fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                options
+                    .open(directory.join(key))?
+                    .write_all(value.as_bytes())?;
+            }
+            save_catalog(&self.catalog_path, &catalog)
+        };
+        if let Err(error) = save() {
+            for key in secrets.keys() {
+                let _ = fs::remove_file(directory.join(key));
+            }
+            let _ = fs::remove_dir(&directory);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Updates access policy and writes the catalog so the watcher hot-reloads it.
     pub async fn update_policy(
         &self,
@@ -598,6 +695,11 @@ impl AppManager {
         app_name: &str,
         settings: AppOverrides,
     ) -> Result<bool, AppManagerError> {
+        if !settings.catalog_rules.is_empty() {
+            return Err(AppManagerError::Validation(
+                "Save catalog rules through the access catalog endpoint".into(),
+            ));
+        }
         let _guard = catalog_lock().lock().await;
         let mut catalog = load_catalog(&self.catalog_path)?;
         let service = catalog.services.get_mut(app_name).ok_or_else(|| {
@@ -628,6 +730,104 @@ impl AppManager {
         crate::config::watcher::validate_catalog(&catalog).map_err(AppManagerError::Validation)?;
         save_catalog(&self.catalog_path, &catalog)?;
         Ok(restart)
+    }
+
+    /// Saves explicit grants and their path rules together, using the existing
+    /// permissions map and checking for concurrent edits before writing.
+    pub async fn update_catalog_grants(
+        &self,
+        app_name: &str,
+        source: &crate::config::access_catalog::CatalogSource,
+        grants: Vec<crate::config::access_catalog::CatalogGrant>,
+    ) -> Result<(), AppManagerError> {
+        use crate::config::access_catalog::{CatalogResource, add_path_rule, validate_resources};
+        let _guard = catalog_lock().lock().await;
+        let mut catalog = load_catalog(&self.catalog_path)?;
+        let service = catalog.services.get_mut(app_name).ok_or_else(|| {
+            AppManagerError::Validation(format!("app '{app_name}' is not installed"))
+        })?;
+        if service.catalog.as_deref() != Some(source) {
+            return Err(AppManagerError::Conflict(
+                "The catalog source changed; reopen settings".into(),
+            ));
+        }
+        if service.public || service.tenant_permissions.is_some() {
+            return Err(AppManagerError::Validation(
+                "Catalog grants require a private service with a single permission map".into(),
+            ));
+        }
+
+        let mut stored = service.overrides.take().unwrap_or_default();
+        let rules = service.operation_rules.get_or_insert_with(Vec::new);
+        let mut seen = std::collections::HashSet::new();
+        for grant in grants {
+            let op = grant.action.operation.clone();
+            if !seen.insert(op.clone()) {
+                return Err(AppManagerError::Validation(
+                    "Edit each operation only once".into(),
+                ));
+            }
+            let current = service
+                .permissions
+                .get(&op)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if current != grant.expected_roles {
+                return Err(AppManagerError::Conflict(format!(
+                    "Permissions for '{op}' changed; reopen settings"
+                )));
+            }
+            if grant.roles.iter().any(|role| {
+                role.trim() != role
+                    || role.is_empty()
+                    || role.len() > 128
+                    || role.contains(',')
+                    || role.chars().any(char::is_control)
+            }) {
+                return Err(AppManagerError::Validation(
+                    "Invalid role in catalog grant".into(),
+                ));
+            }
+            let default_op = crate::config::access_catalog::reserved_operation(&op);
+            let dedicated_rule = !default_op && grant.action.matcher.is_some();
+            validate_resources(
+                app_name,
+                &[CatalogResource {
+                    id: "selected".into(),
+                    label: String::new(),
+                    actions: vec![grant.action.clone()],
+                }],
+            )
+            .map_err(AppManagerError::Validation)?;
+            if let Some(matcher) = grant.action.matcher.as_ref().filter(|_| !dedicated_rule) {
+                return Err(AppManagerError::Validation(format!(
+                    "A catalog path rule needs a dedicated operation name: '{op}' ({} {}) is reserved for method-wide access",
+                    matcher.methods.join(","),
+                    matcher.path
+                )));
+            }
+            if let Some(rule) = grant.action.path_rule() {
+                let before = rules.len();
+                add_path_rule(rules, rule.clone()).map_err(AppManagerError::Validation)?;
+                if rules.len() != before {
+                    stored.catalog_rules.push(rule);
+                }
+            } else if !default_op && !rules.iter().any(|rule| rule.operation == op) {
+                return Err(AppManagerError::Validation(format!(
+                    "No rule resolves operation '{op}'"
+                )));
+            }
+            if grant.roles.is_empty() && !op.starts_with("tool:") {
+                service.permissions.remove(&op);
+            } else {
+                service.permissions.insert(op, grant.roles);
+            }
+        }
+        stored.permissions = Some(service.permissions.clone());
+        service.overrides = Some(stored);
+        crate::config::watcher::validate_catalog(&catalog).map_err(AppManagerError::Validation)?;
+        save_catalog(&self.catalog_path, &catalog)?;
+        Ok(())
     }
 }
 
@@ -774,6 +974,23 @@ pub(crate) fn validate_manifest(manifest: &AppManifest) -> Result<(), AppManager
         ));
     }
 
+    if let Some(catalog) = &manifest.catalog {
+        catalog
+            .validate(&manifest.name)
+            .map_err(AppManagerError::Validation)?;
+        if matches!(
+            catalog.as_ref(),
+            crate::config::access_catalog::CatalogSource::Mcp
+        ) && !manifest
+            .interface
+            .as_ref()
+            .is_some_and(|interface| interface.r#type == crate::config::schema::InterfaceType::Mcp)
+        {
+            return Err(AppManagerError::Validation(
+                "MCP catalog requires an MCP interface".into(),
+            ));
+        }
+    }
     if let Some(interface) = &manifest.interface {
         interface.validate().map_err(AppManagerError::Validation)?;
     }
@@ -978,7 +1195,7 @@ fn validate_values(manifest: &AppManifest, values: &InstallValues) -> Result<(),
     Ok(())
 }
 
-fn is_safe_secret_key(key: &str) -> bool {
+pub(crate) fn is_safe_secret_key(key: &str) -> bool {
     let mut chars = key.chars();
     chars
         .next()
@@ -1234,6 +1451,7 @@ fn build_service_config(
     };
 
     ServiceConfig {
+        external: None,
         placement,
         container,
         stack_spec,
@@ -1247,6 +1465,7 @@ fn build_service_config(
             token_secret: Some(format!("{}/{}", manifest.service_name(), auth.secret)),
         }),
         public: manifest.public,
+        catalog: manifest.catalog.clone(),
         operation_rules: (!manifest.operation_rules.is_empty())
             .then(|| manifest.operation_rules.clone()),
         env_from_secret,
