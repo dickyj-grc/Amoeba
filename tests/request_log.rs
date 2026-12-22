@@ -2055,14 +2055,15 @@ async fn each_trust_condition_is_required() {
     assert_eq!(verified.resource, None);
     assert_eq!(verified.client_id, None);
 
-    // The rest arrive in a signed token and are judged end to end: only T1
-    // sets the main ID.
+    // The rest arrive in a signed token and are judged end to end: every
+    // request succeeds, but only T1 sets the main ID, the one the app gets.
     let gw = spawn().await;
     for (what, claims, trusted) in cases
         .iter()
         .filter(|(what, ..)| !what.starts_with("T6") && !what.starts_with("T7"))
     {
         let before = gw.records().len();
+        let seen_before = gw.seen().len();
         let res = gw
             .get(
                 "/v1/web/echo",
@@ -2070,9 +2071,17 @@ async fn each_trust_condition_is_required() {
                 Some(TRACE_ID),
             )
             .await;
+        assert_eq!(res.status(), StatusCode::OK, "{what}");
         let id = only_id(res.headers());
         let record = one_new(&gw, before);
         assert_eq!(record.request_id, id, "{what}");
+        assert_eq!(record.status, 200, "{what}");
+        assert_eq!(record.outcome, Outcome::Ok, "{what}");
+        assert_eq!(
+            &gw.seen()[seen_before..],
+            std::slice::from_ref(&id),
+            "{what}: the app gets the main ID, once"
+        );
         if *trusted {
             assert_eq!(id, TRACE_ID, "{what}");
             assert_eq!(record.client_request_id, None, "{what}");
