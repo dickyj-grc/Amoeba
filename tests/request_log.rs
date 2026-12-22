@@ -4,7 +4,7 @@
 use amoeba::apps::state::AppLifecycleState;
 use amoeba::apps::tools::fingerprint;
 use amoeba::auth::claims_map::{ClaimMapping, ClaimSettings, Preset};
-use amoeba::auth::jwt::local_engine;
+use amoeba::auth::jwt::{local_engine, local_engine_with_revocation};
 use amoeba::auth::revocation::RevocationStore;
 use amoeba::auth::{AuthMode, Claims, JwtEngine};
 use amoeba::metering::request_log::{
@@ -1954,4 +1954,227 @@ async fn with_the_ledger_off_records_say_nothing_about_it() {
     let (_, _, _, record) = scripted(&gw, &scripted_call(7, "ok")).await;
     assert_eq!(record.ledger, None);
     assert!(gw.state.ledger.get().is_none());
+}
+
+// ---- when trust in a caller's request ID holds, and when it ends ----
+
+/// A service token's claims as an admin issues them with
+/// `request_id_authority`: every condition for trust holds.
+fn trusted_service_claims() -> Claims {
+    Claims {
+        sub: "mcp:web".into(),
+        roles: vec!["mcp:web".into()],
+        exp: in_ten_minutes(),
+        jti: "trusted".into(),
+        kind: Some("service".into()),
+        request_id_authority: true,
+        ..Default::default()
+    }
+}
+
+// @lat: [[gateway#Request records#Each trust condition is required]]
+#[tokio::test]
+async fn each_trust_condition_is_required() {
+    // One case per condition of `Claims::may_set_request_id`: all hold
+    // (T1), then each broken on its own (T2-T7).
+    let cases: Vec<(&str, Claims, bool)> = vec![
+        ("T1 every condition holds", trusted_service_claims(), true),
+        (
+            "T2 no request_id_authority",
+            Claims {
+                request_id_authority: false,
+                ..trusted_service_claims()
+            },
+            false,
+        ),
+        (
+            "T3 kind is not service",
+            Claims {
+                kind: Some("use".into()),
+                ..trusted_service_claims()
+            },
+            false,
+        ),
+        (
+            "T3 no kind",
+            Claims {
+                kind: None,
+                ..trusted_service_claims()
+            },
+            false,
+        ),
+        (
+            "T4 delegated (via)",
+            Claims {
+                via: Some("some-app".into()),
+                ..trusted_service_claims()
+            },
+            false,
+        ),
+        (
+            "T5 limited to services (svc)",
+            Claims {
+                svc: Some(vec!["web".into()]),
+                ..trusted_service_claims()
+            },
+            false,
+        ),
+        (
+            "T6 bound to a resource",
+            Claims {
+                resource: Some("https://gw.example.test/v1/web/".into()),
+                ..trusted_service_claims()
+            },
+            false,
+        ),
+        (
+            "T7 an OAuth client (client_id)",
+            Claims {
+                client_id: Some("https://client.example.test/meta.json".into()),
+                ..trusted_service_claims()
+            },
+            false,
+        ),
+    ];
+    for (what, claims, trusted) in &cases {
+        assert_eq!(claims.may_set_request_id(), *trusted, "{what}");
+    }
+
+    // `resource` and `client_id` are not serialized: a signed token can never
+    // carry them. Only the OAuth access-token check sets them, from its own
+    // claims, so T6 and T7 are reachable there and not through a local token.
+    let with_both = Claims {
+        resource: Some("https://gw.example.test/v1/web/".into()),
+        client_id: Some("https://client.example.test/meta.json".into()),
+        ..trusted_service_claims()
+    };
+    let verified = local_engine(SECRET)
+        .verify_token(&signed(SECRET, &with_both))
+        .await
+        .unwrap();
+    assert_eq!(verified.resource, None);
+    assert_eq!(verified.client_id, None);
+
+    // The rest arrive in a signed token and are judged end to end: every
+    // request succeeds, but only T1 sets the main ID, the one the app gets.
+    let gw = spawn().await;
+    for (what, claims, trusted) in cases
+        .iter()
+        .filter(|(what, ..)| !what.starts_with("T6") && !what.starts_with("T7"))
+    {
+        let before = gw.records().len();
+        let seen_before = gw.seen().len();
+        let res = gw
+            .get(
+                "/v1/web/echo",
+                Some(&signed(SECRET, claims)),
+                Some(TRACE_ID),
+            )
+            .await;
+        assert_eq!(res.status(), StatusCode::OK, "{what}");
+        let id = only_id(res.headers());
+        let record = one_new(&gw, before);
+        assert_eq!(record.request_id, id, "{what}");
+        assert_eq!(record.status, 200, "{what}");
+        assert_eq!(record.outcome, Outcome::Ok, "{what}");
+        assert_eq!(
+            &gw.seen()[seen_before..],
+            std::slice::from_ref(&id),
+            "{what}: the app gets the main ID, once"
+        );
+        if *trusted {
+            assert_eq!(id, TRACE_ID, "{what}");
+            assert_eq!(record.client_request_id, None, "{what}");
+            assert_eq!(record.request_id_source, IdSource::TrustedService, "{what}");
+        } else {
+            assert!(is_uuid_v4(&id), "{what}: {id}");
+            assert_eq!(
+                record.client_request_id.as_deref(),
+                Some(TRACE_ID),
+                "{what}"
+            );
+            assert_eq!(record.request_id_source, IdSource::Amoeba, "{what}");
+        }
+    }
+}
+
+/// Asserts a refused request: 401, a fresh Amoeba UUID v4 unlike `not`,
+/// the caller's ID kept as `client_request_id`, source `amoeba`, and exactly
+/// one record for it, under the same ID. The app is never reached.
+async fn assert_refused_with_amoeba_id(
+    gw: &Gateway,
+    bearer: &str,
+    not: &[String],
+    what: &str,
+) -> String {
+    let before = gw.records().len();
+    let seen_before = gw.seen().len();
+    let res = gw.get("/v1/web/echo", Some(bearer), Some(TRACE_ID)).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{what}");
+    let id = only_id(res.headers());
+    assert!(is_uuid_v4(&id), "{what}: {id}");
+    assert_ne!(id, TRACE_ID, "{what}");
+    assert!(!not.contains(&id), "{what}: {id} is not fresh");
+    let record = one_new(gw, before);
+    assert_eq!(record.request_id, id, "{what}");
+    assert_eq!(
+        record.client_request_id.as_deref(),
+        Some(TRACE_ID),
+        "{what}"
+    );
+    assert_eq!(record.request_id_source, IdSource::Amoeba, "{what}");
+    assert_eq!(record.status, 401, "{what}");
+    assert_eq!(record.outcome, Outcome::Rejected, "{what}");
+    assert_eq!(gw.seen().len(), seen_before, "{what}: the app was reached");
+    id
+}
+
+// @lat: [[gateway#Request records#Revoked and expired tokens lose trust]]
+#[tokio::test]
+async fn revoked_and_expired_trusted_tokens_are_refused_with_an_amoeba_id() {
+    let engine = Arc::new(local_engine_with_revocation(SECRET, RevocationStore::new()));
+    let gw = spawn_with(engine.clone()).await;
+    let (trusted, claims) = engine
+        .issue_service_token(
+            "mcp:web",
+            None,
+            &["mcp:web".to_string()],
+            Duration::from_secs(600),
+            true,
+        )
+        .unwrap();
+
+    // T8: trusted before revocation...
+    let before = gw.records().len();
+    let res = gw.get("/v1/web/echo", Some(&trusted), Some(TRACE_ID)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(only_id(res.headers()), TRACE_ID);
+    let record = one_new(&gw, before);
+    assert_eq!(record.request_id, TRACE_ID);
+    assert_eq!(record.request_id_source, IdSource::TrustedService);
+
+    // ...and the same token refused once its jti is in the revocation store.
+    engine
+        .revocation_store
+        .as_ref()
+        .expect("the gateway's engine has a revocation store")
+        .revoke(claims.jti.clone())
+        .await;
+    let first = assert_refused_with_amoeba_id(&gw, &trusted, &[], "T8 revoked").await;
+    // Every refusal gets its own fresh ID.
+    let second =
+        assert_refused_with_amoeba_id(&gw, &trusted, std::slice::from_ref(&first), "T8 again")
+            .await;
+
+    // T9: a trusted token that expired an hour ago, past any clock leeway.
+    let an_hour_ago = (amoeba::auth::issued::now_secs() - 3600) as usize;
+    let expired = signed(
+        SECRET,
+        &Claims {
+            exp: an_hour_ago,
+            jti: "expired".into(),
+            ..trusted_service_claims()
+        },
+    );
+    assert_refused_with_amoeba_id(&gw, &expired, &[first, second], "T9 expired").await;
 }
