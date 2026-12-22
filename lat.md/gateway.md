@@ -193,6 +193,18 @@ The request's bearer token must verify (signature, expiry, revocation) and pass 
 
 [[src/auth/jwt.rs#JwtEngine#issue_service_token]] signs the claim into the token, so a caller cannot add it; the token list shows which tokens hold it, and revoking one ends its trust at once. IdP (JWKS) mode issues no service tokens, so there no caller can set the main ID.
 
+### Each trust condition is required
+
+A caller's ID becomes the main ID only when all six conditions of [[src/auth/mod.rs#Claims#may_set_request_id]] hold; breaking any one on its own leaves it `client_request_id`.
+
+The conditions: `request_id_authority`, `kind: "service"`, and no `via` (delegated), `svc` (limited to services), `resource` or `client_id`. `resource` and `client_id` are never serialized, so a signed token cannot carry them; only the OAuth access-token check sets them ([[src/oauth/mod.rs#verify_access_token]]), so those two conditions are checked on the claims rather than through a local token.
+
+### Revoked and expired tokens lose trust
+
+A trusted token that is revoked or has expired is refused with 401, and its caller's ID is not used: the response gets a fresh Amoeba UUID v4.
+
+The same token sets the main ID until its `jti` is in the revocation store, and is refused at once after. Each refusal, like an expired token's (an hour past, beyond the clock leeway), keeps the caller's ID as `client_request_id`, says `request_id_source: amoeba`, never reaches the app, and has exactly one record under its own new ID.
+
 ### IdP tokens cannot claim authority
 
 In JWKS mode an IdP token that verifies still cannot set the main ID, even when it carries `request_id_authority` and `kind: "service"` claims.
