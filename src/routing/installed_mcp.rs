@@ -248,6 +248,7 @@ pub async fn mcp_handler(
         }
     };
     let method = request.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    crate::metering::request_log::note_mcp_method(method);
     // A notification has no id and expects no body.
     let Some(id) = request.get("id").cloned() else {
         return Response::builder()

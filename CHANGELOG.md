@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Observability
+
+- **`/metrics` for Prometheus.** A `[metrics]` table in `config.toml` serves `/metrics` on its own listener (`bind_addr`, default `127.0.0.1:9464`), optionally behind `bearer_token`. It is off without the table. Numbers come from the request records the Activity page reads, so counts per outcome match it: `mcp_server_operation_duration_seconds{mcp_method_name, gen_ai_tool_name, outcome}` with OpenTelemetry's buckets (10 ms–300 s), `amoeba_requests_total{via, outcome, reason}` with outcome `success`, `tool_error`, `protocol_error`, `gateway_error` or `rejected`, `amoeba_wake_duration_seconds{service, result}`, `amoeba_apps_awake`, `amoeba_apps_installed`, `amoeba_ledger_queue_depth` and `amoeba_ledger_gaps_total`. No label carries a user, organisation, token or argument; a tool name is a label only when an admin approved that tool. `examples/observability/` has a Compose overlay with Prometheus, Grafana (one dashboard) and Jaeger.
+
 ## 0.2.2 — 2026-12-23
 
 A catalog-driven access editor with approved MCP tools in the console, a Homebrew tap, and benchmarks that prove every measurement valid.

@@ -182,6 +182,13 @@ async fn main() {
         }
     }
 
+    // Prometheus metrics, only when `[metrics]` is configured.
+    if config.metrics.is_some() {
+        let _ = app_state
+            .metrics
+            .set(Arc::new(amoeba::metering::metrics::Metrics::new()));
+    }
+
     // The admin API has two gates. Deploy routes (install, build, settings,
     // status, uninstall, a service token for the app, its files) also accept a
     // `deployer` token, for apps that token's user deployed; everything
@@ -394,6 +401,7 @@ async fn main() {
         .route("/register", post(oauth::register));
 
     let shutdown_state = app_state.clone();
+    let app_state_for_metrics = app_state.clone();
     let ledger_auth_state = app_state.clone();
     let record_state = app_state.clone();
     // One MCP for every installed service. The handler checks the bearer
@@ -489,6 +497,28 @@ async fn main() {
             app.clone(),
             stop_rx.clone(),
         ));
+    }
+
+    // `/metrics` on its own listener, never on the API's.
+    if let Some(metrics) = config.metrics.clone() {
+        let listener = bind_or_exit(&metrics.bind_addr).await;
+        let loopback = listener.local_addr().is_ok_and(|a| a.ip().is_loopback());
+        if metrics.bearer_token.is_none() && !loopback {
+            warn!(
+                "/metrics on {} needs no token; set [metrics] bearer_token or keep it on loopback",
+                metrics.bind_addr
+            );
+        }
+        info!("📈 metrics on http://{}/metrics", metrics.bind_addr);
+        let router = amoeba::metering::metrics::router(app_state_for_metrics, metrics.bearer_token);
+        let mut stop = stop_rx.clone();
+        servers.spawn(async move {
+            let _ = axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    let _ = stop.wait_for(|s| *s).await;
+                })
+                .await;
+        });
     }
 
     // The client's address feeds the sign-in and request rate limits.
@@ -703,6 +733,8 @@ fn load_settings(check_only: bool) -> Result<AmoebaConfig, String> {
             _ => Default::default(),
         },
         ledger: None,
+        // AMOEBA_METRICS_BIND_ADDR turns on /metrics without a config file.
+        metrics: amoeba::config::settings::MetricsSettings::from_env(|k| std::env::var(k).ok()),
     };
     // AMOEBA_OAUTH_ENABLED=false keeps the OAuth server off with a domain.
     let oauth_enabled_set = match std::env::var("AMOEBA_OAUTH_ENABLED") {

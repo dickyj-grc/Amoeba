@@ -72,3 +72,11 @@ revocation_file = "/etc/amoeba/revoked_tokens.json"
 # allow_any_client = false                # accept client metadata from any public HTTPS host
 # dynamic_client_registration = false     # deprecated by the MCP spec; for older clients
 # loopback_client_registration = true     # registration for local apps (Gemini CLI) with localhost redirects only
+
+# Prometheus metrics on a listener of their own, off unless this table exists.
+# Request counts and durations come from the same records as the Activity
+# page; labels never carry users, organisations, tokens or tool arguments.
+# See examples/observability/ for Prometheus and Grafana.
+# [metrics]
+# bind_addr = "127.0.0.1:9464"            # never the API's address
+# bearer_token = "a long random string"   # optional; at least 16 characters

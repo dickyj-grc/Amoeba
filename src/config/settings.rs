@@ -35,6 +35,65 @@ pub struct AmoebaConfig {
     /// The work ledger; absent means off ([`crate::ledger`]).
     #[serde(default)]
     pub ledger: Option<crate::ledger::LedgerSettings>,
+    /// Prometheus `/metrics` on a listener of its own; absent means off
+    /// ([`crate::metering::metrics`]).
+    #[serde(default)]
+    pub metrics: Option<MetricsSettings>,
+}
+
+/// `[metrics]` in `config.toml`: present turns `/metrics` on.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MetricsSettings {
+    /// Where `/metrics` listens; loopback by default, apart from the API.
+    #[serde(default = "default_metrics_bind_addr")]
+    pub bind_addr: String,
+    /// When set, a scrape must send `Authorization: Bearer <token>`.
+    #[serde(default)]
+    pub bearer_token: Option<String>,
+}
+
+pub const DEFAULT_METRICS_BIND_ADDR: &str = "127.0.0.1:9464";
+/// The shortest `[metrics] bearer_token` accepted.
+pub const MIN_METRICS_TOKEN_LEN: usize = 16;
+
+fn default_metrics_bind_addr() -> String {
+    DEFAULT_METRICS_BIND_ADDR.to_string()
+}
+
+impl MetricsSettings {
+    /// From `AMOEBA_METRICS_BIND_ADDR` (and `AMOEBA_METRICS_BEARER_TOKEN`),
+    /// for a start without `config.toml`; unset or empty means off.
+    pub fn from_env(var: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let bind_addr = var("AMOEBA_METRICS_BIND_ADDR").filter(|v| !v.trim().is_empty())?;
+        Some(MetricsSettings {
+            bind_addr,
+            bearer_token: var("AMOEBA_METRICS_BEARER_TOKEN").filter(|v| !v.is_empty()),
+        })
+    }
+
+    pub fn validate(&self, api_bind_addr: &str) -> Result<(), String> {
+        let addr = self.bind_addr.parse::<SocketAddr>().map_err(|e| {
+            format!(
+                "metrics.bind_addr '{}' is not a valid address: {e}",
+                self.bind_addr
+            )
+        })?;
+        if api_bind_addr.parse::<SocketAddr>().ok() == Some(addr) {
+            return Err(format!(
+                "metrics.bind_addr '{}' is server.bind_addr too; /metrics needs a listener of its own",
+                self.bind_addr
+            ));
+        }
+        if let Some(token) = &self.bearer_token
+            && token.trim().len() < MIN_METRICS_TOKEN_LEN
+        {
+            return Err(format!(
+                "metrics.bearer_token must be at least {MIN_METRICS_TOKEN_LEN} characters"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// `[oauth]` in `config.toml`. Off by default; local JWT mode only.
@@ -523,6 +582,9 @@ impl AmoebaConfig {
 
         if let Some(tls) = &self.server.tls {
             tls.validate()?;
+        }
+        if let Some(metrics) = &self.metrics {
+            metrics.validate(&self.server.bind_addr)?;
         }
 
         match self.auth.mode.as_str() {
@@ -1048,5 +1110,48 @@ mod tests {
         assert!(tls.staging);
         assert_eq!(tls.http_redirect_bind_addr, "");
         tls.validate().unwrap();
+    }
+
+    // @lat: [[gateway#Metrics#Off unless configured]]
+    #[test]
+    fn metrics_are_off_unless_configured_and_never_share_the_api_listener() {
+        let parse = |extra: &str| toml::from_str::<AmoebaConfig>(&local_jwt_toml(extra)).unwrap();
+        assert_eq!(parse("").metrics, None);
+
+        let on = parse("[metrics]\n");
+        assert_eq!(
+            on.metrics.as_ref().unwrap().bind_addr,
+            DEFAULT_METRICS_BIND_ADDR
+        );
+        on.validate().unwrap();
+
+        let same = parse("[metrics]\nbind_addr = \"127.0.0.1:9090\"\n");
+        assert!(same.validate().unwrap_err().contains("listener of its own"));
+        let short = parse("[metrics]\nbearer_token = \"short\"\n");
+        assert!(short.validate().unwrap_err().contains("bearer_token"));
+        assert!(
+            toml::from_str::<AmoebaConfig>(&local_jwt_toml("[metrics]\nport = 1\n")).is_err(),
+            "unknown keys are refused"
+        );
+
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        assert_eq!(MetricsSettings::from_env(env(&[])), None);
+        assert_eq!(
+            MetricsSettings::from_env(env(&[
+                ("AMOEBA_METRICS_BIND_ADDR", "0.0.0.0:9464"),
+                ("AMOEBA_METRICS_BEARER_TOKEN", "0123456789abcdef"),
+            ])),
+            Some(MetricsSettings {
+                bind_addr: "0.0.0.0:9464".into(),
+                bearer_token: Some("0123456789abcdef".into()),
+            })
+        );
     }
 }

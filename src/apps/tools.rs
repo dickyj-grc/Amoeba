@@ -47,6 +47,17 @@ pub fn tool_calls(body: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// The JSON-RPC method of a body: of the one request, or the first of a
+/// batch.
+pub fn first_method(body: &[u8]) -> Option<String> {
+    let value = serde_json::from_slice::<Value>(body).ok()?;
+    let first = match &value {
+        Value::Array(batch) => batch.first()?,
+        single => single,
+    };
+    first.get("method")?.as_str().map(str::to_string)
+}
+
 /// The permission entry that governs calling `tool`, if the service has one:
 /// `tool:<name>`, else `tool:*`.
 pub fn tool_operation(service: &ServiceConfig, tool: &str) -> Option<String> {

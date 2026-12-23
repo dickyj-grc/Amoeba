@@ -1083,6 +1083,34 @@ impl Ledger {
         out
     }
 
+    /// Records of every kind waiting for the writer, for `/metrics`.
+    pub fn queue_depth(&self) -> i64 {
+        [&self.queued, &self.requests_queued, &self.lifecycle_queued]
+            .iter()
+            .map(|q| q.load(Ordering::SeqCst).max(0))
+            .sum()
+    }
+
+    /// Records of every kind dropped (queue full, writer down) or whose
+    /// commit failed since start, for `/metrics`: each one a gap.
+    pub fn gaps_total(&self) -> u64 {
+        let c = &self.counters;
+        [
+            &c.rejected_queue_full,
+            &c.rejected_writer_down,
+            &c.failed,
+            &c.requests_queue_full,
+            &c.requests_writer_down,
+            &c.requests_commit_failed,
+            &c.lifecycle_queue_full,
+            &c.lifecycle_writer_down,
+            &c.lifecycle_commit_failed,
+        ]
+        .iter()
+        .map(|a| a.load(Ordering::Relaxed))
+        .sum()
+    }
+
     /// Instance-wide state: admin only (`/admin/ledger/status`).
     pub fn admin_status(&self) -> Value {
         let g = |a: &AtomicU64| a.load(Ordering::Relaxed);

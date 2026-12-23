@@ -1,0 +1,70 @@
+# Prometheus, Grafana and Jaeger next to Amoeba. Run from the repository root:
+#
+#   docker compose -f docker-compose.yml \
+#     -f examples/observability/docker-compose.observability.yml up -d
+#
+# Needs AMOEBA_METRICS_TOKEN (16+ characters) in .env: the orchestrator's
+# /metrics listener and Prometheus share it. Grafana is on
+# http://localhost:3000 (admin / admin on first start), Prometheus on
+# http://localhost:9090, Jaeger on http://localhost:16686; all three listen
+# on 127.0.0.1 only. Jaeger is ready for traces (OTLP on 4317/4318 inside
+# the network); Amoeba does not export traces yet.
+services:
+  orchestrator:
+    environment:
+      # /metrics on its own port, reachable inside amoeba-net only (not
+      # published); the token keeps app containers on that network out.
+      - AMOEBA_METRICS_BIND_ADDR=0.0.0.0:9464
+      - AMOEBA_METRICS_BEARER_TOKEN=${AMOEBA_METRICS_TOKEN:?set AMOEBA_METRICS_TOKEN in your .env file}
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    container_name: amoeba-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    configs:
+      - source: prometheus_token
+        target: /etc/prometheus/amoeba-token
+    volumes:
+      - ./examples/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    networks:
+      - amoeba-net
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    container_name: amoeba-grafana
+    restart: unless-stopped
+    environment:
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - ./examples/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./examples/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+    networks:
+      - amoeba-net
+
+  jaeger:
+    image: jaegertracing/jaeger:2.9.0
+    container_name: amoeba-jaeger
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:16686:16686"
+    networks:
+      - amoeba-net
+
+configs:
+  prometheus_token:
+    content: ${AMOEBA_METRICS_TOKEN}
+
+volumes:
+  prometheus_data:
+  grafana_data:

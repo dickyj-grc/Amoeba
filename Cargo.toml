@@ -63,6 +63,9 @@ sha2 = "0.10"
 hmac = "0.12"
 # Parsing hosts in the SSRF guard and comparing redirect URIs (already used by reqwest).
 url = "2"
+# `/metrics` on its own listener (`[metrics]`); no HTTP listener of its own.
+metrics = "0.25"
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
 
 [features]
 # Ledger test-only controls (test clock offset, slowed writer) for the

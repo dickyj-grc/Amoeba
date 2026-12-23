@@ -226,6 +226,7 @@ pub async fn handle(
         .get("method")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    crate::metering::request_log::note_mcp_method(method);
     let Some(id) = message.get("id").cloned() else {
         // A notification, such as notifications/initialized.
         return StatusCode::ACCEPTED.into_response();

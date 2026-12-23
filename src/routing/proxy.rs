@@ -653,6 +653,9 @@ async fn proxy_request(
         request_log::note_tools(&names);
         if is_mcp_service(service_cfg) {
             request_log::note_mcp_call();
+            if let Some(method) = tools::first_method(&body) {
+                request_log::note_mcp_method(&method);
+            }
         }
         if inspects {
             called_tools = names;
@@ -940,7 +943,7 @@ async fn proxy_request(
             }
             .boxed()
         });
-        request_log::note_wake_operation(&wake.operation_id, wake.joined);
+        request_log::note_wake_operation(&service_name, &wake.operation_id, wake.joined);
 
         let waking = Instant::now();
         let started = wait_for_start(start, cold_start_max_wait()).await;
