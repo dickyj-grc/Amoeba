@@ -275,6 +275,35 @@ Tool names come from the caller's body and are capped in length and number.
 
 Nothing is written to disk; a restart empties it. The log line is the durable copy.
 
+## Metrics
+
+With `[metrics]` in `config.toml`, Prometheus `/metrics` is served on a listener of its own (default `127.0.0.1:9464`, optional bearer token); without the table there is no listener.
+
+[[src/metering/metrics.rs#Metrics#observe]] counts each finished request from the one record [[src/metering/request_log.rs#request_record]] writes, so `/metrics` and the [[activity]] page count the same requests. Gauges (apps awake and installed, ledger queue depth and gaps) are read from the state at scrape time by [[src/metering/metrics.rs#Metrics#render]].
+
+- `mcp_server_operation_duration_seconds{mcp_method_name, gen_ai_tool_name, outcome}`: OpenTelemetry MCP buckets, 10 ms to 300 s, time to the response headers.
+- `amoeba_requests_total{via, outcome, reason}`: `via` is the route; outcome follows agentgateway ([[src/metering/metrics.rs#outcome_label]]): `ok` is `success`, `rejected` stays, an MCP error is `tool_error` or `protocol_error`, an app's HTTP error is `protocol_error`, a gateway failure or incomplete request is `gateway_error`.
+- `amoeba_wake_duration_seconds{service, result}`: one sample per wake, from the request that began it; `result` is `ok`, `failed` or `pending`.
+- `amoeba_apps_awake`, `amoeba_apps_installed`, `amoeba_ledger_queue_depth`, `amoeba_ledger_gaps_total`.
+
+`examples/observability/` adds Prometheus, Grafana with one dashboard, and Jaeger to the Compose stack.
+
+### Off unless configured
+
+No `[metrics]` table (and no `AMOEBA_METRICS_BIND_ADDR` without a config file) means no listener. Its address may not be the API's, unknown keys are refused, and a bearer token is at least 16 characters.
+
+### A cold call shows its wake
+
+After one call that wakes a sleeping MCP app, `/metrics` has an `amoeba_wake_duration_seconds` bucket for that app and one matching MCP duration count for the tool; a scrape without the bearer token gets 401.
+
+### Counts match the Activity summary
+
+Records fed to both the ledger and the metrics give the same counts per outcome in `amoeba_requests_total` as the Activity summary of the same window, mapped to the five outcome labels.
+
+### Bounded labels
+
+A tool name is a label value only when approved on the service the request reached, else `_unapproved` (`_batch` for several); MCP methods outside a fixed list are `other`. No user, organisation, token, request ID or argument is a label.
+
 ## Calls for the caller
 
 An app that declares `calls` gets `x-amoeba-caller-token` on each request: the caller's identity, usable only on those services, so a downstream service checks the original caller's roles.

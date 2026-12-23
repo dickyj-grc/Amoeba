@@ -355,6 +355,11 @@ struct Facts {
     /// Whether the request is a `POST` to an MCP app, whose reply is
     /// JSON-RPC.
     mcp_call: bool,
+    /// The JSON-RPC method of an MCP request (the first, for a batch); for
+    /// metrics only, never stored.
+    mcp_method: Option<String>,
+    /// The app whose wake the request waited on; for metrics only.
+    wake_service: Option<String>,
 }
 
 /// The request being handled: its ID and what handlers learned about it.
@@ -483,13 +488,23 @@ pub fn note_wake(since: Instant) {
     with_facts(|f| f.wake_ms = Some(f.wake_ms.unwrap_or(0).saturating_add(ms)));
 }
 
-/// Notes the wake (cold start operation) this request waited on, and
-/// whether it joined one another request started.
-pub fn note_wake_operation(operation_id: &str, joined: bool) {
+/// Notes the wake (cold start operation) of `service` this request waited
+/// on, and whether it joined one another request started.
+pub fn note_wake_operation(service: &str, operation_id: &str, joined: bool) {
     let id = operation_id.to_string();
+    let service: String = service.chars().take(MAX_NAME_LEN).collect();
     with_facts(|f| {
         f.wake_id = Some(id);
         f.wake_joined = Some(joined);
+        f.wake_service = Some(service);
+    });
+}
+
+/// Notes the JSON-RPC method of an MCP request; the first one noted stays.
+pub fn note_mcp_method(method: &str) {
+    let method: String = method.chars().take(MAX_NAME_LEN).collect();
+    with_facts(|f| {
+        f.mcp_method.get_or_insert(method);
     });
 }
 
@@ -995,6 +1010,22 @@ impl Recorder {
         if let Some(ledger) = self.state.ledger.get() {
             record.ledger =
                 Some(ledger.record_request(self.record_seq, &record, facts.sub, facts.via));
+        }
+        if let Some(metrics) = self.state.metrics.get() {
+            let extra = crate::metering::metrics::Extra {
+                mcp_method: facts.mcp_method,
+                wake_service: facts.wake_service,
+            };
+            let catalog = self.state.catalog.load();
+            metrics.observe(&record, &extra, |tool| {
+                record.services.iter().any(|name| {
+                    catalog
+                        .services
+                        .get(name)
+                        .and_then(|s| s.tools.as_ref())
+                        .is_some_and(|pins| crate::apps::tools::is_approved(pins, tool))
+                })
+            });
         }
         emit(&record);
         self.state.requests.push(record);

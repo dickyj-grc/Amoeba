@@ -63,6 +63,9 @@ pub struct AppState {
     /// The most recent external requests, one record each
     /// ([`crate::metering::request_log`]).
     pub requests: crate::metering::request_log::RequestLog,
+    /// Prometheus metrics fed from those records, when `[metrics]` is
+    /// configured; set once at startup ([`crate::metering::metrics`]).
+    pub metrics: std::sync::OnceLock<Arc<crate::metering::metrics::Metrics>>,
     /// What each user's agent session read recently, to stop a call that
     /// would leak it ([`crate::routing::flow`]).
     pub flow: crate::routing::flow::FlowGuard,
@@ -168,6 +171,7 @@ impl AppState {
             installed_mcp: Default::default(),
             mcp_state: Default::default(),
             requests: Default::default(),
+            metrics: Default::default(),
             flow: Default::default(),
             confirm: Default::default(),
             package_sources: Default::default(),
