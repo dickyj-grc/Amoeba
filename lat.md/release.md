@@ -1,6 +1,6 @@
 # Release
 
-How a `vX.Y.Z` tag becomes signed multi-arch images on GHCR and static binaries on the GitHub release, and how users install and verify them.
+How a `vX.Y.Z` tag becomes signed multi-arch images on GHCR, static binaries on the GitHub release and a Homebrew formula, and how users install and verify them.
 
 A maintainer tags the release commit and runs `gh release create vX.Y.Z`. Two workflows run on the tag: `docker-release.yml` (images, also on every push to `main`) and `release-binaries.yml` (binaries).
 
@@ -50,7 +50,7 @@ If the release does not exist yet when the builds finish, the workflow creates i
 
 ## Installers
 
-Two scripts in `scripts/` install Amoeba without a checkout: one for a server, one for the binaries.
+Two scripts in `scripts/` install Amoeba without a checkout, one for a server and one for the binaries, and a Homebrew tap installs the binaries too.
 
 ### Server install
 
@@ -101,6 +101,14 @@ Before the validator runs, the script stops rsyslog (it stays enabled, so each V
 `scripts/install-binaries.sh` is a POSIX `sh` installer that picks the target from `uname`, downloads the tarball and its `.sha256`, checks it and installs the three binaries.
 
 `AMOEBA_VERSION` selects the release (`latest` by default, or an exact version such as `0.1.8`) and `AMOEBA_INSTALL_DIR` the directory (default `/usr/local/bin` if writable, else `~/.local/bin`).
+
+### Homebrew tap
+
+`brew install dickyj-grc/tap/amoeba` installs the same three binaries from the release tarballs, on Apple Silicon Macs and on Linux (x86_64 and aarch64).
+
+The formula lives in the separate repository `dickyj-grc/homebrew-tap` as `Formula/amoeba.rb`, and nobody edits it by hand. `packaging/homebrew/render-formula.sh` prints it from a version and that release's `sha256sums.txt`, so the formula's URLs and checksums always match the assets [[release#Binaries]] uploaded. Intel Macs get `depends_on arch: :arm64` and the `cargo install` hint, since no Intel macOS build is published. The formula's test checks that `amoeba --version` prints its version.
+
+The `homebrew` job of `release-binaries.yml` runs after `publish`: it downloads `sha256sums.txt` from the release, renders the formula, checks it with `ruby -c` and pushes it to the tap. It needs the `HOMEBREW_TAP_TOKEN` secret, a fine-grained token with contents write on the tap only; without it the job leaves a notice and passes, so forks and first runs never fail. Prereleases (tags with a `-`) are skipped, so `brew` users get only full releases. `homebrew-test` then installs the formula with `brew` on macOS and Ubuntu and runs its test. A manual run of the workflow for an existing tag also updates the tap.
 
 ## Quick start smoke test
 

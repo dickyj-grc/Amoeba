@@ -113,6 +113,12 @@ Every GitHub release also carries static binaries of `amoeba`, `amoeba-mcp` and 
 curl -fsSL https://raw.githubusercontent.com/dickyj-grc/Amoeba/main/scripts/install-binaries.sh | sh
 ```
 
+Or with Homebrew (Apple Silicon Macs and Linux):
+
+```bash
+brew install dickyj-grc/tap/amoeba
+```
+
 Give `amoeba-mcp` a **Deploy** token from the console (**CLI & MCP → Deploy**), not a full admin token. It can manage only the apps it deployed (install, settings, builds, uninstall, and their app files) and lasts at most 90 days. The Claude Desktop config, with the binary or the `ghcr.io/dickyj-grc/amoeba-mcp` image, is in [docs/mcp-server.md](docs/mcp-server.md#4-configure-your-ai-client). To let Claude *use* your apps, connect it to `/mcp` with a **Use apps** token instead ([how](docs/mcp-server.md#use-the-installed-apps-from-claude)).
 
 ### Private mode: no open ports
