@@ -5,6 +5,8 @@ name: Release binaries
 # tag. The release is normally created by hand (`gh release create vX.Y.Z`);
 # if it does not exist yet when the builds finish, it is created here and can
 # be edited afterwards. scripts/install-binaries.sh installs these assets.
+# For a release that is not a prerelease, the homebrew job then points the
+# formula in dickyj-grc/homebrew-tap at the new tarballs.
 # See lat.md/release.md.
 
 on:
@@ -142,3 +144,88 @@ jobs:
           fi
           gh release upload "$TAG" --clobber dist/*.tar.gz dist/*.tar.gz.sha256 \
             dist/sha256sums.txt dist/install-binaries.sh
+
+  # Updates Formula/amoeba.rb in dickyj-grc/homebrew-tap to this release.
+  # Skipped for prereleases (tags with a "-", such as v0.3.0-rc.1) and when the
+  # HOMEBREW_TAP_TOKEN secret is missing, so forks and first runs don't fail.
+  # The token: a fine-grained personal access token with "Contents: read and
+  # write" on dickyj-grc/homebrew-tap only.
+  homebrew:
+    name: update Homebrew tap
+    needs: publish
+    if: ${{ !contains(inputs.tag || github.ref_name, '-') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tap_updated: ${{ steps.token.outputs.present }}
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - name: Check the tap token
+        id: token
+        run: |
+          if [ -n "$TAP_TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::HOMEBREW_TAP_TOKEN is not set; the Homebrew tap was not updated."
+          fi
+
+      - name: Checkout
+        if: steps.token.outputs.present == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Download the release checksums
+        if: steps.token.outputs.present == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download "$TAG" -p sha256sums.txt -D "$RUNNER_TEMP"
+
+      - name: Checkout the tap
+        if: steps.token.outputs.present == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: dickyj-grc/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - name: Write and push the formula
+        if: steps.token.outputs.present == 'true'
+        run: |
+          mkdir -p tap/Formula
+          sh packaging/homebrew/render-formula.sh "$TAG" "$RUNNER_TEMP/sha256sums.txt" > tap/Formula/amoeba.rb
+          ruby -c tap/Formula/amoeba.rb
+          cd tap
+          if git diff --quiet -- Formula/amoeba.rb && git ls-files --error-unmatch Formula/amoeba.rb > /dev/null 2>&1; then
+            echo "Formula already at $TAG"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/amoeba.rb
+          git commit -m "amoeba ${TAG#v}"
+          git push
+
+  # Optional: install the new formula on macOS and Linux and run its test.
+  homebrew-test:
+    name: test Homebrew install (${{ matrix.os }})
+    needs: homebrew
+    if: ${{ needs.homebrew.outputs.tap_updated == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      # Homebrew publishes this action only on its main branch.
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@main
+      - name: Install and test
+        run: |
+          brew install dickyj-grc/tap/amoeba
+          brew test dickyj-grc/tap/amoeba
+          amoeba --version

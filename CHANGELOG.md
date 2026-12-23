@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Releases
+
+- **Homebrew:** `brew install dickyj-grc/tap/amoeba` installs `amoeba`, `amoeba-mcp` and `amoeba-admin` on Apple Silicon Macs and on Linux. Each release that is not a prerelease updates the formula in `dickyj-grc/homebrew-tap` from the release's own checksums (`packaging/homebrew/render-formula.sh`), then installs and tests it with `brew` on macOS and Ubuntu. Needs the `HOMEBREW_TAP_TOKEN` secret; without it the step is skipped.
+
 ### Benchmarks
 
 - **Density now wakes all 21 apps.** The awake phase woke only the 20 copies and left the first app asleep, while the report said all 21 were awake. Every app is now woken and checked awake before the phase, and `raw/density.json` records how many were still awake after it. The report names apps installed and apps seen awake.
