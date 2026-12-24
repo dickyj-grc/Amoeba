@@ -135,3 +135,28 @@ Fetching runs the `git` command over HTTPS only, with no hooks, submodules, LFS,
 A private repo names an app secret (`token_secret`), never a token. The token reaches `git` through its environment only, so it is never in the URL, the arguments, the stored Git config, logs or errors. Links, oversized repos and fetches over the time limit are refused.
 
 Not built yet: connected mode for the company's own repo (proposals as pull requests), auto-publish, checks on wake, webhooks. The flow guard question is open: sync needs egress, and an app with egress is labelled `untrusted_input` and `sends_out` by default, which could refuse skill reads after a user touched private data. That needs a test on a live gateway, or a separate sync app.
+## Sandboxed scripts
+
+`sandbox` skills have scripts Amoeba runs itself, such as extracting data from text or cleaning a CSV, so it can truthfully record "ok" and "failed" ([[services/amoeba-skills/src/run.rs]]). This is the service side; the isolated runner is gateway work still to do.
+
+A script qualifies when it works only on its input, asks no questions, needs nothing from the user's computer, and its packages are in the approved image. Sandboxing is set per script: when publishing a `sandbox` skill, the admin approves each script's runtime (`python` or `node`), input schema, `timeout_seconds` (up to 300) and `memory_mb` (64 to 2048) ([[services/amoeba-skills/src/run.rs#validate_scripts]]). Values from the author are only suggestions.
+
+Each approved script is its own catalog action and hub tool, `amoeba-skills__<name>_run-<file stem>`, granted apart from reading the skill. Its description carries a hash of the script and its settings, so changing either needs approval again.
+
+`POST /skills/<name>/run/<action>` takes only JSON input, checked against the approved schema ([[services/amoeba-skills/src/run.rs#check_input]]); the script and its hash come from the live version, never from the caller. Input goes to the script on standard input, never through a shell. The answer has the outcome, exit code, output (cut at 256 KiB) and a shortened error.
+
+Only the company's own skills run scripts. Imported skills cannot be `sandbox` yet, so they have no script actions, and an imported skill that shares a name with a company skill never runs through this route.
+
+### Every run has one record
+
+[[services/amoeba-skills/src/run.rs#RunLog]] writes a "started" line and a finished one per run: user, skill, version, script hash, start, duration, exit code and outcome (`ok`, `failed`, `timed_out`, `out_of_memory`, `refused`). No input, output or error text.
+
+On start, a run that never finished, because the service or gateway stopped, is closed as `failed` with a note, so every run has exactly one outcome. "OK" means the script finished without an error, not that its answer is right. `GET /runs` lists them for admins.
+
+### Isolation is the gateway's job
+
+The service calls a [[services/amoeba-skills/src/run.rs#Runner]] and never gets the Docker socket. Until the gateway offers a run-once container, no runner is set, so publishing a `sandbox` skill and running scripts are refused.
+
+The runner to build in the container driver: a new container per run (one run never sees another's files, memory or processes), no network, no root, no capabilities, read-only root, process and memory limits, no secrets, data folders or `skills.git`, a 64 MB `noexec` `/tmp`, the whole run stopped at the timeout with its children, and limits on runs at once per user and in total. It needs a pinned Python and Node image with a short approved package list, and no installs at run time. The library's Piston app is not an option: it needs a privileged container.
+
+Open: files. v1 is JSON and text only. PDF and spreadsheet input needs a short-lived upload link tied to the user, tested before PDF skills are promised.

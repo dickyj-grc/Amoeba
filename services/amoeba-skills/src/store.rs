@@ -55,6 +55,9 @@ pub struct SkillSettings {
     pub runs: Option<Runs>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    /// Scripts an admin approved to run in Amoeba's sandbox (AMOEBA-20).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scripts: BTreeMap<String, crate::run::ScriptSettings>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +91,9 @@ pub struct Published {
     pub hash: String,
     pub files: Vec<String>,
     pub published_at: i64,
+    /// Sandboxed scripts, with a hash of each script and its settings.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub scripts: BTreeMap<String, crate::run::ScriptInfo>,
 }
 
 /// One published version of a skill, with its files.
@@ -171,7 +177,15 @@ pub trait SkillStore: Send + Sync {
     fn propose(&self, author: &str, input: ProposalInput) -> Result<Proposal>;
     fn proposals(&self, include_closed: bool) -> Result<Vec<Proposal>>;
     fn review(&self, id: &str) -> Result<Review>;
-    fn publish(&self, id: &str, admin: &str, runs: Runs) -> Result<Published>;
+    /// Publishes with the admin-confirmed type and, for `sandbox`, the
+    /// settings of each script that may run.
+    fn publish(
+        &self,
+        id: &str,
+        admin: &str,
+        runs: Runs,
+        scripts: BTreeMap<String, crate::run::ScriptSettings>,
+    ) -> Result<Published>;
     fn reject(&self, id: &str, admin: &str, reason: &str) -> Result<Proposal>;
     fn archive(&self, name: &str, admin: &str) -> Result<()>;
     fn rollback(&self, name: &str, version: &str, admin: &str) -> Result<Published>;
@@ -262,7 +276,7 @@ impl GitStore {
                                 name,
                                 SkillSettings {
                                     runs: Some(runs),
-                                    archived: false,
+                                    ..Default::default()
                                 },
                             );
                         }
@@ -463,11 +477,13 @@ impl GitStore {
             return Ok(None);
         };
         let published_at = repo.find_commit(version)?.time().seconds();
+        let scripts = crate::run::script_infos(&files, &skill.scripts);
         Ok(Some(Published {
             id: name.to_string(),
             route: skill_path(name),
             source: None,
             note: None,
+            scripts,
             name: name.to_string(),
             version: version.to_string(),
             description: meta.description,
@@ -800,11 +816,21 @@ impl SkillStore for GitStore {
         })
     }
 
-    fn publish(&self, id: &str, admin: &str, runs: Runs) -> Result<Published> {
-        if runs == Runs::Sandbox {
+    fn publish(
+        &self,
+        id: &str,
+        admin: &str,
+        runs: Runs,
+        scripts: BTreeMap<String, crate::run::ScriptSettings>,
+    ) -> Result<Published> {
+        if runs == Runs::Sandbox && scripts.is_empty() {
             return Err(StoreError::Refused(
-                "sandbox skills are not supported yet (AMOEBA-20); confirm chat or workspace"
-                    .into(),
+                "a sandbox skill needs at least one script with its settings".into(),
+            ));
+        }
+        if runs != Runs::Sandbox && !scripts.is_empty() {
+            return Err(StoreError::Refused(
+                "only sandbox skills have scripts that run in Amoeba".into(),
             ));
         }
         let _write = self.lock();
@@ -820,6 +846,7 @@ impl SkillStore for GitStore {
         let files = Self::files_at(&repo, &commit.tree()?, &proposal.name)?;
         // Checked again: the proposal was valid when made, and must still be.
         validate_skill(&proposal.name, &files).map_err(StoreError::Invalid)?;
+        crate::run::validate_scripts(&files, &scripts).map_err(StoreError::Invalid)?;
         let current = Self::history(&repo, &proposal.name)?
             .first()
             .map(|id| id.to_string());
@@ -839,6 +866,7 @@ impl SkillStore for GitStore {
             SkillSettings {
                 runs: Some(runs),
                 archived: false,
+                scripts,
             },
         );
         let tree = Self::updated_tree(
@@ -993,7 +1021,9 @@ mod tests {
             s.read("close", None),
             Err(StoreError::NotFound(_))
         ));
-        let v1 = s.publish(&p.id, "admin", Runs::Chat).unwrap();
+        let v1 = s
+            .publish(&p.id, "admin", Runs::Chat, Default::default())
+            .unwrap();
         assert_eq!(v1.runs, Runs::Chat);
         assert_eq!(s.read("close", None).unwrap().version, v1.version);
 
@@ -1002,7 +1032,9 @@ mod tests {
             .unwrap();
         // While a revision waits, the old version stays live.
         assert_eq!(s.read("close", None).unwrap().version, v1.version);
-        let v2 = s.publish(&p2.id, "admin", Runs::Chat).unwrap();
+        let v2 = s
+            .publish(&p2.id, "admin", Runs::Chat, Default::default())
+            .unwrap();
         assert_ne!(v1.hash, v2.hash);
         // A reader that started on v1 still gets v1's supporting files.
         let old = s.read("close", Some(&v1.version)).unwrap();
@@ -1015,15 +1047,20 @@ mod tests {
     fn two_revisions_from_one_base_second_is_a_conflict() {
         let (_d, s) = store();
         let p = s.propose("alice", input("close", None, "v1")).unwrap();
-        let v1 = s.publish(&p.id, "admin", Runs::Chat).unwrap();
+        let v1 = s
+            .publish(&p.id, "admin", Runs::Chat, Default::default())
+            .unwrap();
         let a = s
             .propose("alice", input("close", Some(v1.version.clone()), "a"))
             .unwrap();
         let b = s
             .propose("bob", input("close", Some(v1.version.clone()), "b"))
             .unwrap();
-        s.publish(&a.id, "admin", Runs::Chat).unwrap();
-        let err = s.publish(&b.id, "admin", Runs::Chat).unwrap_err();
+        s.publish(&a.id, "admin", Runs::Chat, Default::default())
+            .unwrap();
+        let err = s
+            .publish(&b.id, "admin", Runs::Chat, Default::default())
+            .unwrap_err();
         assert!(matches!(err, StoreError::Conflict { .. }));
         // Nothing lost: bob's proposal is still open and readable.
         let review = s.review(&b.id).unwrap();
@@ -1041,7 +1078,7 @@ mod tests {
         let (_d, s) = store();
         let p = s.propose("alice", input("close", None, "v1")).unwrap();
         assert!(matches!(
-            s.publish(&p.id, "admin", Runs::Sandbox),
+            s.publish(&p.id, "admin", Runs::Sandbox, Default::default()),
             Err(StoreError::Refused(_))
         ));
         let mut bad = input("close2", None, "v1");
@@ -1053,11 +1090,15 @@ mod tests {
     fn reject_archive_and_rollback() {
         let (_d, s) = store();
         let p = s.propose("alice", input("close", None, "v1")).unwrap();
-        let v1 = s.publish(&p.id, "admin", Runs::Workspace).unwrap();
+        let v1 = s
+            .publish(&p.id, "admin", Runs::Workspace, Default::default())
+            .unwrap();
         let p2 = s
             .propose("alice", input("close", Some(v1.version.clone()), "v2"))
             .unwrap();
-        let v2 = s.publish(&p2.id, "admin", Runs::Workspace).unwrap();
+        let v2 = s
+            .publish(&p2.id, "admin", Runs::Workspace, Default::default())
+            .unwrap();
 
         let p3 = s
             .propose("bob", input("close", Some(v2.version.clone()), "v3"))
@@ -1090,7 +1131,9 @@ mod tests {
     fn review_shows_diff_and_requires_change() {
         let (_d, s) = store();
         let p = s.propose("alice", input("close", None, "v1")).unwrap();
-        let v1 = s.publish(&p.id, "admin", Runs::Chat).unwrap();
+        let v1 = s
+            .publish(&p.id, "admin", Runs::Chat, Default::default())
+            .unwrap();
         let mut rev = input("close", Some(v1.version), "v2");
         rev.files[0].content = md("close", "v2", "odoo:account.move.read");
         rev.files.pop();
@@ -1126,7 +1169,8 @@ mod tests {
         let (s, skipped) = GitStore::open(&path, Some(&seed)).unwrap();
         assert_eq!(skipped.len(), 1);
         let p = s.propose("alice", input("close", None, "v1")).unwrap();
-        s.publish(&p.id, "admin", Runs::Chat).unwrap();
+        s.publish(&p.id, "admin", Runs::Chat, Default::default())
+            .unwrap();
         drop(s);
         let (s, _) = GitStore::open(&path, Some(&seed)).unwrap();
         let names: Vec<_> = s.list().unwrap().into_iter().map(|p| p.name).collect();

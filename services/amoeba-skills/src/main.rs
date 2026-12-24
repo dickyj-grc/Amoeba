@@ -6,6 +6,8 @@
 //!   created (default `/seed`, if it exists). Never read again after that.
 //! - `SKILLS_GIT_ALLOWED_HOSTS`: comma-separated Git hosts that may resolve
 //!   to internal addresses (a self-hosted Git server). Others are refused.
+//! - `SKILLS_RUN_LOG`: run records of sandboxed scripts (default
+//!   `runs.jsonl` next to the repository).
 //! - `PORT` (default 8080).
 //! - `AMOEBA_IDENTITY_PUBLIC_KEY` and `AMOEBA_SERVICE_NAME`: set by Amoeba.
 //!   With both, callers must present a gateway-signed `x-amoeba-identity`.
@@ -75,7 +77,25 @@ async fn run() -> Result<(), String> {
             .unwrap_or_default(),
         ..Default::default()
     };
-    let svc = Service::from_git(Arc::new(store), identity_key, import);
+    // Every sandboxed run gets a record here, next to the repository.
+    let runs_path = env("SKILLS_RUN_LOG").map(PathBuf::from).unwrap_or_else(|| {
+        repo.parent()
+            .unwrap_or(std::path::Path::new("/data"))
+            .join("runs.jsonl")
+    });
+    let runs = amoeba_skills::run::RunLog::open(&runs_path)
+        .map_err(|e| format!("opening {}: {e}", runs_path.display()))?;
+    // The per-run container lives in the gateway, which this service never
+    // reaches with a Docker socket. Until it exists, sandbox skills cannot
+    // be published or run.
+    info!("no sandbox runner: sandbox skills are refused");
+    let svc = Service::from_git_sandboxed(
+        Arc::new(store),
+        identity_key,
+        import,
+        None,
+        Some(Arc::new(runs)),
+    );
     let port = env("PORT").unwrap_or_else(|| "8080".into());
     let addr = format!("0.0.0.0:{port}");
     let listener = tokio::net::TcpListener::bind(&addr)

@@ -18,6 +18,7 @@
 mod api;
 mod catalog;
 pub mod import;
+pub mod run;
 pub mod store;
 pub mod validate;
 
@@ -214,6 +215,9 @@ pub struct Service {
     identity_key: Option<IdentityKey>,
     /// The repository folder, for exports.
     repo_path: Option<std::path::PathBuf>,
+    /// Runs sandboxed scripts; none until the gateway offers isolation.
+    runner: Option<Arc<dyn run::Runner>>,
+    runs: Option<Arc<run::RunLog>>,
 }
 
 impl Service {
@@ -222,12 +226,26 @@ impl Service {
         identity_key: Option<IdentityKey>,
         repo_path: Option<std::path::PathBuf>,
     ) -> Arc<Self> {
+        Self::sandboxed(store, identity_key, repo_path, None, None)
+    }
+
+    /// A service that can also run sandboxed scripts through `runner`,
+    /// recording each run in `runs`.
+    pub fn sandboxed(
+        store: Arc<dyn SkillStore>,
+        identity_key: Option<IdentityKey>,
+        repo_path: Option<std::path::PathBuf>,
+        runner: Option<Arc<dyn run::Runner>>,
+        runs: Option<Arc<run::RunLog>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             store,
             git: None,
             import: Default::default(),
             identity_key,
             repo_path,
+            runner,
+            runs,
         })
     }
 
@@ -237,12 +255,26 @@ impl Service {
         identity_key: Option<IdentityKey>,
         import: import::ImportConfig,
     ) -> Arc<Self> {
+        Self::from_git_sandboxed(git, identity_key, import, None, None)
+    }
+
+    /// A service on a Git store that imports from other repos and can also
+    /// run sandboxed scripts through `runner`, recording each run in `runs`.
+    pub fn from_git_sandboxed(
+        git: Arc<store::GitStore>,
+        identity_key: Option<IdentityKey>,
+        import: import::ImportConfig,
+        runner: Option<Arc<dyn run::Runner>>,
+        runs: Option<Arc<run::RunLog>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             store: git.clone(),
             repo_path: Some(git.repo_path().to_path_buf()),
             git: Some(git),
             import,
             identity_key,
+            runner,
+            runs,
         })
     }
 
@@ -302,5 +334,7 @@ pub fn router(svc: Arc<Service>) -> Router {
         .route("/imports/:id/publish", post(api::import_publish))
         .route("/imported/:id/:name", get(api::read_imported))
         .route("/imported/:id/:name/rollback", post(api::rollback_imported))
+        .route("/skills/:name/run/:action", post(api::run_script))
+        .route("/runs", get(api::runs))
         .with_state(svc)
 }
