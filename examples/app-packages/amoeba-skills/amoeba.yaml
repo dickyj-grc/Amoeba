@@ -1,0 +1,102 @@
+api_version: v1
+name: amoeba-skills
+version: 0.1.0
+description: The company's AI skill library. Staff find and read skills from their AI client through /mcp/hub and propose new ones; admins review and publish.
+app:
+  type: image
+  image: ghcr.io/dickyj-grc/amoeba-skills:latest
+placement:
+  port: 8080
+  cooldown_seconds: 300
+# No outbound access: the built-in library needs none. Importing from Git
+# repos (AMOEBA-19) will need egress, in a separate sync app.
+# Operation names. First match wins, so the admin-only routes come before
+# the per-skill read. Nothing here is an MCP tool except what the access
+# catalog lists: one read per skill, and propose.
+operation_rules:
+  - operation: catalog.read
+    match_type: path
+    path: access-catalog
+    values: [GET]
+  - operation: skills.admin
+    match_type: path
+    path: proposals/*/publish
+    values: [POST]
+  - operation: skills.admin
+    match_type: path
+    path: proposals/*/reject
+    values: [POST]
+  - operation: skills.admin
+    match_type: path
+    path: skills/*/archive
+    values: [POST]
+  - operation: skills.admin
+    match_type: path
+    path: skills/*/rollback
+    values: [POST]
+  - operation: skills.admin
+    match_type: path
+    path: skills/*/versions
+    values: [GET]
+  - operation: skills.admin
+    match_type: path
+    path: skills
+    values: [GET]
+  - operation: skills.admin
+    match_type: path
+    path: export
+    values: [GET]
+  # One operation per skill, granted per role in the console's access grid.
+  # A new skill has no grant, so nobody sees it until an admin chooses roles.
+  - operation: "skill.{name}.read"
+    match_type: path
+    path: "skills/{name}"
+    values: [GET]
+  - operation: skill.propose
+    match_type: path
+    path: proposals
+    values: [POST]
+  # The service shows each author only their own drafts.
+  - operation: skill.propose
+    match_type: path
+    path: proposals/**
+    values: [GET]
+  - operation: skill.propose
+    match_type: path
+    path: proposals
+    values: [GET]
+permissions:
+  catalog.read: [admin]
+  skills.admin: [admin]
+  # Add the roles that may propose skills, e.g. [admin, staff].
+  skill.propose: [admin]
+schema:
+  env:
+    SKILLS_REPO:
+      description: Where the skill library's Git repository lives.
+      default: /data/skills.git
+    SKILLS_SEED_DIR:
+      description: Starter skills, published once when the library is created.
+      default: /seed
+# Every skill and its whole history. Kept across restarts, sleeps and
+# upgrades, and included in amoeba-admin backup. Uninstalling deletes it:
+# export first with GET /export.
+data:
+  - mount: /data
+    description: The skill library (a bare Git repository).
+    backup: true
+files:
+  - mount: /seed
+    description: Starter skills, published when the library is first created.
+    seed: seed
+# Skills are text the company wrote and reviewed. Treat it as trusted for
+# reads; imported third-party skills (AMOEBA-19) will not be.
+flow:
+  private_data: true
+interface:
+  type: http
+  path: /
+  summary: "Company skills. Read one with GET /skills/<name> (add ?file=<path>&version=<version> for its other files); propose with POST /proposals. Through /mcp/hub each published skill is its own tool."
+  try:
+    method: GET
+    path: /health

@@ -1393,6 +1393,24 @@ The service reads the caller's verified identity from `x-amoeba-user`, `x-amoeba
 
 **Current limits:** PostgreSQL only; connections are unencrypted (no TLS to the database yet), so keep the database on a private network; filters are equality only.
 
+
+### 8.3 Skills service
+
+The skills service (`amoeba-skills`, in `services/amoeba-skills/`) keeps the company's AI skills (`SKILL.md` folders) in one Git repository that Amoeba creates for you. Staff find and read skills from their AI client through `/mcp/hub`, where each published skill is its own tool granted per role, and propose new skills or revisions as drafts. Admins review the diff, confirm the skill's type (`chat` or `workspace`) and publish; they can also reject, archive and roll back. A revision never overwrites a newer one (409), and a reader who started on one version keeps reading that version's files.
+
+```
+GET    /v1/amoeba-skills/skills/<name>                       SKILL.md, version, file list
+GET    /v1/amoeba-skills/skills/<name>?file=<path>&version=<sha>
+POST   /v1/amoeba-skills/proposals                           {"name", "base_version", "message", "files": [{"path","content"}]}
+GET    /v1/amoeba-skills/proposals[/<id>]                    admins: all; authors: their own
+POST   /v1/amoeba-skills/proposals/<id>/publish              {"runs": "chat" | "workspace"}   admin
+POST   /v1/amoeba-skills/proposals/<id>/reject               {"reason"}                      admin
+POST   /v1/amoeba-skills/skills/<name>/archive | /rollback   {"version"}                     admin
+GET    /v1/amoeba-skills/export                              the whole repository, as tar    admin
+```
+
+Install `examples/app-packages/amoeba-skills`, then add `{source: endpoint, path: /access-catalog}` as its access catalog in Settings and grant each skill to the roles that should see it. A new skill has no grant, so it is invisible until you choose roles. See [`lat.md/skills.md`](lat.md/skills.md) for the design.
+
 ---
 
 ## 9. Nightly End-to-End Test on DigitalOcean
