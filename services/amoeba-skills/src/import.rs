@@ -832,6 +832,8 @@ impl GitStore {
                     hash: content_hash(&files),
                     files: files.into_iter().map(|f| f.path).collect(),
                     published_at: repo.find_commit(version)?.time().seconds(),
+                    // Imported sandbox skills are refused, so none has scripts.
+                    scripts: Default::default(),
                 });
             }
         }
