@@ -9,7 +9,8 @@ RUN cargo build --release --bin amoeba-skills
 
 # --- Runtime ---
 FROM alpine:3.25
-RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 amoeba
+# git fetches imported repos; nothing from a repo is ever run.
+RUN apk add --no-cache ca-certificates tzdata git && adduser -D -u 10001 amoeba
 COPY --from=builder /usr/src/amoeba-skills/target/release/amoeba-skills /usr/local/bin/amoeba-skills
 USER amoeba
 EXPOSE 8080

@@ -4,10 +4,13 @@
 //!   in an app data folder with `backup: true`. Created on first start.
 //! - `SKILLS_SEED_DIR`: starter skills, published when the repository is
 //!   created (default `/seed`, if it exists). Never read again after that.
+//! - `SKILLS_GIT_ALLOWED_HOSTS`: comma-separated Git hosts that may resolve
+//!   to internal addresses (a self-hosted Git server). Others are refused.
 //! - `PORT` (default 8080).
 //! - `AMOEBA_IDENTITY_PUBLIC_KEY` and `AMOEBA_SERVICE_NAME`: set by Amoeba.
 //!   With both, callers must present a gateway-signed `x-amoeba-identity`.
 
+use amoeba_skills::import::ImportConfig;
 use amoeba_skills::store::GitStore;
 use amoeba_skills::{IdentityKey, Service, router};
 use std::path::PathBuf;
@@ -61,7 +64,18 @@ async fn run() -> Result<(), String> {
             None
         }
     };
-    let svc = Service::new(Arc::new(store), identity_key, Some(repo));
+    let import = ImportConfig {
+        allowed_hosts: env("SKILLS_GIT_ALLOWED_HOSTS")
+            .map(|h| {
+                h.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ..Default::default()
+    };
+    let svc = Service::from_git(Arc::new(store), identity_key, import);
     let port = env("PORT").unwrap_or_else(|| "8080".into());
     let addr = format!("0.0.0.0:{port}");
     let listener = tokio::net::TcpListener::bind(&addr)
