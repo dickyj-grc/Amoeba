@@ -358,8 +358,29 @@ struct Facts {
     /// The JSON-RPC method of an MCP request (the first, for a batch); for
     /// metrics only, never stored.
     mcp_method: Option<String>,
-    /// The app whose wake the request waited on; for metrics only.
-    wake_service: Option<String>,
+    /// Each wake the request waited on; for metrics only. The record keeps
+    /// their total time and the last one's ID.
+    wakes: Vec<Wake>,
+}
+
+/// What a request's wait for a sleeping app came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeResult {
+    Ok,
+    /// The app did not start, or did not become ready in time.
+    Failed,
+    /// The start outlasted the wait; the caller was told to retry.
+    Pending,
+}
+
+/// One wake a request waited on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wake {
+    pub service: String,
+    pub ms: u64,
+    /// Whether another request had started it.
+    pub joined: bool,
+    pub result: WakeResult,
 }
 
 /// The request being handled: its ID and what handlers learned about it.
@@ -482,21 +503,29 @@ fn millis(since: Instant) -> u64 {
     since.elapsed().as_millis().try_into().unwrap_or(u64::MAX)
 }
 
-/// Adds time spent waking an app.
-pub fn note_wake(since: Instant) {
+/// Adds the time spent waking `service` and what came of it. One request can
+/// wake several apps (`/mcp` `tools/list`) and still succeed when one fails.
+pub fn note_wake(service: &str, since: Instant, joined: bool, result: WakeResult) {
     let ms = millis(since);
-    with_facts(|f| f.wake_ms = Some(f.wake_ms.unwrap_or(0).saturating_add(ms)));
+    let service: String = service.chars().take(MAX_NAME_LEN).collect();
+    with_facts(|f| {
+        f.wake_ms = Some(f.wake_ms.unwrap_or(0).saturating_add(ms));
+        f.wakes.push(Wake {
+            service,
+            ms,
+            joined,
+            result,
+        });
+    });
 }
 
-/// Notes the wake (cold start operation) of `service` this request waited
-/// on, and whether it joined one another request started.
-pub fn note_wake_operation(service: &str, operation_id: &str, joined: bool) {
+/// Notes the wake (cold start operation) this request waited on, and
+/// whether it joined one another request started.
+pub fn note_wake_operation(operation_id: &str, joined: bool) {
     let id = operation_id.to_string();
-    let service: String = service.chars().take(MAX_NAME_LEN).collect();
     with_facts(|f| {
         f.wake_id = Some(id);
         f.wake_joined = Some(joined);
-        f.wake_service = Some(service);
     });
 }
 
@@ -1014,7 +1043,7 @@ impl Recorder {
         if let Some(metrics) = self.state.metrics.get() {
             let extra = crate::metering::metrics::Extra {
                 mcp_method: facts.mcp_method,
-                wake_service: facts.wake_service,
+                wakes: facts.wakes,
             };
             let catalog = self.state.catalog.load();
             metrics.observe(&record, &extra, |tool| {

@@ -1,9 +1,11 @@
 //! Prometheus metrics on a listener of their own (`[metrics]`).
 //!
 //! Every number comes from the one [`Record`] the request log writes for a
-//! request ([`crate::metering::request_log`]), so `/metrics` counts the
-//! same requests, with the same outcomes, as the Activity page. Gauges are
-//! read from the gateway's state when `/metrics` is scraped.
+//! request ([`crate::metering::request_log`]), the one the Activity page
+//! reads too. The totals differ, because `/metrics` covers the whole
+//! gateway: every organisation, requests without a sign-in, and the
+//! console's own reads, which Activity counts apart. Gauges are read from
+//! the gateway's state when `/metrics` is scraped.
 //!
 //! Labels never carry a user, organisation, token, request ID or argument.
 //! Tool names become label values only when an admin approved that tool on
@@ -13,7 +15,7 @@
 
 // @lat: [[gateway#Metrics]]
 
-use crate::metering::request_log::{Outcome, Record};
+use crate::metering::request_log::{Outcome, Record, Wake, WakeResult};
 use crate::state::AppState;
 use axum::{
     extract::State,
@@ -25,6 +27,7 @@ use metrics_exporter_prometheus::{
     Matcher, PrometheusBuilder, PrometheusHandle, PrometheusRecorder,
 };
 use std::sync::Arc;
+use std::time::Duration;
 
 /// OpenTelemetry's MCP semantic conventions: `mcp.server.operation.duration`.
 pub const MCP_DURATION: &str = "mcp_server_operation_duration_seconds";
@@ -42,6 +45,10 @@ pub const LEDGER_GAPS_TOTAL: &str = "amoeba_ledger_gaps_total";
 pub const DURATION_BUCKETS: &[f64] = &[
     0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0,
 ];
+
+/// How often recorded samples are folded into their buckets; the exporter's
+/// own installer, which this gateway does not use, does it every 5 s too.
+const UPKEEP_INTERVAL: Duration = Duration::from_secs(5);
 
 /// MCP methods that may appear as `mcp_method_name`; any other is `other`.
 pub const MCP_METHODS: &[&str] = &[
@@ -124,13 +131,11 @@ fn reason_label(reason: Option<&str>) -> String {
     }
 }
 
-/// What the request's wake came to: `ok`, `failed`, or `pending` when it
-/// outlasted the wait and the caller was told to retry.
-fn wake_result(record: &Record) -> &'static str {
-    match (record.outcome, record.reason.as_deref()) {
-        (Outcome::Rejected, Some("driver-start-failed" | "driver-not-ready")) => "failed",
-        (Outcome::Rejected, Some(crate::routing::proxy::COLD_START_PENDING)) => "pending",
-        _ => "ok",
+fn wake_label(result: WakeResult) -> &'static str {
+    match result {
+        WakeResult::Ok => "ok",
+        WakeResult::Failed => "failed",
+        WakeResult::Pending => "pending",
     }
 }
 
@@ -139,8 +144,8 @@ fn wake_result(record: &Record) -> &'static str {
 pub struct Extra {
     /// The JSON-RPC method of an MCP request.
     pub mcp_method: Option<String>,
-    /// The app whose wake the request waited on.
-    pub wake_service: Option<String>,
+    /// Each wake the request waited on.
+    pub wakes: Vec<Wake>,
 }
 
 /// The metrics recorder and its renderer, local to this gateway (no
@@ -222,22 +227,21 @@ impl Metrics {
             }
             // One sample per wake: a request that joined another's wake
             // waited on it but did not begin it.
-            if let Some(wake_ms) = record.wake_ms
-                && record.wake_joined != Some(true)
-            {
-                let service = extra
-                    .wake_service
-                    .clone()
-                    .or_else(|| record.services.last().cloned())
-                    .unwrap_or_default();
+            for wake in extra.wakes.iter().filter(|w| !w.joined) {
                 metrics::histogram!(
                     WAKE_DURATION,
-                    "service" => service,
-                    "result" => wake_result(record),
+                    "service" => wake.service.clone(),
+                    "result" => wake_label(wake.result),
                 )
-                .record(wake_ms as f64 / 1000.0);
+                .record(wake.ms as f64 / 1000.0);
             }
         });
+    }
+
+    /// Folds the recorded histogram samples into their buckets. A scrape
+    /// does this as well; without one they would all stay in memory.
+    pub fn upkeep(&self) {
+        self.handle.run_upkeep();
     }
 
     /// Reads the gauges from `state` and renders the text exposition.
@@ -268,6 +272,19 @@ impl Metrics {
         });
         self.handle.render()
     }
+}
+
+/// Runs [`Metrics::upkeep`] on a timer for as long as the gateway runs.
+pub fn spawn_upkeep(state: Arc<AppState>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(UPKEEP_INTERVAL);
+        loop {
+            tick.tick().await;
+            if let Some(metrics) = state.metrics.get() {
+                metrics.upkeep();
+            }
+        }
+    })
 }
 
 /// `GET /metrics` on the metrics listener. With `bearer_token` set, only a

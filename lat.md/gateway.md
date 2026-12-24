@@ -277,14 +277,20 @@ Nothing is written to disk; a restart empties it. The log line is the durable co
 
 ## Metrics
 
-With `[metrics]` in `config.toml`, Prometheus `/metrics` is served on a listener of its own (default `127.0.0.1:9464`, optional bearer token); without the table there is no listener.
+With `[metrics]` in `config.toml`, Prometheus `/metrics` is served on a listener of its own (default `127.0.0.1:9464`; a bearer token is required beyond loopback); without the table there is no listener.
 
-[[src/metering/metrics.rs#Metrics#observe]] counts each finished request from the one record [[src/metering/request_log.rs#request_record]] writes, so `/metrics` and the [[activity]] page count the same requests. Gauges (apps awake and installed, ledger queue depth and gaps) are read from the state at scrape time by [[src/metering/metrics.rs#Metrics#render]].
+[[src/metering/metrics.rs#Metrics#observe]] counts each finished request from the one record [[src/metering/request_log.rs#request_record]] writes, the one the [[activity]] page reads too. Gauges (apps awake and installed, ledger queue depth and gaps) are read from the state at scrape time by [[src/metering/metrics.rs#Metrics#render]].
+
+The totals are not the Activity page's: `/metrics` covers the whole gateway, so it also counts other organisations, requests without a sign-in, and the console's own successful reads, which Activity counts apart.
+
+[[src/metering/metrics.rs#spawn_upkeep]] folds histogram samples into their buckets every 5 s. A scrape does that too, but with `/metrics` on and nothing scraping it, memory would otherwise grow with every MCP request.
 
 - `mcp_server_operation_duration_seconds{mcp_method_name, gen_ai_tool_name, outcome}`: OpenTelemetry MCP buckets, 10 ms to 300 s, time to the response headers.
 - `amoeba_requests_total{via, outcome, reason}`: `via` is the route; outcome follows agentgateway ([[src/metering/metrics.rs#outcome_label]]): `ok` is `success`, `rejected` stays, an MCP error is `tool_error` or `protocol_error`, an app's HTTP error is `protocol_error`, a gateway failure or incomplete request is `gateway_error`.
-- `amoeba_wake_duration_seconds{service, result}`: one sample per wake, from the request that began it; `result` is `ok`, `failed` or `pending`.
+- `amoeba_wake_duration_seconds{service, result}`: one sample per app woken, recorded by the request that began the wake once its wait ends; `result` is what came of that wait (`ok`, `failed` or `pending`), not of the request.
 - `amoeba_apps_awake`, `amoeba_apps_installed`, `amoeba_ledger_queue_depth`, `amoeba_ledger_gaps_total`.
+
+The wake metric can miss a wake or its end. If the caller that began a wake disconnects while waiting, the app still starts but no sample is recorded, not even by requests that joined it. After `pending`, how the wake ended is not recorded. The ledger, when on, notes both from the start itself ([[ledger#Application lifecycle events#Wakes]]).
 
 `examples/observability/` adds Prometheus, Grafana with one dashboard, and Jaeger to the Compose stack.
 
@@ -292,13 +298,27 @@ With `[metrics]` in `config.toml`, Prometheus `/metrics` is served on a listener
 
 No `[metrics]` table (and no `AMOEBA_METRICS_BIND_ADDR` without a config file) means no listener. Its address may not be the API's, unknown keys are refused, and a bearer token is at least 16 characters.
 
+`AMOEBA_METRICS_*` variables are read only without a `config.toml`, as `AMOEBA_DOMAIN` is; with a file they are ignored without a warning.
+
+### An open listener needs a token
+
+A `bind_addr` that is not loopback without a bearer token is a configuration error, so the gateway does not start and `amoeba --check-config` fails. Loopback addresses need none.
+
 ### A cold call shows its wake
 
 After one call that wakes a sleeping MCP app, `/metrics` has an `amoeba_wake_duration_seconds` bucket for that app and one matching MCP duration count for the tool; a scrape without the bearer token gets 401.
 
+### Every wake counts on its own
+
+One `/mcp` `tools/list` that wakes three sleeping apps, one of which cannot start, gives each app its own `amoeba_wake_duration_seconds` sample: two `ok` and one `failed`, although the request itself succeeds.
+
+### A joined wake is not counted again
+
+A request that waited on a wake another request began adds no sample, and a wake that outlasted the wait is `pending`.
+
 ### Counts match the Activity summary
 
-Records fed to both the ledger and the metrics give the same counts per outcome in `amoeba_requests_total` as the Activity summary of the same window, mapped to the five outcome labels.
+The same records of one organisation, fed to both the ledger and the metrics, give the same counts per outcome in `amoeba_requests_total` as the Activity summary of the same window, mapped to the five outcome labels.
 
 ### Bounded labels
 

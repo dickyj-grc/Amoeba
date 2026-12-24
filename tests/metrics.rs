@@ -11,7 +11,9 @@ use amoeba::apps::tools::fingerprint;
 use amoeba::auth::jwt::local_engine;
 use amoeba::ledger::{Ledger, LedgerSettings};
 use amoeba::metering::metrics::{self, Extra, Metrics};
-use amoeba::metering::request_log::{IdSource, McpCheck, McpReplies, Outcome, Record};
+use amoeba::metering::request_log::{
+    IdSource, McpCheck, McpReplies, Outcome, Record, Wake, WakeResult,
+};
 use amoeba::routing::proxy::proxy_handler;
 use amoeba::state::AppState;
 use axum::{
@@ -395,6 +397,43 @@ async fn counts_per_outcome_equal_the_activity_summary() {
     assert!(text.contains("amoeba_ledger_gaps_total 0"), "{text}");
 }
 
+// @lat: [[gateway#Metrics#A joined wake is not counted again]]
+#[tokio::test]
+async fn only_the_request_that_began_a_wake_counts_it() {
+    let m = Metrics::new();
+    let wake = |service: &str, joined, result| Wake {
+        service: service.into(),
+        ms: 1500,
+        joined,
+        result,
+    };
+    let extra = Extra {
+        mcp_method: None,
+        wakes: vec![
+            wake("slow", false, WakeResult::Pending),
+            wake("shared", true, WakeResult::Ok),
+        ],
+    };
+    m.observe(&record(1, Outcome::Ok, None, None), &extra, |_| true);
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::new(
+        dir.path().join("none.json").to_str().unwrap(),
+        "/nonexistent/users.json",
+        Arc::new(local_engine(SECRET)),
+        None,
+    );
+    let text = m.render(&state);
+    assert_eq!(
+        sample(
+            &text,
+            "amoeba_wake_duration_seconds_count{service=\"slow\",result=\"pending\"}"
+        ),
+        Some(1.0),
+        "{text}"
+    );
+    assert!(!text.contains("shared"), "{text}");
+}
+
 // @lat: [[gateway#Metrics#Bounded labels]]
 #[tokio::test]
 async fn unapproved_tool_names_and_methods_never_become_labels() {
@@ -403,7 +442,7 @@ async fn unapproved_tool_names_and_methods_never_become_labels() {
     r.tools = vec!["drop_all_tables".into()];
     let extra = Extra {
         mcp_method: Some("x/made-up".into()),
-        wake_service: None,
+        wakes: Vec::new(),
     };
     m.observe(&r, &extra, |t| t == "open_page");
     r.tools = vec!["open_page".into()];

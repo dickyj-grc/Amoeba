@@ -49,6 +49,7 @@ pub struct MetricsSettings {
     #[serde(default = "default_metrics_bind_addr")]
     pub bind_addr: String,
     /// When set, a scrape must send `Authorization: Bearer <token>`.
+    /// Required unless `bind_addr` is loopback.
     #[serde(default)]
     pub bearer_token: Option<String>,
 }
@@ -90,6 +91,13 @@ impl MetricsSettings {
         {
             return Err(format!(
                 "metrics.bearer_token must be at least {MIN_METRICS_TOKEN_LEN} characters"
+            ));
+        }
+        if self.bearer_token.is_none() && !addr.ip().is_loopback() {
+            return Err(format!(
+                "metrics.bind_addr '{}' is not loopback, so metrics.bearer_token is required \
+                 (AMOEBA_METRICS_BEARER_TOKEN without a config file)",
+                self.bind_addr
             ));
         }
         Ok(())
@@ -1153,5 +1161,25 @@ mod tests {
                 bearer_token: Some("0123456789abcdef".into()),
             })
         );
+    }
+
+    // @lat: [[gateway#Metrics#An open listener needs a token]]
+    #[test]
+    fn metrics_beyond_loopback_need_a_bearer_token() {
+        let check = |addr: &str, token: Option<&str>| {
+            MetricsSettings {
+                bind_addr: addr.into(),
+                bearer_token: token.map(str::to_string),
+            }
+            .validate("0.0.0.0:9090")
+        };
+        for open in ["0.0.0.0:9464", "[::]:9464", "192.0.2.10:9464"] {
+            let refused = check(open, None).unwrap_err();
+            assert!(refused.contains("bearer_token"), "{open}: {refused}");
+            check(open, Some("0123456789abcdef")).unwrap();
+        }
+        for local in ["127.0.0.1:9464", "127.0.0.2:9464", "[::1]:9464"] {
+            check(local, None).unwrap();
+        }
     }
 }
