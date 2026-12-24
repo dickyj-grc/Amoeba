@@ -18,6 +18,49 @@ updates:
     commit-message:
       prefix: chore
 
+  # Rust crates: the gateway, and each service crate (they have their own
+  # Cargo.lock). Patch and minor updates come grouped, majors one by one.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+    groups:
+      cargo-minor:
+        update-types: [ "minor", "patch" ]
+
+  - package-ecosystem: cargo
+    directory: /services/amoeba-db
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+    groups:
+      cargo-minor:
+        update-types: [ "minor", "patch" ]
+
+  - package-ecosystem: cargo
+    directory: /services/amoeba-skills
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+    groups:
+      cargo-minor:
+        update-types: [ "minor", "patch" ]
+
+  # The web console.
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+    groups:
+      npm-minor:
+        update-types: [ "minor", "patch" ]
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
