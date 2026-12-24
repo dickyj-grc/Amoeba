@@ -17,6 +17,7 @@
 
 mod api;
 mod catalog;
+pub mod import;
 pub mod store;
 pub mod validate;
 
@@ -206,6 +207,9 @@ impl IntoResponse for ApiError {
 
 pub struct Service {
     pub store: Arc<dyn SkillStore>,
+    /// The Git store itself, for importing from other repos.
+    git: Option<Arc<store::GitStore>>,
+    import: import::ImportConfig,
     /// Set: callers must present a gateway-signed identity token.
     identity_key: Option<IdentityKey>,
     /// The repository folder, for exports.
@@ -220,9 +224,46 @@ impl Service {
     ) -> Arc<Self> {
         Arc::new(Self {
             store,
+            git: None,
+            import: Default::default(),
             identity_key,
             repo_path,
         })
+    }
+
+    /// A service on a Git store, with importing from other repos.
+    pub fn from_git(
+        git: Arc<store::GitStore>,
+        identity_key: Option<IdentityKey>,
+        import: import::ImportConfig,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            store: git.clone(),
+            repo_path: Some(git.repo_path().to_path_buf()),
+            git: Some(git),
+            import,
+            identity_key,
+        })
+    }
+
+    /// Runs a blocking call on the Git store, for imports.
+    pub(crate) async fn git<T, F>(&self, f: F) -> Result<T, ApiError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&store::GitStore, &import::ImportConfig) -> store::Result<T> + Send + 'static,
+    {
+        let Some(git) = self.git.clone() else {
+            return Err(ApiError::new(
+                StatusCode::NOT_IMPLEMENTED,
+                "unsupported",
+                "this store cannot import from Git",
+            ));
+        };
+        let cfg = self.import.clone();
+        tokio::task::spawn_blocking(move || f(&git, &cfg))
+            .await
+            .map_err(|e| ApiError::from(StoreError::Internal(e.to_string())))?
+            .map_err(ApiError::from)
     }
 
     /// Runs a blocking store call off the async workers.
@@ -253,5 +294,12 @@ pub fn router(svc: Arc<Service>) -> Router {
         .route("/proposals/:id/publish", post(api::publish))
         .route("/proposals/:id/reject", post(api::reject))
         .route("/export", get(api::export))
+        .route("/imports", get(api::import_sources).post(api::import))
+        .route("/imports/preview", post(api::import_preview))
+        .route("/imports/:id/sync", post(api::import_sync))
+        .route("/imports/:id/pending", get(api::import_pending))
+        .route("/imports/:id/publish", post(api::import_publish))
+        .route("/imported/:id/:name", get(api::read_imported))
+        .route("/imported/:id/:name/rollback", post(api::rollback_imported))
         .with_state(svc)
 }

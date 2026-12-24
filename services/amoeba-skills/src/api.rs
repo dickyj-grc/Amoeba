@@ -298,3 +298,169 @@ pub async fn export(State(svc): State<Arc<Service>>, headers: HeaderMap) -> Res 
     )
         .into_response())
 }
+
+// --- Imported skills (AMOEBA-19) -------------------------------------------
+
+#[derive(Deserialize)]
+struct PreviewBody {
+    url: String,
+    #[serde(default, rename = "ref")]
+    git_ref: Option<String>,
+    #[serde(default)]
+    token_secret: Option<String>,
+}
+
+/// `POST /imports/preview`: fetch a repo and list its skills, with the
+/// suggested type, scripts and problems of each. Nothing goes live.
+pub async fn import_preview(
+    State(svc): State<Arc<Service>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Res {
+    admin(&svc, &headers)?;
+    let b: PreviewBody = parse_body(&body)?;
+    let preview = svc
+        .git(move |g, cfg| {
+            g.import_preview(cfg, &b.url, b.git_ref.as_deref(), b.token_secret.as_deref())
+        })
+        .await?;
+    ok(preview)
+}
+
+/// `POST /imports`: copy the previewed commit and publish the chosen
+/// skills, each with a confirmed type.
+pub async fn import(
+    State(svc): State<Arc<Service>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Res {
+    let who = admin(&svc, &headers)?;
+    let request: crate::import::ImportRequest = parse_body(&body)?;
+    let published = svc
+        .git(move |g, cfg| g.import(cfg, &who.user, request))
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "published": published,
+            "note": "Imported skills have no role grants yet: grant each one in the access grid.",
+        })),
+    )
+        .into_response())
+}
+
+pub async fn import_sources(State(svc): State<Arc<Service>>, headers: HeaderMap) -> Res {
+    admin(&svc, &headers)?;
+    let list = svc.git(|g, _| g.import_sources()).await?;
+    ok(json!({ "sources": list }))
+}
+
+/// `POST /imports/{id}/sync`: fetch the source again. The old version stays
+/// live; the answer is the pending update.
+pub async fn import_sync(
+    State(svc): State<Arc<Service>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Res {
+    admin(&svc, &headers)?;
+    ok(svc.git(move |g, cfg| g.sync(cfg, &id)).await?)
+}
+
+pub async fn import_pending(
+    State(svc): State<Arc<Service>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Res {
+    admin(&svc, &headers)?;
+    ok(svc.git(move |g, _| g.pending(&id)).await?)
+}
+
+#[derive(Deserialize)]
+struct UpdateBody {
+    skills: std::collections::BTreeMap<String, crate::import::Choice>,
+}
+
+/// `POST /imports/{id}/publish`: publish some or all pending updates.
+pub async fn import_publish(
+    State(svc): State<Arc<Service>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Res {
+    let who = admin(&svc, &headers)?;
+    let b: UpdateBody = parse_body(&body)?;
+    if b.skills.is_empty() {
+        return Err(bad_request("choose at least one skill"));
+    }
+    ok(svc
+        .git(move |g, _| g.publish_update(&who.user, &id, &b.skills))
+        .await?)
+}
+
+/// `GET /imported/{id}/{name}`: like `GET /skills/{name}`. `?file=` may be
+/// a link relative to the skill, such as `../to-spec/SKILL.md`.
+pub async fn read_imported(
+    State(svc): State<Arc<Service>>,
+    Path((id, name)): Path<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Res {
+    user(&svc, &headers)?;
+    let file = query.get("file").cloned().filter(|f| !f.is_empty());
+    let version = query.get("version").cloned().filter(|v| !v.is_empty());
+    let (skill, found) = svc
+        .git(move |g, _| g.read_imported(&id, &name, version.as_deref(), file.as_deref()))
+        .await?;
+    if let Some(found) = found {
+        return ok(json!({
+            "name": skill.name,
+            "version": skill.version,
+            "path": found.path,
+            "content": found.content,
+        }));
+    }
+    let md = skill
+        .files
+        .iter()
+        .find(|f| f.path == "SKILL.md")
+        .map(|f| f.content.clone())
+        .unwrap_or_default();
+    let others: Vec<&str> = skill
+        .files
+        .iter()
+        .map(|f| f.path.as_str())
+        .filter(|p| *p != "SKILL.md")
+        .collect();
+    ok(json!({
+        "name": skill.name,
+        "version": skill.version,
+        "latest": skill.latest,
+        "content": md,
+        "files": others,
+        "note": format!(
+            "To read another file, or a file this skill links to (like ../other/SKILL.md), call this tool again with file set to that path and version set to \"{}\".",
+            skill.version
+        ),
+    }))
+}
+
+#[derive(Deserialize)]
+struct RollbackImported {
+    version: String,
+}
+
+pub async fn rollback_imported(
+    State(svc): State<Arc<Service>>,
+    Path((id, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Res {
+    let who = admin(&svc, &headers)?;
+    let b: RollbackImported = parse_body(&body)?;
+    svc.git(move |g, _| g.rollback_imported(&who.user, &id, &name, &b.version))
+        .await?;
+    ok(json!({
+        "rolled_back": true,
+        "note": "Held: later updates to this skill wait until you publish one with release: true.",
+    }))
+}

@@ -61,3 +61,31 @@ Each skill is then its own hub tool (`amoeba-skills__<name>_read`), granted per 
 Using a skill needs two grants, both checked by the gateway on every call: reading the skill, and each operation its steps call. `requires` lets the console show which are missing before publishing.
 
 `requires` is text from the author, so it never grants anything and the gateway never reads it when authorizing a call. The publish check in the console (granted, missing or unknown per role) and one-step publish with grants are follow-up gateway work; until then an admin grants access in the access grid.
+
+## Imported skills
+
+Admins can import skills from other Git repos, such as `mattpocock/skills`, read-only and pinned to a commit ([[services/amoeba-skills/src/import.rs]]). Staff keep the last published version until an admin publishes a newer one.
+
+`POST /imports/preview` fetches a repo and lists every `SKILL.md` at any depth with its suggested type, scripts and problems; nothing goes live. Skills listed in `.claude-plugin/plugin.json` are preselected. `POST /imports` copies the previewed commit exactly, licence and folder structure included, into `imported/<owner>/<repo>/` and publishes the chosen skills, each with a confirmed type. Amoeba's own values (type, triggers, requires, held) live apart in `amoeba/<owner>/<repo>.yaml` and win over `SKILL.md`.
+
+Each imported skill is its own catalog action and tool, `amoeba-skills__<owner>-<repo>_<name>_read`, so two sources can both have a `tdd` skill. A candidate whose tool name would pass 96 characters is refused. A skill with `disable-model-invocation: true` gets "Use only when the user asks for it." in its description, since hub search does not read that field.
+
+### Links between imported skills
+
+A file argument such as `../to-spec/SKILL.md` resolves inside the same imported repo ([[services/amoeba-skills/src/import.rs#resolve_link]]). A file that belongs to another skill is refused with that skill's tool name, so the gateway checks the caller's access to it.
+
+### Sync and publish
+
+`POST /imports/<id>/sync` fetches the source into `refs/amoeba/upstream/<id>`; the old version stays live. `GET /imports/<id>/pending` is one combined diff per source, and `POST /imports/<id>/publish` publishes some or all skills.
+
+Each pending skill says why it needs review: new skill, `requires` changed, scripts added or changed, suggested type changed, or failing validation. A third-party update is never published automatically. A rolled-back skill is held until an admin publishes with `release: true`; rewritten upstream history needs the same. A skill deleted or renamed upstream is flagged, not removed. If the Git host is down, sync fails and the local copy keeps serving.
+
+### Fetching safely
+
+Fetching runs the `git` command over HTTPS only, with no hooks, submodules, LFS, redirects or prompts. Nothing from the repo is ever run.
+
+[[services/amoeba-skills/src/import.rs#check_url]] refuses user info in the URL and hosts that resolve to internal addresses, unless listed in `SKILLS_GIT_ALLOWED_HOSTS`.
+
+A private repo names an app secret (`token_secret`), never a token. The token reaches `git` through its environment only, so it is never in the URL, the arguments, the stored Git config, logs or errors. Links, oversized repos and fetches over the time limit are refused.
+
+Not built yet: connected mode for the company's own repo (proposals as pull requests), auto-publish, checks on wake, webhooks. The flow guard question is open: sync needs egress, and an app with egress is labelled `untrusted_input` and `sends_out` by default, which could refuse skill reads after a user touched private data. That needs a test on a live gateway, or a separate sync app.
