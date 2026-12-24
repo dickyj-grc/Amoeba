@@ -65,3 +65,27 @@ With `AMOEBA_BOOTSTRAP=1`, an empty `/etc/amoeba` gets a signing secret, an `adm
 ### Console in the image
 
 The Dockerfile builds `web/` and copies it to `/app/console`; the gateway serves it at every path the API does not use, with `index.html` as the fallback. `AMOEBA_CONSOLE_DIR` moves it; without the directory nothing is served, as before.
+
+## Continuous integration
+
+Every pull request, into any branch, runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` for the gateway and each service crate.
+
+`.github/workflows/rust.yml` has one job per crate: the gateway at the root, `services/amoeba-db` (against a Postgres service container) and `services/amoeba-skills`. Each service crate has its own `Cargo.lock`, so each job builds in its own directory with its own `Swatinem/rust-cache` entry. The skills job skips its steps on a branch without that crate, so stacked branches cut before it still pass. Pull requests are not limited to `main`, so a pull request stacked on another one is checked before its base merges.
+
+### Dependency updates
+
+Dependabot (`.github/dependabot.yml`) opens weekly pull requests for base images, GitHub Actions, the three Cargo lockfiles and the console's npm packages.
+
+Cargo and npm minor and patch updates come grouped, one pull request per directory; major versions come one by one, since they are the ones that break builds.
+
+### Scorecard and docs site
+
+`scorecard.yml` runs the OpenSSF Scorecard weekly and on pushes to `main`, feeding the README badge; `docs.yml` builds `docs/` into the GitHub Pages site.
+
+The docs build runs on pull requests that change `docs/` and publishes only from `main`. Publishing needs Pages set to "GitHub Actions" in the repository settings.
+
+### Agent instructions
+
+`AGENTS.md` at the root points agents that read it (Codex, Cursor, Copilot) to `CLAUDE.md`, `lat.md/` and `CONTRIBUTING.md`, so every agent follows one set of rules.
+
+`CONTRIBUTING.md` has a *Contributing with AI agents* section: `Done-by` and `Co-Authored-By` trailers, a test plan with the commands run, and `lat check`.

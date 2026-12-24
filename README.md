@@ -7,6 +7,7 @@
 **Let AI build and deploy your internal apps, safely. One binary, no Kubernetes, idle apps cost nothing.**
 
 [![MCP conformance](https://github.com/dickyj-grc/Amoeba/actions/workflows/conformance.yml/badge.svg)](https://github.com/dickyj-grc/Amoeba/actions/workflows/conformance.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/dickyj-grc/Amoeba/badge)](https://scorecard.dev/viewer/?uri=github.com/dickyj-grc/Amoeba)
 
 Amoeba is a self-hosted gateway between AI and your systems. It lets agents use your internal systems without ever holding their secrets, and lets you deploy apps that Claude, ChatGPT, or Gemini built the moment they are ready.
 

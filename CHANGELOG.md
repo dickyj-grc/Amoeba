@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Contributing
+
+- **CI checks every pull request**, into any branch: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` for the gateway, `services/amoeba-db` and `services/amoeba-skills`, with a Rust build cache.
+- **Dependabot** now also opens weekly pull requests for the three Cargo lockfiles and the console's npm packages (minor and patch updates grouped).
+- **OpenSSF Scorecard** runs weekly, with a README badge, and `docs.yml` publishes `docs/` to GitHub Pages.
+- **`AGENTS.md`** points AI coding agents to `CLAUDE.md`, `lat.md/` and `CONTRIBUTING.md`, which has a new *Contributing with AI agents* section.
 ### Deploying with agents
 
 - **Deploy to Amoeba skill.** `library/skills/deploy-to-amoeba/` teaches an agent the whole flow with amoeba-mcp: scaffold, write `amoeba.yaml` (interface, health request, cooldown, permission map), `check-app`, `deploy_service`, then keep `cooldown_seconds` only when the boot profile says scale-to-zero is appropriate. It is a plain Agent Skills folder for Claude Code, Codex and Cursor, with the manifest reference and three worked examples. `get_amoeba_help` now returns the skill's `references/help/` text, so both read one source.

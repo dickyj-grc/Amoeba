@@ -36,9 +36,13 @@ See `lat.md/dev.md` for the details.
 
 ## Checks
 
-Run these before you open a pull request; CI runs the first two on every PR.
+Run these before you open a pull request. CI runs formatting, clippy and the
+tests on every pull request, into any branch, for the gateway and for each
+service crate in `services/`.
 
 ```bash
+cargo fmt --check             # formatting
+cargo clippy --all-targets -- -D warnings
 cargo test                    # Rust unit and integration tests
 cd web && npm ci && npm test  # web console (vitest)
 lat check                     # lat.md links and code refs
@@ -88,6 +92,24 @@ needs a short leading paragraph (250 characters at most).
 - Update `CHANGELOG.md` under *Unreleased* for user-visible changes.
 - `main` requires one approving review. Pull requests are **squash-merged**, so
   the title and body are what stays in history.
+
+## Contributing with AI agents
+
+Pull requests written with an AI agent are welcome, on the same terms as any
+other: a person opens them and answers for them. Agents start from
+[AGENTS.md](AGENTS.md), which points to `CLAUDE.md` and `lat.md/`.
+
+- **Say who did the work.** End each commit message with trailers: `Done-by:`
+  names the person who ran the agent and how (`Done-by: dickyj (Claude mode)`),
+  and `Co-Authored-By:` names the agent when it wrote the code
+  (`Co-Authored-By: Claude <noreply@anthropic.com>`).
+- **A real test plan.** The `## Test plan` lists the commands the agent ran and
+  what they showed: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+  `cargo test` (and `npm test` for the console). Name anything not run and why.
+  A failure that was there before the change is reported, not hidden.
+- **`lat check` passes**, with `lat.md/` updated for the behaviour the change adds.
+- **No changes outside the task.** Agents do not touch secrets, release
+  workflows or other repositories unless the issue asks for it.
 
 ## Releases
 

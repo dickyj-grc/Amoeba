@@ -277,9 +277,7 @@ impl CatalogSource {
         else {
             return Err("Not a catalog query".into());
         };
-        let list = query_fields(items)?.fold(Some(body), |data, field| {
-            data.and_then(|value| value.get(field))
-        });
+        let list = query_fields(items)?.try_fold(body, |data, field| data.get(field));
         let rows = list
             .and_then(Value::as_array)
             .ok_or("Catalog query did not return an array at items")?;
