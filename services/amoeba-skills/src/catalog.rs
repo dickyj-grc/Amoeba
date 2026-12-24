@@ -31,6 +31,17 @@ pub fn description(description: &str, triggers: &[String], runs: Runs, hash: &st
     text
 }
 
+fn read_input() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "file": { "type": "string", "description": "A supporting file's path, from the files list. Leave out for SKILL.md." },
+            "version": { "type": "string", "description": "The version from the first read, so every file comes from one version." },
+        },
+        "additionalProperties": false,
+    })
+}
+
 pub async fn get(
     State(svc): State<Arc<Service>>,
     headers: HeaderMap,
@@ -52,25 +63,30 @@ pub async fn get(
     let mut resources: Vec<Value> = skills
         .iter()
         .map(|skill| {
-            json!({
-                "id": skill.name,
-                "label": skill.name,
-                "actions": [{
-                    "id": "read",
-                    "operation": format!("skill.{}.read", skill.name),
-                    "kind": "read",
-                    "description": description(&skill.description, &skill.triggers, skill.runs, &skill.hash),
-                    "match": { "path": format!("skills/{}", skill.name), "methods": ["GET"] },
-                    "input": {
-                        "type": "object",
-                        "properties": {
-                            "file": { "type": "string", "description": "A supporting file's path, from the files list. Leave out for SKILL.md." },
-                            "version": { "type": "string", "description": "The version from the first read, so every file comes from one version." },
-                        },
-                        "additionalProperties": false,
-                    },
-                }],
-            })
+            let mut actions = vec![json!({
+                "id": "read",
+                "operation": format!("skill.{}.read", skill.name),
+                "kind": "read",
+                "description": description(&skill.description, &skill.triggers, skill.runs, &skill.hash),
+                "match": { "path": format!("skills/{}", skill.name), "methods": ["GET"] },
+                "input": read_input(),
+            })];
+            // Each approved script is its own action, granted apart from
+            // reading the skill.
+            for (path, info) in &skill.scripts {
+                actions.push(json!({
+                    "id": info.action,
+                    "operation": format!("skill.{}.{}", skill.name, info.action),
+                    "kind": "other",
+                    "description": format!(
+                        "Runs {path} of the {} skill in Amoeba's sandbox: JSON input in, output back; no network and no files of yours. [sha256:{}]",
+                        skill.name, info.hash
+                    ),
+                    "match": { "path": format!("skills/{}/run/{}", skill.name, info.action), "methods": ["POST"] },
+                    "input": info.settings.input,
+                }));
+            }
+            json!({ "id": skill.name, "label": skill.name, "actions": actions })
         })
         .collect();
     resources.push(json!({

@@ -46,6 +46,15 @@ operation_rules:
     match_type: path
     path: export
     values: [GET]
+  - operation: skills.admin
+    match_type: path
+    path: runs
+    values: [GET]
+  # One operation per sandboxed script, granted apart from reading.
+  - operation: "skill.{name}.{action}"
+    match_type: path
+    path: "skills/{name}/run/{action}"
+    values: [POST]
   # One operation per skill, granted per role in the console's access grid.
   # A new skill has no grant, so nobody sees it until an admin chooses roles.
   - operation: "skill.{name}.read"

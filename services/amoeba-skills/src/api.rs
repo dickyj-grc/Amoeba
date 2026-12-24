@@ -189,6 +189,9 @@ pub async fn review(
 #[derive(Deserialize)]
 struct PublishBody {
     runs: Option<String>,
+    /// For `sandbox`: each script that may run, with its settings.
+    #[serde(default)]
+    scripts: std::collections::BTreeMap<String, crate::run::ScriptSettings>,
 }
 
 pub async fn publish(
@@ -203,11 +206,19 @@ pub async fn publish(
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid",
-            "confirm the skill type: runs must be chat or workspace",
+            "confirm the skill type: runs must be chat, workspace or sandbox",
         ));
     };
+    if runs == Runs::Sandbox && svc.runner.is_none() {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "refused",
+            "sandbox skills are not supported yet: this gateway has no sandbox runner",
+        ));
+    }
+    let scripts = body.scripts;
     let published = svc
-        .blocking(move |s| s.publish(&id, &who.user, runs))
+        .blocking(move |s| s.publish(&id, &who.user, runs, scripts))
         .await?;
     ok(json!({ "published": published }))
 }
@@ -297,4 +308,138 @@ pub async fn export(State(svc): State<Arc<Service>>, headers: HeaderMap) -> Res 
         bytes,
     )
         .into_response())
+}
+
+// --- Sandboxed scripts (AMOEBA-20) ------------------------------------------
+
+/// `POST /skills/{name}/run/{action}`: runs one approved script of the live
+/// version with the JSON body as its input. The answer says how it ended;
+/// "ok" means it finished without an error, not that its answer is right.
+pub async fn run_script(
+    State(svc): State<Arc<Service>>,
+    Path((name, action)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Res {
+    use crate::run::{
+        MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, Outcome, RunRecord, RunRequest, check_input, cut,
+        error_text,
+    };
+    let who = user(&svc, &headers)?;
+    if body.len() > MAX_INPUT_BYTES {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too-large",
+            "input is larger than 256 KiB",
+        ));
+    }
+    let input: Value = if body.iter().all(u8::is_ascii_whitespace) {
+        json!({})
+    } else {
+        parse_body(&body)?
+    };
+    let lookup = name.clone();
+    let (live, skill) = svc
+        .blocking(move |s| {
+            let live = s
+                .list()?
+                .into_iter()
+                .find(|p| p.name == lookup)
+                .ok_or_else(|| {
+                    crate::store::StoreError::NotFound(format!("no published skill {lookup}"))
+                })?;
+            let skill = s.read(&lookup, Some(&live.version))?;
+            Ok((live, skill))
+        })
+        .await?;
+    let Some((path, info)) = live.scripts.iter().find(|(_, i)| i.action == action) else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not-found",
+            format!("{name} has no approved script {action}"),
+        ));
+    };
+    check_input(&info.settings.input, &input).map_err(bad_request)?;
+    let script = skill
+        .files
+        .iter()
+        .find(|f| &f.path == path)
+        .map(|f| f.content.clone())
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not-found", "script is gone"))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    let mut record = RunRecord {
+        id: uuid::Uuid::new_v4().simple().to_string(),
+        user: who.user.clone(),
+        skill: name.clone(),
+        version: live.version.clone(),
+        script: path.clone(),
+        script_hash: info.hash.clone(),
+        started_at: now,
+        duration_ms: None,
+        exit_code: None,
+        outcome: None,
+        note: None,
+    };
+    let log = |r: &RunRecord, start: bool| {
+        if let Some(runs) = &svc.runs {
+            let res = if start { runs.start(r) } else { runs.finish(r) };
+            if let Err(e) = res {
+                tracing::error!("could not record a run: {e}");
+            }
+        }
+    };
+    let Some(runner) = svc.runner.clone() else {
+        record.outcome = Some(Outcome::Refused);
+        record.note = Some("no sandbox runner".into());
+        log(&record, false);
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "refused",
+            "this gateway cannot run sandboxed scripts yet",
+        ));
+    };
+    log(&record, true);
+    let request = RunRequest {
+        runtime: info.settings.runtime,
+        file_name: path.rsplit('/').next().unwrap_or(path).to_string(),
+        script,
+        input: serde_json::to_vec(&input).unwrap_or_default(),
+        timeout_seconds: info.settings.timeout_seconds,
+        memory_mb: info.settings.memory_mb,
+    };
+    let started = std::time::Instant::now();
+    let result = tokio::task::spawn_blocking(move || runner.run(request))
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()))?;
+    record.duration_ms = Some(started.elapsed().as_millis() as u64);
+    record.exit_code = result.exit_code;
+    record.outcome = Some(result.outcome);
+    log(&record, false);
+    let (output, truncated) = cut(&result.stdout, MAX_OUTPUT_BYTES);
+    ok(json!({
+        "outcome": result.outcome,
+        "exit_code": result.exit_code,
+        "output": output,
+        "output_truncated": truncated,
+        "error": error_text(&result.stderr),
+        "run": record.id,
+    }))
+}
+
+/// `GET /runs`: run records for admins, newest first, without input,
+/// output or error text.
+pub async fn runs(State(svc): State<Arc<Service>>, headers: HeaderMap) -> Res {
+    admin(&svc, &headers)?;
+    let Some(log) = svc.runs.clone() else {
+        return ok(json!({ "runs": [] }));
+    };
+    let mut records = tokio::task::spawn_blocking(move || log.records())
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()))?
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()))?;
+    records.reverse();
+    ok(json!({ "runs": records }))
 }
