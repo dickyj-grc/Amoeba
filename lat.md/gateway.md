@@ -482,6 +482,12 @@ A `working` or `input_required` task holds the app until its TTL (capped by `AMO
 
 A search lists only tools whose definition still matches its approved pin and that the caller's roles, `tool:<name>` rules and delegation allow ([[src/apps/hub.rs#may_call]]), with whether the app is awake.
 
+### Search weighs rare words
+
+Search drops stop words (English and Indonesian) and weighs each remaining word BM25-style by how many of the caller's callable tools it matches ([[src/apps/hub.rs#idf]]), so "the" or "for" add no noise and a rare word decides the order.
+
+Weights come only from tools the caller may call, so other roles' tools never change a ranking. A query of only stop words still searches with them. [[src/apps/hub.rs#score]] keeps the field weights (name, title, description, service) and the bonus for matching every word.
+
 ### One sign-in for every app
 
 An OAuth client can use `<public_url>/mcp/hub` as its resource: one consent covers the hub, and that token works only at the hub, never on an app directly.
