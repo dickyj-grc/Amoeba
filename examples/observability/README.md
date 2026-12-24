@@ -17,10 +17,12 @@ The overlay turns `/metrics` on with `AMOEBA_METRICS_BIND_ADDR` and `AMOEBA_METR
 ```toml
 [metrics]
 bind_addr = "127.0.0.1:9464"   # its own listener, never the API's
-bearer_token = "..."           # optional; at least 16 characters
+bearer_token = "..."           # required beyond loopback; at least 16 characters
 ```
 
-The metrics port is not published; Prometheus reaches it on `amoeba-net` with the token, which keeps app containers on that network out.
+The gateway reads these variables only when it has no `config.toml`. If yours has one, they are ignored and `/metrics` stays off: put the table in that file instead, with `bind_addr = "0.0.0.0:9464"` and the value of `AMOEBA_METRICS_TOKEN` as `bearer_token`.
+
+The metrics port is not published, and Prometheus reaches it on `amoeba-net` with the token. The token stops other containers from scraping the gateway, but it does not protect Prometheus: in this example Prometheus has no login, so any container on `amoeba-net` can query the same metrics at `prometheus:9090`. Apps installed from a package get a network of their own; services written by hand into `services.json`, and apps installed before Amoeba isolated them, share `amoeba-net`. Run only containers you trust on it.
 
 | Metric | Labels |
 | --- | --- |
@@ -30,4 +32,4 @@ The metrics port is not published; Prometheus reaches it on `amoeba-net` with th
 | `amoeba_apps_awake`, `amoeba_apps_installed` | none |
 | `amoeba_ledger_queue_depth`, `amoeba_ledger_gaps_total` | none (ledger on only) |
 
-Outcomes are `success`, `tool_error`, `protocol_error`, `gateway_error` and `rejected`, and count the same requests as the console's Activity page. No label carries a user, organisation, token or argument; a tool name is a label only once an admin approved that tool (else `_unapproved`).
+Outcomes are `success`, `tool_error`, `protocol_error`, `gateway_error` and `rejected`, and come from the same request records as the console's Activity page. The totals still differ from Activity's: `/metrics` counts since the gateway started and covers every organisation, requests without a sign-in, and the console's own reads. No label carries a user, organisation, token or argument; a tool name is a label only once an admin approved that tool (else `_unapproved`).

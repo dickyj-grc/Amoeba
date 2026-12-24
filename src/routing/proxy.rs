@@ -14,7 +14,7 @@ use crate::lifecycle::container::{
     cold_start_max_wait, is_occupying_capacity, now_unix, readiness_budget, wait_for_start,
     wait_until_ready,
 };
-use crate::metering::request_log;
+use crate::metering::request_log::{self, WakeResult};
 use crate::metering::telemetry::emit_usage_telemetry;
 use crate::routing::{ratelimit, resource_metadata, websocket};
 use crate::state::AppState;
@@ -943,11 +943,16 @@ async fn proxy_request(
             }
             .boxed()
         });
-        request_log::note_wake_operation(&service_name, &wake.operation_id, wake.joined);
+        request_log::note_wake_operation(&wake.operation_id, wake.joined);
 
         let waking = Instant::now();
         let started = wait_for_start(start, cold_start_max_wait()).await;
-        request_log::note_wake(waking);
+        let result = match &started {
+            Some(ColdStart::Ready) => WakeResult::Ok,
+            Some(ColdStart::StartFailed(_) | ColdStart::NotReady) => WakeResult::Failed,
+            None => WakeResult::Pending,
+        };
+        request_log::note_wake(&service_name, waking, wake.joined, result);
         match started {
             Some(ColdStart::Ready) => {}
             Some(ColdStart::StartFailed(_)) => {

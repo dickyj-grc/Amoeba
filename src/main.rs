@@ -502,14 +502,8 @@ async fn main() {
     // `/metrics` on its own listener, never on the API's.
     if let Some(metrics) = config.metrics.clone() {
         let listener = bind_or_exit(&metrics.bind_addr).await;
-        let loopback = listener.local_addr().is_ok_and(|a| a.ip().is_loopback());
-        if metrics.bearer_token.is_none() && !loopback {
-            warn!(
-                "/metrics on {} needs no token; set [metrics] bearer_token or keep it on loopback",
-                metrics.bind_addr
-            );
-        }
         info!("📈 metrics on http://{}/metrics", metrics.bind_addr);
+        amoeba::metering::metrics::spawn_upkeep(app_state_for_metrics.clone());
         let router = amoeba::metering::metrics::router(app_state_for_metrics, metrics.bearer_token);
         let mut stop = stop_rx.clone();
         servers.spawn(async move {
