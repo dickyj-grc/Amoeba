@@ -66,6 +66,17 @@ pub struct Settings {
 /// A published skill as it is live now.
 #[derive(Debug, Clone, Serialize)]
 pub struct Published {
+    /// The catalog resource id, unique across sources: the name for the
+    /// company's own skills, `<source>_<name>` for imported ones.
+    pub id: String,
+    /// Where the gateway routes reads, relative to the app.
+    pub route: String,
+    /// The imported repo it came from, as `<owner>-<repo>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Extra guidance for the tool description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub name: String,
     /// Commit SHA on `main` that last changed this skill.
     pub version: String,
@@ -172,7 +183,7 @@ pub struct GitStore {
     writer: Mutex<()>,
 }
 
-fn signature(user: &str) -> Result<Signature<'static>> {
+pub(crate) fn signature(user: &str) -> Result<Signature<'static>> {
     let clean: String = user
         .chars()
         .filter(|c| !c.is_control() && *c != '<' && *c != '>')
@@ -194,7 +205,7 @@ fn signature(user: &str) -> Result<Signature<'static>> {
     Ok(Signature::now(&clean, &email)?)
 }
 
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -280,23 +291,28 @@ impl GitStore {
         Ok((store, skipped))
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
-    fn repo(&self) -> Result<Repository> {
+    /// Where the repository is, for exports.
+    pub fn repo_path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn repo(&self) -> Result<Repository> {
         Ok(Repository::open_bare(&self.path)?)
     }
 
-    fn main(repo: &Repository) -> Result<Commit<'_>> {
+    pub(crate) fn main(repo: &Repository) -> Result<Commit<'_>> {
         Ok(repo.find_reference(MAIN)?.peel_to_commit()?)
     }
 
-    fn entry_id(tree: &Tree, path: &str) -> Option<Oid> {
+    pub(crate) fn entry_id(tree: &Tree, path: &str) -> Option<Oid> {
         tree.get_path(Path::new(path)).ok().map(|e| e.id())
     }
 
-    fn settings(repo: &Repository, tree: &Tree) -> Result<Settings> {
+    pub(crate) fn settings(repo: &Repository, tree: &Tree) -> Result<Settings> {
         let Some(id) = Self::entry_id(tree, SETTINGS_PATH) else {
             return Ok(Settings::default());
         };
@@ -308,14 +324,18 @@ impl GitStore {
     /// Commits on `main` (first parent, newest first) where the skill's
     /// folder changed and exists: every version ever published.
     fn history(repo: &Repository, name: &str) -> Result<Vec<Oid>> {
-        let path = skill_path(name);
+        Self::history_at(repo, &skill_path(name))
+    }
+
+    /// Commits on `main` where the folder `path` changed and exists.
+    pub(crate) fn history_at(repo: &Repository, path: &str) -> Result<Vec<Oid>> {
         let mut out = Vec::new();
         let mut commit = Self::main(repo)?;
         loop {
-            let here = Self::entry_id(&commit.tree()?, &path);
+            let here = Self::entry_id(&commit.tree()?, path);
             let parent = commit.parent(0).ok();
             let before = match &parent {
-                Some(p) => Self::entry_id(&p.tree()?, &path),
+                Some(p) => Self::entry_id(&p.tree()?, path),
                 None => None,
             };
             if here.is_some() && here != before {
@@ -330,7 +350,12 @@ impl GitStore {
     }
 
     fn files_at(repo: &Repository, tree: &Tree, name: &str) -> Result<Vec<SkillFile>> {
-        let Some(id) = Self::entry_id(tree, &skill_path(name)) else {
+        Self::files_in(repo, tree, &skill_path(name))
+    }
+
+    /// Every file under the folder `path` of `tree`, relative to it.
+    pub(crate) fn files_in(repo: &Repository, tree: &Tree, path: &str) -> Result<Vec<SkillFile>> {
+        let Some(id) = Self::entry_id(tree, path) else {
             return Ok(Vec::new());
         };
         let sub = repo.find_tree(id)?;
@@ -393,7 +418,7 @@ impl GitStore {
 
     /// Writes a commit on top of `parent` and moves `main` to it, refusing
     /// if `main` moved meanwhile.
-    fn commit_main(
+    pub(crate) fn commit_main(
         repo: &Repository,
         parent: &Commit,
         tree: Oid,
@@ -439,6 +464,10 @@ impl GitStore {
         };
         let published_at = repo.find_commit(version)?.time().seconds();
         Ok(Some(Published {
+            id: name.to_string(),
+            route: skill_path(name),
+            source: None,
+            note: None,
             name: name.to_string(),
             version: version.to_string(),
             description: meta.description,
@@ -501,7 +530,7 @@ impl GitStore {
         })
     }
 
-    fn resolve_version(history: &[Oid], version: &str) -> Option<Oid> {
+    pub(crate) fn resolve_version(history: &[Oid], version: &str) -> Option<Oid> {
         if !is_hex_id(version) || version.len() < 7 {
             return None;
         }
@@ -513,7 +542,7 @@ impl GitStore {
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
         self.writer.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
@@ -587,6 +616,7 @@ impl SkillStore for GitStore {
                 out.push(p);
             }
         }
+        out.extend(self.imported_published(&repo)?);
         Ok(out)
     }
 

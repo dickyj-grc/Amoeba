@@ -56,7 +56,12 @@ fn app() -> App {
     let path = dir.path().join("skills.git");
     let (store, _) = GitStore::open(&path, None).unwrap();
     let key = IdentityKey::new(&public_key(), "amoeba-skills").unwrap();
-    let router = router(Service::new(Arc::new(store), Some(key), Some(path)));
+    let _ = path;
+    let router = router(Service::from_git(
+        Arc::new(store),
+        Some(key),
+        Default::default(),
+    ));
     App { _dir: dir, router }
 }
 

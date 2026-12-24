@@ -9,7 +9,8 @@ placement:
   port: 8080
   cooldown_seconds: 300
 # No outbound access: the built-in library needs none. Importing from Git
-# repos (AMOEBA-19) will need egress, in a separate sync app.
+# repos needs `sandbox: {egress: true}`; check the flow guard first (see
+# lat.md/skills.md), or run imports in a second copy of this app.
 # Operation names. First match wins, so the admin-only routes come before
 # the per-skill read. Nothing here is an MCP tool except what the access
 # catalog lists: one read per skill, and propose.
@@ -45,6 +46,24 @@ operation_rules:
   - operation: skills.admin
     match_type: path
     path: export
+    values: [GET]
+  # Importing from Git repos (admin only, console only).
+  - operation: skills.admin
+    match_type: path
+    path: imports/**
+    values: [GET, POST]
+  - operation: skills.admin
+    match_type: path
+    path: imports
+    values: [GET, POST]
+  - operation: skills.admin
+    match_type: path
+    path: imported/*/*/rollback
+    values: [POST]
+  # One operation per imported skill, named after its source.
+  - operation: "skill.{source}_{name}.read"
+    match_type: path
+    path: "imported/{source}/{name}"
     values: [GET]
   # One operation per skill, granted per role in the console's access grid.
   # A new skill has no grant, so nobody sees it until an admin chooses roles.
