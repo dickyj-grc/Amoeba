@@ -8,6 +8,7 @@
 - **Dependabot** now also opens weekly pull requests for the three Cargo lockfiles and the console's npm packages (minor and patch updates grouped).
 - **OpenSSF Scorecard** runs weekly, with a README badge, and `docs.yml` publishes `docs/` to GitHub Pages.
 - **`AGENTS.md`** points AI coding agents to `CLAUDE.md`, `lat.md/` and `CONTRIBUTING.md`, which has a new *Contributing with AI agents* section.
+
 ### Deploying with agents
 
 - **Deploy to Amoeba skill.** `library/skills/deploy-to-amoeba/` teaches an agent the whole flow with amoeba-mcp: scaffold, write `amoeba.yaml` (interface, health request, cooldown, permission map), `check-app`, `deploy_service`, then keep `cooldown_seconds` only when the boot profile says scale-to-zero is appropriate. It is a plain Agent Skills folder for Claude Code, Codex and Cursor, with the manifest reference and three worked examples. `get_amoeba_help` now returns the skill's `references/help/` text, so both read one source.
@@ -16,6 +17,14 @@
 ### Observability
 
 - **`/metrics` for Prometheus.** A `[metrics]` table in `config.toml` serves `/metrics` on its own listener (`bind_addr`, default `127.0.0.1:9464`), behind `bearer_token`, which is required unless the address is loopback. It is off without the table. Numbers come from the request records the Activity page reads, but cover the whole gateway since it started, so totals differ from one organisation's page: `mcp_server_operation_duration_seconds{mcp_method_name, gen_ai_tool_name, outcome}` with OpenTelemetry's buckets (10 ms–300 s), `amoeba_requests_total{via, outcome, reason}` with outcome `success`, `tool_error`, `protocol_error`, `gateway_error` or `rejected`, `amoeba_wake_duration_seconds{service, result}`, `amoeba_apps_awake`, `amoeba_apps_installed`, `amoeba_ledger_queue_depth` and `amoeba_ledger_gaps_total`. No label carries a user, organisation, token or argument; a tool name is a label only when an admin approved that tool. `examples/observability/` has a Compose overlay with Prometheus, Grafana (one dashboard) and Jaeger; Prometheus is on a network only the gateway and Grafana join.
+
+### Skills
+
+- New installable skills service, `amoeba-skills` (`services/amoeba-skills/`, package `examples/app-packages/amoeba-skills`): a company skill library in a Git repository Amoeba creates, with drafts, admin review, publish with a confirmed type, reject, archive, rollback, reading by version and export. Each published skill is its own access-catalog action and hub tool, so it is granted per role and the ledger names the skill fetched (AMOEBA-18).
+
+### Hub
+
+- `search_tools` ignores stop words such as "the" and "for" (English and Indonesian) and weighs rare words more, so the right tool ranks higher.
 
 ## 0.2.2 — 2026-12-23
 

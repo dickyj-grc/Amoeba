@@ -54,6 +54,24 @@
       "package": "examples/app-packages/finance-db"
     },
     {
+      "id": "amoeba-skills",
+      "title": "Skills library",
+      "summary": "The company's AI skills in Git: staff read and propose skills from their AI client, admins review and publish, each skill granted per role.",
+      "tags": [
+        "skills",
+        "mcp",
+        "ai",
+        "git"
+      ],
+      "images": [
+        "ghcr.io/dickyj-grc/amoeba-skills"
+      ],
+      "repos": [
+        "github.com/dickyj-grc/amoeba"
+      ],
+      "package": "examples/app-packages/amoeba-skills"
+    },
+    {
       "id": "hello-world",
       "title": "Hello world",
       "summary": "A tiny web app that returns a greeting; good for a first deploy.",
