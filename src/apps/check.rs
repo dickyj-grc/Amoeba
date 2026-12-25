@@ -277,6 +277,10 @@ pub fn check_manifest(text: &str, dir: &Path) -> (Report, Option<AppManifest>) {
     (r, Some(manifest))
 }
 
+/// Folders under `library/` that hold something other than app packages:
+/// agent skills and the `new-app` templates.
+pub const NON_APP_FOLDERS: &[&str] = &["skills", "templates"];
+
 /// The folder holding `library/index.json` at or above `dir`.
 pub fn find_repo_root(dir: &Path) -> Option<PathBuf> {
     let dir = dir.canonicalize().ok()?;
@@ -394,7 +398,11 @@ pub fn check_all(root: &Path) -> (Vec<(String, Report)>, Vec<String>) {
         }
     }
     if let Ok(dirs) = std::fs::read_dir(root.join("library")) {
-        let mut dirs: Vec<_> = dirs.flatten().filter(|d| d.path().is_dir()).collect();
+        let mut dirs: Vec<_> = dirs
+            .flatten()
+            .filter(|d| d.path().is_dir())
+            .filter(|d| !NON_APP_FOLDERS.contains(&d.file_name().to_string_lossy().as_ref()))
+            .collect();
         dirs.sort_by_key(|d| d.file_name());
         for d in dirs {
             let package = format!("library/{}", d.file_name().to_string_lossy());

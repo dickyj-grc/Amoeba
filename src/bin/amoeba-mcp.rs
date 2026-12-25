@@ -464,185 +464,33 @@ fn tool_definitions() -> Vec<ToolDef> {
 // Help topics
 // ============================================================================
 
+/// Help text for `get_amoeba_help`. The topics live in the deploy-to-amoeba
+/// skill's references, so the skill and this tool read one source.
+// @lat: [[deploy#Deploy to Amoeba skill#Help topics]]
 fn help_topic(topic: &str) -> &'static str {
     match topic {
-        "scale-to-zero" => "\
-# Amoeba Scale-to-Zero
-
-Services on Amoeba can scale to zero when idle, saving compute resources.
-
-## How it works
-- Each service has a `cooldown_seconds` config (e.g. 300 = 5 minutes).
-- When a service has no active connections for the cooldown period, Amoeba stops its container.
-- The next request cold-boots it automatically (typically <400ms overhead for simple containers).
-- Services with no cooldown set are 'always-on' and never scale down.
-
-## Best practices for AI-deployed services
-- Set cooldown_seconds to 300 (5 min) for most tools and APIs.
-- For services with heavy model-loading (LLMs), use longer cooldowns (1800s = 30 min).
-- Ensure your container starts fast: avoid heavy init scripts, use multi-stage Docker builds.
-- Don't write to local disk — containers may be stopped and recreated.
-- Use Amoeba secrets for any credentials, never hardcode them.",
-
-        "auth" => "\
-# Amoeba Authentication
-
-Amoeba uses JWT-based authentication with two modes:
-
-## Local JWT mode (default)
-- Users are managed via `/admin/users` API (create/update/delete).
-- Tokens are obtained via `POST /auth/login` with username/password.
-- Tokens include roles and optional org_id for multi-tenancy.
-
-## JWKS mode
-- Amoeba validates tokens against a remote JWKS endpoint.
-- Useful for integrating with corporate identity providers (Okta, Auth0, etc.).
-
-## Token format
-- All requests to non-public services need `Authorization: Bearer <token>`.
-- The proxy validates the token, checks permissions, and forwards the request.
-- Upstream services never see the JWT (unless upstream_auth is configured).",
-
-        "permissions" => "\
-# Amoeba Permission System
-
-Every service has a permission matrix mapping operations to allowed roles.
-
-## Operations
-- `read` — GET, HEAD requests
-- `add` — POST requests
-- `update` — PUT, PATCH requests
-- `delete` — DELETE requests
-
-## Configuring permissions
-```yaml
-permissions:
-  read: [admin, viewer, analyst]
-  add: [admin]
-  update: [admin]
-  delete: [admin]
-```
-
-## Public services
-Set `public: true` to skip authentication entirely. The service is open to anyone who can reach the gateway. Use with caution.
-
-## Best practices
-- Default-deny: if an operation isn't listed, no role can perform it.
-- Create dedicated roles for AI-deployed services (e.g. 'mcp-user').
-- Use the `update_policy` tool to adjust permissions after deployment.",
-
-        "secrets" => "\
-# Amoeba Secrets
-
-Secrets are stored as plain files on the Amoeba host, readable only by Amoeba (mode 0600), and injected into containers at startup. They are not encrypted at rest; protect the host and its disk accordingly.
-
-## How to use
-1. Pass secrets in the `secrets` field of `deploy_service`.
-2. Amoeba writes them to `/etc/amoeba/secrets/<service>/<key>`.
-3. At container start, secrets are injected as environment variables via `env_from_secret`.
-
-## Security properties
-- Secrets never appear in services.json or compose files.
-- Secret files have 0600 permissions.
-- Secrets are resolved fresh on every cold-boot.
-- The container sees them as regular env vars, but the gateway never logs them.
-
-## Best practices
-- Never put secrets in Dockerfiles or source code.
-- Use different secrets per service, even if they have the same value.
-- Rotate secrets by re-deploying with new values.",
-
-        "resources" => "\
-# Amoeba Resource Limits
-
-Amoeba enforces declared capacity budgets to prevent resource starvation.
-
-## Declaring limits
-- `memory`: Kubernetes-style quantity (e.g. '512Mi', '2Gi', '1Ti').
-- `cpu_cores`: Integer count of CPU cores.
-- `gpu_vram`: GPU memory (e.g. '8Gi').
-
-## Capacity gating
-- Each machine declares its total budget in services.json.
-- When a cold-boot is triggered, Amoeba sums currently-occupying siblings.
-- If the new service would exceed the budget, the request gets 503 'machine-capacity'.
-
-## Best practices
-- Set realistic memory limits: Python services typically need 256Mi-512Mi.
-- GPU services should always declare gpu_vram to avoid overcommitting.
-- For CPU-bound services, declare cpu_cores to ensure fair scheduling.",
-
-        "dockerfile-tips" => "\
-# Dockerfile Tips for AI-Deployed Services on Amoeba
-
-Since Amoeba cold-boots services on demand, fast startup is critical.
-
-## Do
-- Use multi-stage builds to keep images small.
-- Use slim/alpine base images when possible.
-- Copy only what's needed (use .dockerignore).
-- HEALTHCHECK for complex services (Amoeba probes TCP port).
-- EXPOSE the correct port.
-
-## Don't
-- Don't install build tools in the final image.
-- Don't run database migrations at container start (do it at deploy time).
-- Don't write to local disk — use external volumes or object storage.
-- Don't use 'latest' tag for production dependencies.
-
-## Example: Fast Python service
-```dockerfile
-FROM python:3.12-slim
-WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-COPY . .
-EXPOSE 8080
-CMD [\"uvicorn\", \"main:app\", \"--host\", \"0.0.0.0\", \"--port\", \"8080\"]
-```
-
-## Cold-boot profiling
-After deploying, check startup time with `get_runtime_logs`. If it's >10s, consider:
-- Using a smaller base image.
-- Pre-downloading model weights in the image.
-- Removing unnecessary dependencies.",
-
-        "overview" => "\
-# Amoeba Overview for AI Agents
-
-Amoeba is a scale-to-zero compute gateway. Think of it as 'serverless containers' that you control.
-
-## Key concepts
-- **Services** are containers (or compose stacks) that handle HTTP requests.
-- **Scale-to-zero** means containers stop when idle and start on demand.
-- **Zero-trust auth** means every request is authenticated and authorized.
-- **Capacity gating** prevents overcommitting machine resources.
-
-## Service URL pattern
-```
-http://<gateway>/v1/<service_name>/<path>
-```
-
-## Typical workflow for AI-deployed services
-1. `deploy_service` — ship the code/image.
-2. `get_build_logs` — check the build succeeded.
-3. `get_service_status` — verify it's ready.
-4. `get_runtime_logs` — debug any runtime issues.
-5. `update_policy` — set who can access it.
-6. `delete_service` — remove when no longer needed.
-
-## The sandbox your app runs in
-Apps you deploy are confined by default, so write them for it:
-- The root filesystem is read-only. Write to `/tmp` (or `/run`, `/var/tmp`) only.
-- An image that runs as root runs as user 65534 instead. Don't rely on root, and listen on a port of 1024 or above.
-- No outbound network: the app reaches only the gateway. Pass `allow_internet: true` to `deploy_service` when it must call the internet or an outside database.
-- To call another Amoeba service as the person who called yours, list it in `calls` and send the `x-amoeba-caller-token` header as `Authorization: Bearer <token>` to `http://<gateway>/v1/<service>/`.
-- Requests carry `x-amoeba-identity`, a token signed by the gateway with the caller's user, org and roles; verify it with the public key in `AMOEBA_IDENTITY_PUBLIC_KEY` instead of trusting the plain `x-amoeba-*` headers.
-
-## The 'one-shot' loop
-If deployment fails, the model can read the error via `get_build_logs` or `get_runtime_logs`, fix the code, and deploy again — all in one conversation. This is the core value prop of AI + Amoeba.",
-
-        _ => "Unknown topic. Try: scale-to-zero, auth, permissions, secrets, resources, dockerfile-tips, overview.",
+        "scale-to-zero" => {
+            include_str!("../../library/skills/deploy-to-amoeba/references/help/scale-to-zero.md")
+        }
+        "auth" => include_str!("../../library/skills/deploy-to-amoeba/references/help/auth.md"),
+        "permissions" => {
+            include_str!("../../library/skills/deploy-to-amoeba/references/help/permissions.md")
+        }
+        "secrets" => {
+            include_str!("../../library/skills/deploy-to-amoeba/references/help/secrets.md")
+        }
+        "resources" => {
+            include_str!("../../library/skills/deploy-to-amoeba/references/help/resources.md")
+        }
+        "dockerfile-tips" => {
+            include_str!("../../library/skills/deploy-to-amoeba/references/help/dockerfile-tips.md")
+        }
+        "overview" => {
+            include_str!("../../library/skills/deploy-to-amoeba/references/help/overview.md")
+        }
+        _ => {
+            "Unknown topic. Try: scale-to-zero, auth, permissions, secrets, resources, dockerfile-tips, overview."
+        }
     }
 }
 

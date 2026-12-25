@@ -329,6 +329,20 @@ Get help and best practices for Amoeba concepts.
 |-----------|------|----------|-------------|
 | `topic` | enum | no | `overview`, `scale-to-zero`, `auth`, `permissions`, `secrets`, `resources`, or `dockerfile-tips` |
 
+The text comes from the deploy-to-amoeba skill's `references/help/`.
+
+## Skill and starter templates
+
+The [deploy-to-amoeba skill](../library/skills/deploy-to-amoeba/SKILL.md) tells an agent how to chain these tools: scaffold an app, write its manifest, check it, deploy it, and keep the cooldown only when the boot profile allows scale-to-zero. Copy the folder into your agent's skills folder (for Claude Code, `~/.claude/skills/deploy-to-amoeba/`).
+
+To start an app by hand:
+
+```bash
+amoeba-admin new-app csv-to-excel --kind mcp --lang python   # or --kind http, --lang node|rust
+```
+
+It writes `amoeba.yaml`, a `Dockerfile`, a server with one `hello` tool (or `GET /hello`) and its test, then runs `check-app`.
+
 ## The "one-shot" loop
 
 This is the core value proposition of AI + Amoeba. When a deployment fails:

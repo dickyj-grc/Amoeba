@@ -15,6 +15,7 @@ pub mod files;
 pub mod hub;
 pub mod library;
 pub mod manager;
+pub mod scaffold;
 pub mod schema;
 pub mod state;
 pub mod tools;
