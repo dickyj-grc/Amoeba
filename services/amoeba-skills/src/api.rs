@@ -114,6 +114,63 @@ pub async fn read(
     }))
 }
 
+/// `GET /skills/{name}/manifest`: what the gateway needs to list a skill
+/// over the MCP Skills extension: its version, its frontmatter verbatim, and
+/// every file with its size and SHA-256 digest. `?version=` pins a version.
+/// The gateway authorizes it with the same per-skill grant as a read.
+pub async fn manifest(
+    State(svc): State<Arc<Service>>,
+    Path(name): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Res {
+    user(&svc, &headers)?;
+    let version = query.get("version").cloned().filter(|v| !v.is_empty());
+    let skill = svc
+        .blocking({
+            let name = name.clone();
+            move |s| s.read(&name, version.as_deref())
+        })
+        .await?;
+    let skill_md = skill
+        .files
+        .iter()
+        .find(|f| f.path == "SKILL.md")
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "not-found",
+                "the skill has no SKILL.md",
+            )
+        })?;
+    let frontmatter = crate::validate::frontmatter_json(&skill_md.content).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "invalid-skill",
+            "the published SKILL.md has no readable frontmatter",
+        )
+    })?;
+    let mut files: Vec<Value> = skill
+        .files
+        .iter()
+        .map(|f| {
+            json!({
+                "path": f.path,
+                "size": f.content.len(),
+                "digest": crate::validate::file_digest(&f.content),
+            })
+        })
+        .collect();
+    files.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    ok(json!({
+        "name": skill.name,
+        "version": skill.version,
+        "latest": skill.latest,
+        "frontmatter": frontmatter,
+        "files": files,
+    }))
+}
+
 pub async fn versions(
     State(svc): State<Arc<Service>>,
     Path(name): Path<String>,

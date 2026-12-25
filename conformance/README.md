@@ -52,3 +52,13 @@ curl -s http://127.0.0.1:18065/mcp/hub -H 'content-type: application/json' \
 ```
 
 `suite.sh` pins the suite version; set `CONFORMANCE_VERSION` to try another. The workflow sets it too.
+
+## Skills extension
+
+The official suite does not cover the MCP Skills extension (SEP-2640) yet. [`skills/check_skills.py`](skills/check_skills.py) acts as a Skills-capable client against one endpoint: it lists, gets and reads every skill file, verifies digests, sizes and frontmatter, and checks that a skill the caller may not read is absent and errors like an unknown one. `cargo test --test skills_mcp` runs it against `/mcp` and `/mcp/hub` of an in-process gateway. Against a real gateway with amoeba-skills installed:
+
+```bash
+python3 conformance/skills/check_skills.py --endpoint https://amoeba.example.com/mcp/hub \
+  --token-file reader.token --hidden skill://some-ungranted-skill/SKILL.md
+```
+

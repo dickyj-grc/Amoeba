@@ -18,4 +18,5 @@ pub mod proxy;
 pub mod ratelimit;
 pub mod resource_metadata;
 pub mod sign_in;
+pub mod skills_mcp;
 pub mod websocket;

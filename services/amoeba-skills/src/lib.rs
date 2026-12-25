@@ -245,6 +245,7 @@ pub fn router(svc: Arc<Service>) -> Router {
         .route("/access-catalog", get(catalog::get))
         .route("/skills", get(api::list))
         .route("/skills/:name", get(api::read))
+        .route("/skills/:name/manifest", get(api::manifest))
         .route("/skills/:name/versions", get(api::versions))
         .route("/skills/:name/archive", post(api::archive))
         .route("/skills/:name/rollback", post(api::rollback))
