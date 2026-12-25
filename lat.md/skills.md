@@ -61,3 +61,50 @@ Each skill is then its own hub tool (`amoeba-skills__<name>_read`), granted per 
 Using a skill needs two grants, both checked by the gateway on every call: reading the skill, and each operation its steps call. `requires` lets the console show which are missing before publishing.
 
 `requires` is text from the author, so it never grants anything and the gateway never reads it when authorizing a call. The publish check in the console (granted, missing or unknown per role) and one-step publish with grants are follow-up gateway work; until then an admin grants access in the access grid.
+
+## Skills over MCP
+
+`/mcp` and `/mcp/hub` also serve the library over the MCP Skills extension (SEP-2640), so a Skills-capable client lists and loads skills natively. [[src/routing/skills_mcp.rs]] is the whole binding.
+
+SEP-2640 is the serving layer, not the storage model: Git, proposals, review and the access grid stay the source of truth, and `skill://<name>/<file>` is only the address clients see. When any catalog service publishes skill read actions, both endpoints declare `extensions: {"io.modelcontextprotocol/skills": {"directoryRead": true}}` and the `resources` capability, and add a line to their instructions telling agents to read a skill first. Without a library the methods answer "method not found" and nothing is declared.
+
+The hub tools stay. Most clients do not speak the extension yet, so the listing and `search_tools` are computed from the same approved, granted tools and never disagree. Sandbox scripts stay tools too; the spec does not cover running code.
+
+Two libraries that publish the same skill name: the first service by name wins, so one `skill://<name>` always means one skill.
+
+### Manifest
+
+`GET /skills/<name>/manifest` ([[services/amoeba-skills/src/api.rs#manifest]]) returns a skill's version, its frontmatter verbatim as JSON, and every file with its size and `sha256:<hex>` digest.
+
+The package maps it to the same `skill.<name>.read` operation as a read, so the per-skill grant covers it. Digests come from [[services/amoeba-skills/src/validate.rs#file_digest]], over the bytes a read returns. `?version=` pins a version, like a read.
+
+### Listing follows the grant
+
+`skills/list` returns one complete entry per skill whose read tool is approved and granted to the caller ([[src/routing/catalog_mcp.rs#may_call]]), with `uri`, verbatim `frontmatter` and every file as `{uri, digest, size}`.
+
+The gateway reads each manifest through the proxy as the caller, with the skill tool's pin attached, so roles, the grant, the approval and the request record apply to every fetch. A skill whose manifest cannot be read is left out of the listing, not the whole list. `resources` is always an array: Git-versioned skills always have stable digests, and some hosts refuse `"dynamic"`. `resources/list` names each readable `SKILL.md` from the tool index without waking the library. Listings carry a private 30 s cache hint.
+
+### Hidden skills look unknown
+
+`skills/get`, `resources/read` and `resources/directory/read` answer a skill the caller may not read exactly as one that does not exist: `-32602` "Unknown resource: <uri>".
+
+The grant is checked before anything is fetched, so a hidden skill is never read on the caller's behalf. Malformed URIs (a trailing slash, `..`, hidden segments, percent escapes) get the same answer.
+
+### New versions change digests
+
+`resources/read` always serves the live version, so a host holding an older entry sees the digest differ and refreshes with `skills/get`, as SEP-2640 prescribes.
+
+A publish also changes the skill tool's description hash, so the tool needs approval again before the skill is listed; while it waits, the skill is absent rather than stale.
+
+### Reads of SKILL.md are recorded
+
+Each `resources/read` of a `SKILL.md` adds a `skill.activated:<name>` event to the work ledger, with the service, the caller and the skill version as the reason, never the content.
+
+Supporting-file reads are not recorded. As everywhere in skills, the event means the skill was fetched, not that it ran.
+
+### Conformance check
+
+`conformance/skills/check_skills.py` is a Skills-capable client: it lists, gets and reads every file, verifies digests, sizes and frontmatter, and checks a hidden skill is absent and errors like an unknown one.
+
+`cargo test --test skills_mcp` runs it against both endpoints of an in-process gateway in front of a synthetic library; it can also be pointed at a real gateway with amoeba-skills installed.
+

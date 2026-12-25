@@ -388,3 +388,99 @@ async fn admins_can_export_the_repository() {
         .collect();
     assert!(names.iter().any(|n| n == "skills.git/HEAD"));
 }
+
+/// Publishes `body` as month-end-close (a revision when `base` is given)
+/// and returns the new version.
+async fn publish(app: &App, body: &str, base: Option<&str>) -> String {
+    let mut input = skill(body, "chat");
+    if let Some(base) = base {
+        input["base_version"] = json!(base);
+    }
+    let (_, created) = app
+        .call("POST", "/proposals", Some(ALICE), Some(input))
+        .await;
+    let id = created["proposal"]["id"].as_str().unwrap().to_string();
+    let (status, published) = app
+        .call(
+            "POST",
+            &format!("/proposals/{id}/publish"),
+            Some(ADMIN),
+            Some(json!({"runs":"chat"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{published}");
+    published["published"]["version"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+// @lat: [[skills#Skills over MCP#Manifest]]
+#[tokio::test]
+async fn the_manifest_lists_every_file_with_digest_and_size() {
+    let app = app();
+    let (status, _) = app
+        .call("GET", "/skills/month-end-close/manifest", Some(BOB), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "nothing published yet");
+    let v1 = publish(&app, "v1", None).await;
+
+    let (status, m1) = app
+        .call("GET", "/skills/month-end-close/manifest", Some(BOB), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{m1}");
+    assert_eq!(m1["version"], v1.as_str());
+    // Verbatim frontmatter, metadata included.
+    assert_eq!(m1["frontmatter"]["name"], "month-end-close");
+    assert_eq!(
+        m1["frontmatter"]["metadata"]["triggers"],
+        "close the books, tutup buku"
+    );
+    let files = m1["files"].as_array().unwrap();
+    assert_eq!(
+        files
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["SKILL.md", "references/checklist.md"]
+    );
+    // Digest and size match the bytes a read returns.
+    let (_, read) = app
+        .call(
+            "GET",
+            "/skills/month-end-close?file=references/checklist.md",
+            Some(BOB),
+            None,
+        )
+        .await;
+    let content = read["content"].as_str().unwrap();
+    use sha2::Digest;
+    let hex: String = sha2::Sha256::digest(content.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(files[1]["digest"], format!("sha256:{hex}"));
+    assert_eq!(files[1]["size"], content.len());
+
+    // A new version changes the digests; the old one stays readable by version.
+    let v2 = publish(&app, "v2", Some(&v1)).await;
+    let (_, m2) = app
+        .call("GET", "/skills/month-end-close/manifest", Some(BOB), None)
+        .await;
+    assert_eq!(m2["version"], v2.as_str());
+    assert_ne!(m2["files"][0]["digest"], m1["files"][0]["digest"]);
+    let (_, old) = app
+        .call(
+            "GET",
+            &format!("/skills/month-end-close/manifest?version={v1}"),
+            Some(BOB),
+            None,
+        )
+        .await;
+    assert_eq!(old["files"], m1["files"]);
+
+    let (status, _) = app
+        .call("GET", "/skills/month-end-close/manifest", None, None)
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}

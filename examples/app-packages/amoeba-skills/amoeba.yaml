@@ -52,6 +52,12 @@ operation_rules:
     match_type: path
     path: "skills/{name}"
     values: [GET]
+  # The same grant covers the skill's manifest (file sizes and digests),
+  # which the gateway reads to list the skill over the MCP Skills extension.
+  - operation: "skill.{name}.read"
+    match_type: path
+    path: "skills/{name}/manifest"
+    values: [GET]
   - operation: skill.propose
     match_type: path
     path: proposals
