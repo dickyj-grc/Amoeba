@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Deploying with agents
+
+- **Deploy to Amoeba skill.** `library/skills/deploy-to-amoeba/` teaches an agent the whole flow with amoeba-mcp: scaffold, write `amoeba.yaml` (interface, health request, cooldown, permission map), `check-app`, `deploy_service`, then keep `cooldown_seconds` only when the boot profile says scale-to-zero is appropriate. It is a plain Agent Skills folder for Claude Code, Codex and Cursor, with the manifest reference and three worked examples. `get_amoeba_help` now returns the skill's `references/help/` text, so both read one source.
+- **`amoeba-admin new-app <name> --kind mcp|http --lang python|node|rust`** writes `amoeba.yaml`, a `Dockerfile`, one `hello` tool (or `GET /hello`) and its test, then runs `check-app`. The templates (`library/templates/`) use only the standard library and pass `check-app` with no warnings.
+
 ### Observability
 
 - **`/metrics` for Prometheus.** A `[metrics]` table in `config.toml` serves `/metrics` on its own listener (`bind_addr`, default `127.0.0.1:9464`), behind `bearer_token`, which is required unless the address is loopback. It is off without the table. Numbers come from the request records the Activity page reads, but cover the whole gateway since it started, so totals differ from one organisation's page: `mcp_server_operation_duration_seconds{mcp_method_name, gen_ai_tool_name, outcome}` with OpenTelemetry's buckets (10 ms–300 s), `amoeba_requests_total{via, outcome, reason}` with outcome `success`, `tool_error`, `protocol_error`, `gateway_error` or `rejected`, `amoeba_wake_duration_seconds{service, result}`, `amoeba_apps_awake`, `amoeba_apps_installed`, `amoeba_ledger_queue_depth` and `amoeba_ledger_gaps_total`. No label carries a user, organisation, token or argument; a tool name is a label only when an admin approved that tool. `examples/observability/` has a Compose overlay with Prometheus, Grafana (one dashboard) and Jaeger.

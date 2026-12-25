@@ -173,6 +173,8 @@ A folder under `library/` needs an index entry whose `package` names it and whos
 
 A library compose app must name its file `compose.yaml`, the only one `build.rs` bundles. `--all` also reports duplicate ids and folders missing from the index.
 
+`library/skills/` and `library/templates/` hold agent skills and the [[deploy#New-app scaffold]] templates, not apps, so [[src/apps/check.rs#NON_APP_FOLDERS]] keeps them out of the folder-in-index rule.
+
 #### Warnings
 
 What a reviewer would ask about: an image with no tag or `:latest`, `sandbox.egress` without a `flow` block, and no `interface.try`.
@@ -254,3 +256,34 @@ An upgrade of the same app keeps them; another app taking the name, and uninstal
 
 Library apps that download models or packages keep them this way: libretranslate, whisper-asr, ollama and mcp-fetch (not backed up), and mcp-filesystem, whose served `/files` is backed up.
 
+## Deploy to Amoeba skill
+
+`library/skills/deploy-to-amoeba/` is an agent skill that chains amoeba-mcp's tools: scaffold, manifest, check-app, `deploy_service`, boot advice, cooldown.
+
+amoeba-mcp already builds and deploys (source, image or Dockerfile), reads build and runtime logs and measures the first boot ([[src/apps/deploy.rs#advise_boot]]); agents lacked the order to call them in and a starting point. The skill is a plain folder in the Agent Skills format (`SKILL.md` with `name` and `description` frontmatter, `references/`), so Claude Code, Codex and Cursor load it as is. It keeps deploys behind the deployer's scoped role (`mcp:<service>`) and asks the user before `deploy_service`. It sets `cooldown_seconds` only when the boot profile says scale-to-zero is appropriate.
+
+### Help topics
+
+amoeba-mcp's `get_amoeba_help` returns the files in the skill's `references/help/`, embedded at build time, so the skill and the tool read one source.
+
+[[src/bin/amoeba-mcp.rs#help_topic]] maps each topic (scale-to-zero, auth, permissions, secrets, resources, dockerfile-tips, overview) to one of those files with `include_str!`.
+
+### References stay in step
+
+`references/manifest.md` is a copy of `docs/manifest.md`, and a test fails when they differ, so the skill never describes an older manifest.
+
+The same test parses the `SKILL.md` frontmatter (name `deploy-to-amoeba`, a description of at most 1024 characters) and checks that the three worked examples and the help folder exist.
+
+## New-app scaffold
+
+`amoeba-admin new-app <name> --kind mcp|http --lang python|node|rust` writes a starter package, then runs check-app on it and exits 1 on errors.
+
+[[src/apps/scaffold.rs#render]] fills the templates in `library/templates/`: one shared `amoeba.yaml` per kind and a README, plus per language a `Dockerfile`, a server with one `hello` tool (`POST /mcp`, stateless JSON-RPC) or `GET /hello` route, `GET /healthz`, and a test. The templates are embedded with `include_str!`, so an installed `amoeba-admin` needs no checkout. They use only the standard library (Node built-ins; Rust with `serde_json`) and run as a non-root user. [[src/apps/scaffold.rs#validate_name]] takes lowercase letters, digits and single dashes, since the name is also the image tag and the `mcp:<name>` role. [[src/apps/scaffold.rs#write]] refuses a folder that has files.
+
+The manifest pins the image as `<name>:0.1.0`, permits `admin` and `mcp:<name>`, declares `flow: {}`, a 300 s cooldown and an `interface.try` request.
+
+### Every template passes check-app
+
+A test renders all six kind and language pairs, checks no placeholder is left, writes each to a folder and runs [[src/apps/check.rs#check_package]], which must report no errors and no warnings.
+
+CI also scaffolds each pair with the built `amoeba-admin` and runs the generated test (`python -m unittest`, `npm test`, `cargo test`) and `docker build`.

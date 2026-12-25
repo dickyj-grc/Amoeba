@@ -9,6 +9,7 @@
 //!   amoeba-admin restore <file|-> [--dir /etc/amoeba] [--passphrase-file <f> | --identity <keyfile>] [--force]
 //!   amoeba-admin doctor [--dir /etc/amoeba] [--no-docker]
 //!   amoeba-admin check-app <package-dir>... | --all [--root <repo>]
+//!   amoeba-admin new-app <name> --kind mcp|http --lang python|node|rust [--dir <path>] [--author <name>]
 //!   amoeba-admin upgrade <version> [--compose-dir /opt/amoeba] [options]
 //!   amoeba-admin upgrade --binary <new amoeba> --restart-cmd <cmd> [options]
 
@@ -30,6 +31,7 @@ fn main() -> ExitCode {
         Some("restore") => run_restore(&args[1..]),
         Some("doctor") => return run_doctor(&args[1..]),
         Some("check-app") => return run_check_app(&args[1..]),
+        Some("new-app") => return run_new_app(&args[1..]),
         Some("upgrade") => return run_upgrade(&args[1..]),
         _ => {
             print_usage();
@@ -56,6 +58,7 @@ fn print_usage() {
          \x20 amoeba-admin restore <file|-> [--dir /etc/amoeba] [--passphrase-file <f> | --identity <keyfile>] [--force]\n\
          \x20 amoeba-admin doctor [--dir /etc/amoeba] [--no-docker]\n\
          \x20 amoeba-admin check-app <package-dir>... | --all [--root <repo>]\n\
+         \x20 amoeba-admin new-app <name> --kind mcp|http --lang python|node|rust [--dir <path>] [--author <name>]\n\
          \x20 amoeba-admin upgrade <version> [--compose-dir /opt/amoeba] [--container amoeba] [options]\n\
          \x20 amoeba-admin upgrade --binary <new amoeba> --restart-cmd <cmd> [--stop-cmd <cmd>] [--installed /usr/local/bin/amoeba] [--env-file F] [--dir /etc/amoeba] [options]\n\
          \x20   options: [--backup-dir D] [--passphrase-file F | --recipient age1... --identity KEYFILE]\n\
@@ -403,6 +406,76 @@ fn write_private(path: &str, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("cannot write {path}: {e}"))?;
     file.write_all(bytes)
         .map_err(|e| format!("cannot write {path}: {e}"))
+}
+
+/// Scaffolds an app package, then checks it like `check-app` does.
+fn run_new_app(args: &[String]) -> ExitCode {
+    use amoeba::apps::scaffold::{Kind, Lang, render, validate_name, write};
+    let parsed = (|| -> Result<_, String> {
+        let (mut name, mut kind, mut lang, mut dir, mut author) = (None, None, None, None, None);
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--kind" => kind = Some(Kind::parse(&next_value(args, &mut i, "--kind")?)?),
+                "--lang" => lang = Some(Lang::parse(&next_value(args, &mut i, "--lang")?)?),
+                "--dir" => dir = Some(next_value(args, &mut i, "--dir")?),
+                "--author" => author = Some(next_value(args, &mut i, "--author")?),
+                other if other.starts_with("--") => return Err(format!("unknown flag {other}")),
+                other if name.is_none() => {
+                    name = Some(other.to_string());
+                    i += 1;
+                }
+                other => return Err(format!("unexpected argument {other}")),
+            }
+        }
+        let usage = "usage: amoeba-admin new-app <name> --kind mcp|http --lang python|node|rust [--dir <path>] [--author <name>]";
+        let name = name.ok_or(usage)?;
+        validate_name(&name)?;
+        let dir = std::path::PathBuf::from(dir.unwrap_or_else(|| name.clone()));
+        Ok((
+            name,
+            kind.ok_or(usage)?,
+            lang.ok_or(usage)?,
+            dir,
+            author.unwrap_or_else(|| "Your team".into()),
+        ))
+    })();
+    let (name, kind, lang, dir, author) = match parsed {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let files = render(&name, kind, lang, &author);
+    if let Err(e) = write(&dir, &files) {
+        eprintln!("error: {e}");
+        return ExitCode::FAILURE;
+    }
+    for (path, _) in &files {
+        println!("wrote  {}", dir.join(path).display());
+    }
+    let report = amoeba::apps::check::check_package(&dir);
+    for e in &report.errors {
+        println!("error  {e}");
+    }
+    for w in &report.warnings {
+        println!("warn   {w}");
+    }
+    println!(
+        "check-app: {} errors, {} warnings",
+        report.errors.len(),
+        report.warnings.len()
+    );
+    if report.errors.is_empty() {
+        println!(
+            "next: cd {} and run the tests, then deploy it with amoeba-mcp's deploy_service",
+            dir.display()
+        );
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 /// Checks app packages: `check-app library/<id>` or `check-app --all`.

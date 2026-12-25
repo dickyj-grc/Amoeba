@@ -1,0 +1,44 @@
+api_version: v1
+name: __APP_NAME__
+version: 0.1.0
+description: "__APP_NAME__: an MCP server with one hello tool. Describe what it does here."
+author: __AUTHOR__
+
+# Built from the Dockerfile in this folder. deploy_service (amoeba-mcp) builds
+# and tags the image itself; to install this package by hand, build it first
+# with: docker build -t __APP_NAME__:0.1.0 .
+app:
+  type: image
+  image: __APP_NAME__:0.1.0
+
+placement:
+  port: 8080
+  # Scale to zero after 5 idle minutes. Keep it only if deploy_service's boot
+  # advice says scale_to_zero is true; otherwise remove it so the app stays up.
+  cooldown_seconds: 300
+
+# Who may call it. mcp:__APP_NAME__ is the scoped role the gateway gives a
+# deployer token for this one app; add your own roles (analyst, ...) here.
+permissions:
+  read: [admin, mcp:__APP_NAME__]
+  add: [admin, mcp:__APP_NAME__]
+
+# The app opens no outbound connections and reads nothing from outside.
+flow: {}
+
+interface:
+  type: mcp
+  path: /mcp
+  summary: "MCP server with a hello tool (POST /mcp, JSON-RPC)."
+  # The console and check runs send this as the health request.
+  try:
+    method: POST
+    path: /mcp
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: initialize
+      params:
+        protocolVersion: "2025-06-18"
+        capabilities: {}
+        clientInfo: {name: amoeba-console, version: "1"}

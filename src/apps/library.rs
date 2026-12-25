@@ -305,7 +305,10 @@ mod tests {
         // Every package folder under library/ is listed.
         let dir = format!("{}/library", env!("CARGO_MANIFEST_DIR"));
         for folder in std::fs::read_dir(dir).unwrap().flatten() {
-            if folder.path().is_dir() {
+            let name = folder.file_name().to_string_lossy().into_owned();
+            if folder.path().is_dir()
+                && !crate::apps::check::NON_APP_FOLDERS.contains(&name.as_str())
+            {
                 let package = format!("library/{}", folder.file_name().to_string_lossy());
                 assert!(
                     index.iter().any(|e| e.package == package),

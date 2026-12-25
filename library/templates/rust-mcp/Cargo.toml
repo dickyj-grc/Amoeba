@@ -1,0 +1,11 @@
+[package]
+name = "__APP_NAME__"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde_json = "1"
+
+[profile.release]
+strip = true
