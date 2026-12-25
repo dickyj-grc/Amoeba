@@ -30,6 +30,20 @@ pub struct Binding {
     source_fingerprint: String,
 }
 
+impl Binding {
+    /// The skill a `skill.<name>.read` action on `GET skills/<name>` reads:
+    /// the action amoeba-skills publishes for each live skill
+    /// ([`crate::routing::skills_mcp`]).
+    pub(crate) fn skill_name(&self) -> Option<&str> {
+        let name = self
+            .operation
+            .strip_prefix("skill.")?
+            .strip_suffix(".read")?;
+        (self.method == "GET" && self.path == format!("skills/{name}") && identifier(name))
+            .then_some(name)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct BoundCall {
     pub(crate) name: String,

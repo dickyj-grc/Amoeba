@@ -106,6 +106,21 @@ pub fn is_safe_path(path: &str) -> bool {
     })
 }
 
+/// The `SKILL.md` frontmatter as JSON, verbatim: every field the author
+/// wrote, as the MCP Skills extension (SEP-2640) requires of a listing.
+pub fn frontmatter_json(text: &str) -> Option<serde_json::Value> {
+    let value: serde_yaml::Value = serde_yaml::from_str(frontmatter(text)?).ok()?;
+    let json = serde_json::to_value(value).ok()?;
+    json.is_object().then_some(json)
+}
+
+/// `sha256:<64 hex>` of a file's raw bytes, the digest format of SEP-2640.
+pub fn file_digest(content: &str) -> String {
+    let digest = Sha256::digest(content.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("sha256:{hex}")
+}
+
 /// Splits the YAML frontmatter from a `SKILL.md`.
 fn frontmatter(text: &str) -> Option<&str> {
     let rest = text

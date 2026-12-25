@@ -22,6 +22,7 @@ use crate::routing::mcp_protocol::{
 use crate::routing::proxy::{APP_RESTARTING, COLD_START_PENDING, proxy_handler};
 use crate::routing::ratelimit;
 use crate::routing::resource_metadata::WELL_KNOWN_PREFIX;
+use crate::routing::skills_mcp;
 use crate::state::AppState;
 use axum::{
     Json,
@@ -49,6 +50,12 @@ const INSTRUCTIONS: &str = "Use search_tools to find a tool across all apps on t
 /// change only with a new gateway version, so any cache may keep them.
 const STATIC_CACHE: Cache = Cache {
     ttl: std::time::Duration::from_secs(60 * 60),
+    public: true,
+};
+/// Discovery is the same for every caller but changes when a skill library
+/// is installed or removed (the Skills extension), so it is kept briefly.
+const DISCOVER_CACHE: Cache = Cache {
+    ttl: std::time::Duration::from_secs(5 * 60),
     public: true,
 };
 const MAX_BODY: usize = 10 * 1024 * 1024;
@@ -242,17 +249,20 @@ pub async fn handle(
     let result = match method {
         "server/discover" => Ok(ctx.complete(
             &SERVER,
-            SERVER.discover(capabilities(), Some(INSTRUCTIONS)),
-            Some(STATIC_CACHE),
+            SERVER.discover(
+                capabilities(&state),
+                skills_mcp::instructions(&state, Some(INSTRUCTIONS)).as_deref(),
+            ),
+            Some(DISCOVER_CACHE),
         )),
         // Handshake methods exist only before 2026-07-28.
         "initialize" if !ctx.is_modern() => Ok(json!({
             "protocolVersion": SERVER.initialize_version(
                 params.get("protocolVersion").and_then(Value::as_str)
             ),
-            "capabilities": capabilities(),
+            "capabilities": capabilities(&state),
             "serverInfo": SERVER.info(),
-            "instructions": INSTRUCTIONS
+            "instructions": skills_mcp::instructions(&state, Some(INSTRUCTIONS))
         })),
         "ping" if !ctx.is_modern() => Ok(json!({})),
         "tools/list" => Ok(ctx.complete(
@@ -325,7 +335,10 @@ pub async fn handle(
                 }
             }
         }
-        _ => Err(RpcError::method_not_found(&ctx, method)),
+        // The MCP Skills extension, when a skill library is installed.
+        other => skills_mcp::handle(&state, &ctx, &SERVER, &claims, other, &params)
+            .await
+            .unwrap_or_else(|| Err(RpcError::method_not_found(&ctx, method))),
     };
     let mut response = match result {
         Ok(value) => mcp_protocol::result_response(&id, value),
@@ -390,8 +403,10 @@ fn hub_tools_for(state: &AppState) -> Value {
     tools
 }
 
-fn capabilities() -> Value {
-    json!({"tools": {"listChanged": false}})
+fn capabilities(state: &AppState) -> Value {
+    let mut capabilities = json!({"tools": {"listChanged": false}});
+    skills_mcp::add_capabilities(state, &mut capabilities);
+    capabilities
 }
 
 fn search_tools(state: &AppState, claims: &Claims, args: &Value) -> Value {

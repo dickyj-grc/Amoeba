@@ -20,6 +20,7 @@
 
 ### Skills
 
+- **Skills over MCP (SEP-2640).** With amoeba-skills installed, `/mcp` and `/mcp/hub` declare the `io.modelcontextprotocol/skills` extension (with `directoryRead`) and the `resources` capability, and serve `skills/list`, `skills/get`, `resources/read` and `resources/directory/read` for `skill://<name>/<file>`. A caller sees only the skills granted to their roles, the same set `search_tools` finds; each entry has the verbatim frontmatter and every file's SHA-256 digest and size, and a skill without a grant errors exactly like an unknown one. Each `SKILL.md` read is a `skill.activated:<name>` ledger event (name and version, no content). New in amoeba-skills: `GET /skills/<name>/manifest`, covered by the same per-skill grant through a new package rule. `conformance/skills/check_skills.py` checks a gateway as a Skills-capable client.
 - New installable skills service, `amoeba-skills` (`services/amoeba-skills/`, package `examples/app-packages/amoeba-skills`): a company skill library in a Git repository Amoeba creates, with drafts, admin review, publish with a confirmed type, reject, archive, rollback, reading by version and export. Each published skill is its own access-catalog action and hub tool, so it is granted per role and the ledger names the skill fetched (AMOEBA-18).
 
 ### Hub
