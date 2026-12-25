@@ -22,7 +22,7 @@ bearer_token = "..."           # required beyond loopback; at least 16 character
 
 The gateway reads these variables only when it has no `config.toml`. If yours has one, they are ignored and `/metrics` stays off: put the table in that file instead, with `bind_addr = "0.0.0.0:9464"` and the value of `AMOEBA_METRICS_TOKEN` as `bearer_token`.
 
-The metrics port is not published, and Prometheus reaches it on `amoeba-net` with the token. The token stops other containers from scraping the gateway, but it does not protect Prometheus: in this example Prometheus has no login, so any container on `amoeba-net` can query the same metrics at `prometheus:9090`. Apps installed from a package get a network of their own; services written by hand into `services.json`, and apps installed before Amoeba isolated them, share `amoeba-net`. Run only containers you trust on it.
+Prometheus has no login, so it runs on a network of its own, `observability`, which only the gateway and Grafana join: containers on `amoeba-net` cannot reach it directly. Keep app containers off that network, and change Grafana's default password on first start: Grafana is also on `amoeba-net`, and anyone who signs in to it can query Prometheus. The metrics port is not published, but it listens on every network the gateway joins; the token stops other containers from scraping it.
 
 | Metric | Labels |
 | --- | --- |

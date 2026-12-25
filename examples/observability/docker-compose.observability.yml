@@ -9,13 +9,19 @@
 # http://localhost:9090, Jaeger on http://localhost:16686; all three listen
 # on 127.0.0.1 only. Jaeger is ready for traces (OTLP on 4317/4318 inside
 # the network); Amoeba does not export traces yet.
+#
+# Prometheus has no login, so it is on a network of its own that only the
+# orchestrator and Grafana join: containers on amoeba-net cannot reach it.
 services:
   orchestrator:
     environment:
-      # /metrics on its own port, reachable inside amoeba-net only (not
-      # published); the token keeps app containers on that network out.
+      # /metrics on its own port, not published. The listener is on every
+      # network the orchestrator joins; the token keeps app containers out.
       - AMOEBA_METRICS_BIND_ADDR=0.0.0.0:9464
       - AMOEBA_METRICS_BEARER_TOKEN=${AMOEBA_METRICS_TOKEN:?set AMOEBA_METRICS_TOKEN in your .env file}
+    networks:
+      - amoeba-net
+      - observability
 
   prometheus:
     image: prom/prometheus:v3.5.0
@@ -33,7 +39,7 @@ services:
     ports:
       - "127.0.0.1:9090:9090"
     networks:
-      - amoeba-net
+      - observability
 
   grafana:
     image: grafana/grafana:12.1.0
@@ -51,6 +57,7 @@ services:
       - prometheus
     networks:
       - amoeba-net
+      - observability
 
   jaeger:
     image: jaegertracing/jaeger:2.9.0
@@ -60,6 +67,10 @@ services:
       - "127.0.0.1:16686:16686"
     networks:
       - amoeba-net
+
+networks:
+  observability:
+    driver: bridge
 
 configs:
   prometheus_token:
