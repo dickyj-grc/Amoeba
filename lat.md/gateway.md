@@ -292,7 +292,7 @@ The totals are not the Activity page's: `/metrics` covers the whole gateway, so 
 
 The wake metric can miss a wake or its end. If the caller that began a wake disconnects while waiting, the app still starts but no sample is recorded, not even by requests that joined it. After `pending`, how the wake ended is not recorded. The ledger, when on, notes both from the start itself ([[ledger#Application lifecycle events#Wakes]]).
 
-`examples/observability/` adds Prometheus, Grafana with one dashboard, and Jaeger to the Compose stack.
+`examples/observability/` adds Prometheus, Grafana with one dashboard, and Jaeger to the Compose stack. Prometheus has no login, so it is on a network only the gateway and Grafana join.
 
 ### Off unless configured
 
