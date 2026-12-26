@@ -4,6 +4,8 @@
 //!   in an app data folder with `backup: true`. Created on first start.
 //! - `SKILLS_SEED_DIR`: starter skills, published when the repository is
 //!   created (default `/seed`, if it exists). Never read again after that.
+//! - `SKILLS_RUN_LOG`: run records of sandboxed scripts (default
+//!   `runs.jsonl` next to the repository).
 //! - `PORT` (default 8080).
 //! - `AMOEBA_IDENTITY_PUBLIC_KEY` and `AMOEBA_SERVICE_NAME`: set by Amoeba.
 //!   With both, callers must present a gateway-signed `x-amoeba-identity`.
@@ -61,7 +63,25 @@ async fn run() -> Result<(), String> {
             None
         }
     };
-    let svc = Service::new(Arc::new(store), identity_key, Some(repo));
+    // Every sandboxed run gets a record here, next to the repository.
+    let runs_path = env("SKILLS_RUN_LOG").map(PathBuf::from).unwrap_or_else(|| {
+        repo.parent()
+            .unwrap_or(std::path::Path::new("/data"))
+            .join("runs.jsonl")
+    });
+    let runs = amoeba_skills::run::RunLog::open(&runs_path)
+        .map_err(|e| format!("opening {}: {e}", runs_path.display()))?;
+    // The per-run container lives in the gateway, which this service never
+    // reaches with a Docker socket. Until it exists, sandbox skills cannot
+    // be published or run.
+    info!("no sandbox runner: sandbox skills are refused");
+    let svc = Service::sandboxed(
+        Arc::new(store),
+        identity_key,
+        Some(repo),
+        None,
+        Some(Arc::new(runs)),
+    );
     let port = env("PORT").unwrap_or_else(|| "8080".into());
     let addr = format!("0.0.0.0:{port}");
     let listener = tokio::net::TcpListener::bind(&addr)

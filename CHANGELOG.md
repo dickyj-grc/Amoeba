@@ -22,6 +22,8 @@
 
 - New installable skills service, `amoeba-skills` (`services/amoeba-skills/`, package `examples/app-packages/amoeba-skills`): a company skill library in a Git repository Amoeba creates, with drafts, admin review, publish with a confirmed type, reject, archive, rollback, reading by version and export. Each published skill is its own access-catalog action and hub tool, so it is granted per role and the ledger names the skill fetched (AMOEBA-18).
 
+- Sandbox skills, service side (AMOEBA-20): admins approve each script's runtime, input schema and limits; each script is its own hub tool; runs take JSON input only and every run gets one record with its outcome, never its input or output. Running needs the gateway's per-run container, not built yet, so sandbox skills are still refused.
+
 ### Hub
 
 - `search_tools` ignores stop words such as "the" and "for" (English and Indonesian) and weighs rare words more, so the right tool ranks higher.

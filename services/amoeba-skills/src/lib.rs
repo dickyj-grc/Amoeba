@@ -17,6 +17,7 @@
 
 mod api;
 mod catalog;
+pub mod run;
 pub mod store;
 pub mod validate;
 
@@ -210,6 +211,9 @@ pub struct Service {
     identity_key: Option<IdentityKey>,
     /// The repository folder, for exports.
     repo_path: Option<std::path::PathBuf>,
+    /// Runs sandboxed scripts; none until the gateway offers isolation.
+    runner: Option<Arc<dyn run::Runner>>,
+    runs: Option<Arc<run::RunLog>>,
 }
 
 impl Service {
@@ -218,10 +222,24 @@ impl Service {
         identity_key: Option<IdentityKey>,
         repo_path: Option<std::path::PathBuf>,
     ) -> Arc<Self> {
+        Self::sandboxed(store, identity_key, repo_path, None, None)
+    }
+
+    /// A service that can also run sandboxed scripts through `runner`,
+    /// recording each run in `runs`.
+    pub fn sandboxed(
+        store: Arc<dyn SkillStore>,
+        identity_key: Option<IdentityKey>,
+        repo_path: Option<std::path::PathBuf>,
+        runner: Option<Arc<dyn run::Runner>>,
+        runs: Option<Arc<run::RunLog>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             store,
             identity_key,
             repo_path,
+            runner,
+            runs,
         })
     }
 
@@ -253,5 +271,7 @@ pub fn router(svc: Arc<Service>) -> Router {
         .route("/proposals/:id/publish", post(api::publish))
         .route("/proposals/:id/reject", post(api::reject))
         .route("/export", get(api::export))
+        .route("/skills/:name/run/:action", post(api::run_script))
+        .route("/runs", get(api::runs))
         .with_state(svc)
 }
