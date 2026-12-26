@@ -22,6 +22,7 @@ use crate::routing::mcp_protocol::{
 };
 use crate::routing::operation::authorize;
 use crate::routing::proxy::proxy_handler;
+use crate::routing::skills_mcp;
 use crate::state::AppState;
 use axum::{
     body::Body,
@@ -72,8 +73,10 @@ const LIST_CACHE: Cache = Cache {
     ttl: LIST_TTL,
     public: false,
 };
+/// Discovery changes when a skill library is installed or removed (the
+/// Skills extension), so it is kept for minutes, not an hour.
 const DISCOVER_CACHE: Cache = Cache {
-    ttl: Duration::from_secs(60 * 60),
+    ttl: Duration::from_secs(5 * 60),
     public: true,
 };
 
@@ -284,16 +287,25 @@ async fn dispatch(
     match method {
         "server/discover" => Ok(ctx.complete(
             &SERVER,
-            SERVER.discover(capabilities(), None),
+            SERVER.discover(
+                capabilities(state),
+                skills_mcp::instructions(state, None).as_deref(),
+            ),
             Some(DISCOVER_CACHE),
         )),
-        "initialize" if !ctx.is_modern() => Ok(json!({
-            "protocolVersion": SERVER.initialize_version(
-                params.get("protocolVersion").and_then(Value::as_str)
-            ),
-            "capabilities": capabilities(),
-            "serverInfo": SERVER.info()
-        })),
+        "initialize" if !ctx.is_modern() => {
+            let mut result = json!({
+                "protocolVersion": SERVER.initialize_version(
+                    params.get("protocolVersion").and_then(Value::as_str)
+                ),
+                "capabilities": capabilities(state),
+                "serverInfo": SERVER.info()
+            });
+            if let Some(text) = skills_mcp::instructions(state, None) {
+                result["instructions"] = json!(text);
+            }
+            Ok(result)
+        }
         "ping" if !ctx.is_modern() => Ok(json!({})),
         "tools/list" => list_tools(state.clone(), claims, auth)
             .await
@@ -319,12 +331,17 @@ async fn dispatch(
                 .await
                 .map(|result| ctx.complete(&SERVER, result, None))
         }
-        _ => Err(RpcError::method_not_found(ctx, method)),
+        // The MCP Skills extension, when a skill library is installed.
+        other => skills_mcp::handle(state, ctx, &SERVER, claims, other, &params)
+            .await
+            .unwrap_or_else(|| Err(RpcError::method_not_found(ctx, method))),
     }
 }
 
-fn capabilities() -> Value {
-    json!({ "tools": { "listChanged": false } })
+fn capabilities(state: &AppState) -> Value {
+    let mut capabilities = json!({ "tools": { "listChanged": false } });
+    skills_mcp::add_capabilities(state, &mut capabilities);
+    capabilities
 }
 
 /// The spec allows GET only when the server streams messages of its own.

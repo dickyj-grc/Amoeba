@@ -82,6 +82,12 @@ The expected failures are listed, with reasons, in [`conformance/baseline-2026-0
 
 The multi round-trip plumbing (building an `InputRequiredResult`, checking the client declared the capability, sealing and verifying `requestState`) is in `src/routing/mcp_protocol.rs`; `src/routing/confirm.rs` uses it to confirm risky calls.
 
+## MCP extensions
+
+| Extension | Endpoints | Status |
+|---|---|---|
+| Skills, `io.modelcontextprotocol/skills` ([SEP-2640](https://modelcontextprotocol.io/seps/2640-skills-extension)) | `/mcp`, `/mcp/hub` | Declared, with `directoryRead`, when the [amoeba-skills](../examples/app-packages/amoeba-skills) library is installed. `skills/list` and `skills/get` return only the skills the caller's roles may read, as `skill://<name>/<file>` with SHA-256 digests and sizes; `resources/read` and `resources/directory/read` serve the files. A skill without a grant errors exactly like one that does not exist. `conformance/skills/check_skills.py` checks a gateway, and `cargo test --test skills_mcp` runs it in CI. |
+
 ## AI clients
 
 "Documented" means this repository explains how to connect that client. "Tested" means a test in this repository exercises that client's behavior; these are simulations, not runs of the real client.
