@@ -11,7 +11,7 @@ name = "amoeba-db"
 path = "src/main.rs"
 
 [dependencies]
-axum = "0.7"
+axum = "0.8"
 tokio = { version = "1.38", features = ["macros", "rt-multi-thread", "signal", "time", "fs"] }
 tokio-postgres = "0.7"
 deadpool-postgres = "0.14"
