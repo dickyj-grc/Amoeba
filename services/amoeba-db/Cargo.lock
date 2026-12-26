@@ -16,7 +16,7 @@ name = "amoeba-db"
 version = "0.2.2"
 dependencies = [
  "axum",
- "base64 0.23.1",
+ "base64",
  "deadpool-postgres",
  "ed25519-dalek",
  "http-body-util",
@@ -113,12 +113,6 @@ name = "base16ct"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
-
-[[package]]
-name = "base64"
-version = "0.22.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "base64"
@@ -630,7 +624,7 @@ version = "12.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f347a975eb5fa8f5c4eadce6c1152c11c326cf32cf839fb64ff12d5cb8f4ce8b"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "ed25519-dalek",
  "getrandom",
  "hmac",
@@ -887,7 +881,7 @@ version = "0.6.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66fa7b6325c7a79f4910bff926c57c858fd5fcd64ce0d8e8da19ab0719466ce0"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "byteorder",
  "bytes",
  "fallible-iterator",
