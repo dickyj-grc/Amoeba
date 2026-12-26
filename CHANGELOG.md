@@ -22,6 +22,8 @@
 
 - New installable skills service, `amoeba-skills` (`services/amoeba-skills/`, package `examples/app-packages/amoeba-skills`): a company skill library in a Git repository Amoeba creates, with drafts, admin review, publish with a confirmed type, reject, archive, rollback, reading by version and export. Each published skill is its own access-catalog action and hub tool, so it is granted per role and the ledger names the skill fetched (AMOEBA-18).
 
+- Import skills from other Git repos (AMOEBA-19): preview a repo, pick skills and confirm each type, then sync and publish updates when you choose. Copies are exact and pinned to a commit; third-party updates are never published automatically, and a rolled-back skill stays held. HTTPS only, no internal hosts, tokens only as app secrets.
+
 ### Hub
 
 - `search_tools` ignores stop words such as "the" and "for" (English and Indonesian) and weighs rare words more, so the right tool ranks higher.

@@ -16,10 +16,20 @@ use std::sync::Arc;
 /// mobile can tell the user it will not work there.
 pub const WORKSPACE_PREFIX: &str = "Needs a local project folder and terminal. ";
 
-pub fn description(description: &str, triggers: &[String], runs: Runs, hash: &str) -> String {
+pub fn description(
+    description: &str,
+    triggers: &[String],
+    runs: Runs,
+    note: Option<&str>,
+    hash: &str,
+) -> String {
     let mut text = String::new();
     if runs == Runs::Workspace {
         text.push_str(WORKSPACE_PREFIX);
+    }
+    if let Some(note) = note {
+        text.push_str(note);
+        text.push(' ');
     }
     text.push_str(description.trim());
     if !triggers.is_empty() {
@@ -53,14 +63,14 @@ pub async fn get(
         .iter()
         .map(|skill| {
             json!({
-                "id": skill.name,
+                "id": skill.id,
                 "label": skill.name,
                 "actions": [{
                     "id": "read",
-                    "operation": format!("skill.{}.read", skill.name),
+                    "operation": format!("skill.{}.read", skill.id),
                     "kind": "read",
-                    "description": description(&skill.description, &skill.triggers, skill.runs, &skill.hash),
-                    "match": { "path": format!("skills/{}", skill.name), "methods": ["GET"] },
+                    "description": description(&skill.description, &skill.triggers, skill.runs, skill.note.as_deref(), &skill.hash),
+                    "match": { "path": skill.route, "methods": ["GET"] },
                     "input": {
                         "type": "object",
                         "properties": {
@@ -115,12 +125,21 @@ mod tests {
             "Review a PR",
             &["tinjau kode".into()],
             Runs::Workspace,
+            None,
             "ab12",
         );
         assert!(d.starts_with(WORKSPACE_PREFIX));
         assert!(d.ends_with("[sha256:ab12]"));
         assert!(d.contains("tinjau kode"));
-        let d = description("Tone", &[], Runs::Chat, "cd34");
+        let d = description("Tone", &[], Runs::Chat, None, "cd34");
         assert_eq!(d, "Tone [sha256:cd34]");
+        let d = description(
+            "TDD",
+            &[],
+            Runs::Chat,
+            Some("Use only when the user asks for it."),
+            "ef",
+        );
+        assert!(d.starts_with("Use only when the user asks for it. TDD"));
     }
 }
