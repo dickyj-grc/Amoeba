@@ -13,6 +13,7 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[users]] — Managing users and roles from the console: listing, what each can reach, and the rules that prevent lockout.
 - [[security]] — Shared safeguards, such as the URL guard for fetching URLs others chose.
 - [[security-classes]] — Attack classes on MCP gateways (SSRF, tool poisoning, OverReach and more): the incident, Amoeba's defence, what is left open, one test each.
+- [[skills]] — The skills service: a company's SKILL.md library in Git with proposals, admin review, versioned reads and one hub tool per skill.
 - [[database]] — The database service: approved tables and queries over PostgreSQL with per-role column masking, guardrails and MCP tools.
 - [[ops]] — Running a gateway for real: encrypted backup and restore of its state, and `amoeba-admin doctor`.
 - [[ledger]] — an optional append-only SQLite record of hub tool calls (SQLite only), grouped into works, with gaps, coverage, file protection and schema versioning.

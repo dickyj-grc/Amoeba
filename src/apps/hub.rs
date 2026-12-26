@@ -191,10 +191,28 @@ fn words(s: &str) -> Vec<String> {
         .collect()
 }
 
-fn score(query: &[String], service: &str, tool: &IndexedTool) -> u32 {
-    if query.is_empty() {
-        return 1;
-    }
+/// Words that carry no meaning in a search, in English and Indonesian.
+const STOP_WORDS: &[&str] = &[
+    "a", "an", "and", "the", "for", "to", "of", "in", "on", "at", "by", "with", "or", "is", "it",
+    "my", "me", "i", "this", "that", "from", "please", "how", "yang", "di", "ke", "dan", "untuk",
+    "dari", "ini", "itu", "dengan", "saya", "tolong",
+];
+
+/// The query's meaningful words. If every word is a stop word, keep them,
+/// so a search for "to" still finds something.
+fn query_words(query: &str) -> Vec<String> {
+    let all = words(query);
+    let kept: Vec<String> = all
+        .iter()
+        .filter(|w| !STOP_WORDS.contains(&w.as_str()))
+        .cloned()
+        .collect();
+    if kept.is_empty() { all } else { kept }
+}
+
+/// How well each query word matches one tool, by field: name, title,
+/// description, then service name.
+fn word_scores(query: &[String], service: &str, tool: &IndexedTool) -> Vec<u32> {
     let name = words(&tool.name.replace('_', " "));
     let title = words(tool.title.as_deref().unwrap_or_default());
     let description = words(&tool.description);
@@ -211,23 +229,43 @@ fn score(query: &[String], service: &str, tool: &IndexedTool) -> u32 {
             0
         }
     };
-    let mut total = 0;
-    let mut matched = 0;
-    for q in query {
-        let s = field(&name, q, 6, 4)
-            + field(&title, q, 4, 2)
-            + field(&description, q, 2, 1)
-            + field(&service_words, q, 2, 1);
-        if s > 0 {
-            matched += 1;
-        }
-        total += s;
+    query
+        .iter()
+        .map(|q| {
+            field(&name, q, 6, 4)
+                + field(&title, q, 4, 2)
+                + field(&description, q, 2, 1)
+                + field(&service_words, q, 2, 1)
+        })
+        .collect()
+}
+
+/// BM25-style weight of a query word: rare words count for more than
+/// words that match most of the tools the caller can see.
+fn idf(matching: usize, total: usize) -> f64 {
+    let (n, df) = (total as f64, matching as f64);
+    (1.0 + (n - df + 0.5) / (df + 0.5)).ln()
+}
+
+/// A tool's score from its per-word matches and the word weights. Tools
+/// that match every word come first.
+fn score(per_word: &[u32], weights: &[f64]) -> u32 {
+    if per_word.is_empty() {
+        return 1;
     }
-    // Tools that match every word come first.
-    if matched == query.len() {
-        total += 5;
+    let matched = per_word.iter().filter(|s| **s > 0).count();
+    if matched == 0 {
+        return 0;
     }
-    if matched == 0 { 0 } else { total }
+    let mut total: f64 = per_word
+        .iter()
+        .zip(weights)
+        .map(|(s, w)| f64::from(*s) * w)
+        .sum();
+    if matched == per_word.len() {
+        total += 5.0;
+    }
+    ((total * 10.0).round() as u32).max(1)
 }
 
 /// Searches the index for tools the caller may call, best match first,
@@ -240,8 +278,8 @@ pub fn search(
     query: &str,
     limit: usize,
 ) -> Vec<SearchHit> {
-    let query = words(query);
-    let mut hits: Vec<SearchHit> = Vec::new();
+    let query = query_words(query);
+    let mut candidates: Vec<(SearchHit, Vec<u32>)> = Vec::new();
     for (service_name, tools) in index {
         let Some(service) = catalog.services.get(service_name) else {
             continue;
@@ -265,21 +303,36 @@ pub fn search(
             if !allowed {
                 continue;
             }
-            let s = score(&query, service_name, tool);
-            if s == 0 {
-                continue;
-            }
-            hits.push(SearchHit {
-                service: service_name.clone(),
-                tool: tool.name.clone(),
-                title: tool.title.clone(),
-                description: tool.description.clone(),
-                input_schema: tool.input_schema.clone(),
-                awake: awake.get(service_name).copied().unwrap_or(false),
-                score: s,
-            });
+            let per_word = word_scores(&query, service_name, tool);
+            candidates.push((
+                SearchHit {
+                    service: service_name.clone(),
+                    tool: tool.name.clone(),
+                    title: tool.title.clone(),
+                    description: tool.description.clone(),
+                    input_schema: tool.input_schema.clone(),
+                    awake: awake.get(service_name).copied().unwrap_or(false),
+                    score: 0,
+                },
+                per_word,
+            ));
         }
     }
+    // Weights come from the tools this caller may call, so roles never
+    // change another caller's ranking.
+    let weights: Vec<f64> = (0..query.len())
+        .map(|i| {
+            let matching = candidates.iter().filter(|(_, p)| p[i] > 0).count();
+            idf(matching, candidates.len())
+        })
+        .collect();
+    let mut hits: Vec<SearchHit> = candidates
+        .into_iter()
+        .filter_map(|(mut hit, per_word)| {
+            hit.score = score(&per_word, &weights);
+            (hit.score > 0).then_some(hit)
+        })
+        .collect();
     hits.sort_by(|a, b| {
         b.score
             .cmp(&a.score)
@@ -412,6 +465,45 @@ mod tests {
             hits.iter().map(|h| h.tool.as_str()).collect::<Vec<_>>(),
             ["delete_invoice"]
         );
+    }
+
+    // @lat: [[gateway#Zero-idle tool hub#Search weighs rare words]]
+    #[test]
+    fn search_ignores_stop_words_and_weighs_rare_words() {
+        let index = ToolIndex::in_memory();
+        let tools = vec![
+            json!({"name":"customer_list","description":"List customers","inputSchema":{"type":"object"}}),
+            json!({"name":"customer_notes","description":"Customer notes","inputSchema":{"type":"object"}}),
+            json!({"name":"overdue_report","description":"Overdue loans report for the branch","inputSchema":{"type":"object"}}),
+        ];
+        index.update("finance-db", &tools);
+        let mut catalog = catalog();
+        let pins = catalog
+            .services
+            .get_mut("finance-db")
+            .unwrap()
+            .tools
+            .as_mut()
+            .unwrap();
+        for d in &tools {
+            pins.approved
+                .insert(d["name"].as_str().unwrap().into(), fingerprint(d));
+        }
+        let snapshot = index.snapshot();
+        let awake = HashMap::new();
+        let admin = claims(&["admin"]);
+        let names = |query: &str| -> Vec<String> {
+            search(&snapshot, &catalog, &admin, &awake, query, 10)
+                .into_iter()
+                .map(|h| h.tool)
+                .collect()
+        };
+        // "for" and "the" match nothing on their own.
+        assert_eq!(names("the list for"), ["customer_list"]);
+        // "overdue" is rarer than "customer", so its best match comes first.
+        assert_eq!(names("customer overdue")[0], "overdue_report");
+        // A query of only stop words still searches.
+        assert_eq!(names("for"), ["overdue_report"]);
     }
 
     #[test]
