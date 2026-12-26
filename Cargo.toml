@@ -74,5 +74,5 @@ metrics-exporter-prometheus = { version = "0.19", default-features = false }
 ledger-test-hooks = []
 
 [dev-dependencies]
-tokio-tungstenite = "0.24"
+tokio-tungstenite = "0.30"
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
