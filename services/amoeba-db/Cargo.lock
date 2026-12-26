@@ -16,7 +16,7 @@ name = "amoeba-db"
 version = "0.2.2"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "deadpool-postgres",
  "ed25519-dalek 2.2.0",
  "http-body-util",
