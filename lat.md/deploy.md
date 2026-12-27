@@ -286,4 +286,4 @@ The manifest pins the image as `<name>:0.1.0`, permits `admin` and `mcp:<name>`,
 
 A test renders all six kind and language pairs, checks no placeholder is left, writes each to a folder and runs [[src/apps/check.rs#check_package]], which must report no errors and no warnings.
 
-CI also scaffolds each pair with the built `amoeba-admin` and runs the generated test (`python -m unittest`, `npm test`, `cargo test`) and `docker build`.
+`.github/workflows/app-templates.yml` also scaffolds each pair with the built `amoeba-admin`, runs the generated test (`python -m unittest`, `npm test`, `cargo test`), builds the `Dockerfile`, and checks the image answers `GET /healthz`. It runs on pushes to `main` and on pull requests that touch the templates or the scaffold code.
