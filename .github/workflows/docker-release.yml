@@ -1,8 +1,8 @@
 name: Build and Push Docker Image
 
-# Multi-arch images for the gateway (amoeba), the MCP server (amoeba-mcp) and
-# the database service (amoeba-db). Each platform builds natively on its own
-# runner (no QEMU: emulated Rust builds take far too long) and is pushed by
+# Multi-arch images for the gateway (amoeba), the MCP server (amoeba-mcp), the
+# database service (amoeba-db) and the skill library (amoeba-skills). Each
+# platform builds natively on its own runner (no QEMU: emulated Rust builds take far too long) and is pushed by
 # digest; the merge job then tags one manifest list per image and signs it
 # with cosign (keyless, GitHub OIDC). See lat.md/release.md.
 
@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [ amoeba, amoeba-mcp, amoeba-db ]
+        image: [ amoeba, amoeba-mcp, amoeba-db, amoeba-skills ]
         platform: [ linux/amd64, linux/arm64 ]
         include:
           - platform: linux/amd64
@@ -52,6 +52,10 @@ jobs:
             suffix: -db
             context: services/amoeba-db
             dockerfile: services/amoeba-db/Dockerfile
+          - image: amoeba-skills
+            suffix: -skills
+            context: services/amoeba-skills
+            dockerfile: services/amoeba-skills/Dockerfile
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -131,6 +135,8 @@ jobs:
             suffix: -mcp
           - image: amoeba-db
             suffix: -db
+          - image: amoeba-skills
+            suffix: -skills
     steps:
       - name: Image name
         env:
