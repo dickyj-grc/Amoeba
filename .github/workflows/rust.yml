@@ -1,10 +1,20 @@
 name: Rust
 
+# fmt, clippy and tests for the gateway and each service crate. Pull
+# requests into any branch run it, so a PR stacked on another is checked
+# before its base merges.
+
 on:
   push:
     branches: [ "main" ]
   pull_request:
-    branches: [ "main" ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -16,6 +26,11 @@ jobs:
 
     steps:
     - uses: actions/checkout@v7
+    - uses: Swatinem/rust-cache@v2
+    - name: Format
+      run: cargo fmt --check
+    - name: Clippy
+      run: cargo clippy --all-targets -- -D warnings
     - name: Build
       run: cargo build --verbose
     - name: Run tests
@@ -44,6 +59,37 @@ jobs:
 
     steps:
     - uses: actions/checkout@v7
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: services/amoeba-db
+    - name: Format
+      run: cargo fmt --check
+    - name: Clippy
+      run: cargo clippy --all-targets -- -D warnings
+    - name: Build
+      run: cargo build --verbose
+    - name: Run tests
+      run: cargo test --verbose
+
+  amoeba-skills:
+
+    runs-on: ubuntu-latest
+
+    # Import tests drive the git command; sandbox tests run python3. Both
+    # are on the runner.
+    defaults:
+      run:
+        working-directory: services/amoeba-skills
+
+    steps:
+    - uses: actions/checkout@v7
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: services/amoeba-skills
+    - name: Format
+      run: cargo fmt --check
+    - name: Clippy
+      run: cargo clippy --all-targets -- -D warnings
     - name: Build
       run: cargo build --verbose
     - name: Run tests

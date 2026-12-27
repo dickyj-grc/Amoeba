@@ -31,6 +31,10 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Installs ring as rustls's process-wide crypto provider. Several crates in
 /// the tree enable rustls; naming one up front avoids a panic at first use.
 pub fn install_crypto_provider() {
+    // rustls 0.23.4x deprecates ring because it has no post-quantum key
+    // exchange. aws-lc-rs has it but needs a C toolchain, which would end
+    // the pure-Rust static musl builds; moving is a decision of its own.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
