@@ -10,6 +10,7 @@ skills are refused while the gateway has no runner.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,7 @@ HIDDEN = "odoo-month-end-close"
 
 
 @pytest.fixture(scope="module")
-def skills(base_url: str, admin_token: str) -> str:
+def skills(base_url: str, admin_token: str) -> Iterator[str]:
     """Install the package with its seed folder and wait until it answers."""
     zip_path = Path(f"/tmp/{APP}.amoeba.zip")
     zip_path.unlink(missing_ok=True)
@@ -41,7 +42,34 @@ def skills(base_url: str, admin_token: str) -> str:
     assert resp.status_code < 300, resp.text
     # The first pull of the image can take a while on a fresh droplet.
     wait_for_app_ready(base_url, admin_token, APP, timeout_seconds=420)
-    return f"{base_url}/v1/{APP}"
+    yield f"{base_url}/v1/{APP}"
+    clear_skill_reads(base_url, admin_token)
+
+
+def skill_sessions(base_url: str, admin_token: str) -> list[str]:
+    """Sessions the flow guard marks as holding private data from the library."""
+    resp = requests.get(f"{base_url}/admin/flow", headers=auth_header(admin_token), timeout=30)
+    assert resp.status_code == 200, resp.text
+    return [
+        s["session"]
+        for s in resp.json()["sessions"]
+        if (s.get("private") or {}).get("source", "").split(" ")[0] == APP
+    ]
+
+
+def clear_skill_reads(base_url: str, admin_token: str) -> None:
+    """The package labels skills private_data, so reading them is remembered
+    by the flow guard; with Obscura's untrusted input earlier in the run, the
+    next call to an app that sends out would be refused. Later tests are not
+    about that, so forget what this module read."""
+    for session in skill_sessions(base_url, admin_token):
+        resp = requests.post(
+            f"{base_url}/admin/flow/clear",
+            headers=auth_header(admin_token),
+            json={"session": session},
+            timeout=30,
+        )
+        assert resp.status_code in (204, 404), resp.text
 
 
 def rpc(base_url: str, token: str, method: str, params: dict | None = None) -> dict:
@@ -214,3 +242,10 @@ def test_sandbox_skills_are_refused_without_a_runner(skills: str, admin_token: s
         timeout=30,
     )
     assert resp.status_code == 422, resp.text
+
+
+def test_reading_a_skill_marks_private_data_for_the_flow_guard(
+    skills: str, base_url: str, admin_token: str
+) -> None:
+    """The package's `flow: {private_data: true}` reaches the gateway."""
+    assert any(s.endswith("/analyst") for s in skill_sessions(base_url, admin_token))
