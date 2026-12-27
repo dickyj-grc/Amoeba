@@ -17,6 +17,11 @@
 
 - **`/metrics` for Prometheus.** A `[metrics]` table in `config.toml` serves `/metrics` on its own listener (`bind_addr`, default `127.0.0.1:9464`), behind `bearer_token`, which is required unless the address is loopback. It is off without the table. Numbers come from the request records the Activity page reads, but cover the whole gateway since it started, so totals differ from one organisation's page: `mcp_server_operation_duration_seconds{mcp_method_name, gen_ai_tool_name, outcome}` with OpenTelemetry's buckets (10 ms–300 s), `amoeba_requests_total{via, outcome, reason}` with outcome `success`, `tool_error`, `protocol_error`, `gateway_error` or `rejected`, `amoeba_wake_duration_seconds{service, result}`, `amoeba_apps_awake`, `amoeba_apps_installed`, `amoeba_ledger_queue_depth` and `amoeba_ledger_gaps_total`. No label carries a user, organisation, token or argument; a tool name is a label only when an admin approved that tool. `examples/observability/` has a Compose overlay with Prometheus, Grafana (one dashboard) and Jaeger; Prometheus is on a network only the gateway and Grafana join.
 
+### Dependencies
+
+- **Major upgrades:** argon2 0.6, age 0.13, axum 0.8 in `amoeba-db`, React 19 and Tailwind CSS 4 in the console. Existing password hashes and backups still open (tests check a hash from argon2 0.5 and files written by age 0.10), new password hashes use the same Argon2id parameters, and the console looks as it did.
+- **Classic `age1…` keys keep working** for `amoeba-admin backup --recipient` and package secrets. age now marks them as not post-quantum; moving to post-quantum keys is a separate change.
+
 ## 0.2.2 — 2026-12-23
 
 A catalog-driven access editor with approved MCP tools in the console, a Homebrew tap, and benchmarks that prove every measurement valid.
