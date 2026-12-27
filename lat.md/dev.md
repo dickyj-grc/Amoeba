@@ -90,9 +90,7 @@ Cargo and npm minor and patch updates come grouped, one pull request per directo
 
 `scorecard.yml` runs the OpenSSF Scorecard weekly and on pushes to `main`, feeding the README badge; `docs.yml` builds `docs/` into the GitHub Pages site.
 
-Neither workflow is in the repository yet: they were in a patch for #90 that was never pushed, so the README badge has no results behind it.
-
-The docs build runs on pull requests that change `docs/` and publishes only from `main`. Publishing needs Pages set to "GitHub Actions" in the repository settings.
+The docs build runs on pull requests that change `docs/` and publishes only from `main`. Publishing needs Pages set to "GitHub Actions" in the repository settings; until then the deploy job fails and nothing is published. Every file in `docs/` is published, images included.
 
 ### Agent instructions
 
