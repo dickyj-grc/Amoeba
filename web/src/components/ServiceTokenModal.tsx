@@ -103,10 +103,10 @@ export const ServiceTokenModal: React.FC<ServiceTokenModalProps> = ({
   };
 
   const inputClass =
-    'w-full rounded-md border border-input bg-background px-3 py-2 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring';
+    'w-full rounded-md border border-input bg-background px-3 py-2 text-foreground font-mono focus:outline-hidden focus:ring-1 focus:ring-ring';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-xs p-4 overflow-y-auto">
       <div className="w-full max-w-lg rounded-xl border border-border bg-card p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-200 my-8">
         <div className="flex items-center justify-between pb-4 border-b border-border">
           <div className="flex items-center gap-2.5">
@@ -179,7 +179,7 @@ export const ServiceTokenModal: React.FC<ServiceTokenModalProps> = ({
           <button
             type="submit"
             disabled={isLoading}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-md bg-primary py-2 px-4 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors shadow-sm disabled:opacity-50"
+            className="w-full inline-flex items-center justify-center gap-2 rounded-md bg-primary py-2 px-4 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors shadow-xs disabled:opacity-50"
           >
             <Key className="h-3.5 w-3.5" />
             <span>{isLoading ? 'Issuing...' : 'Generate Token'}</span>
@@ -210,7 +210,7 @@ export const ServiceTokenModal: React.FC<ServiceTokenModalProps> = ({
               value={tokenResult.token}
               rows={3}
               onFocus={(e) => e.target.select()}
-              className="w-full rounded-md border border-border bg-background p-2 font-mono text-[11px] text-foreground focus:outline-none select-all"
+              className="w-full rounded-md border border-border bg-background p-2 font-mono text-[11px] text-foreground focus:outline-hidden select-all"
             />
 
             <div className="space-y-2 pt-2 border-t border-border">
@@ -239,7 +239,7 @@ export const ServiceTokenModal: React.FC<ServiceTokenModalProps> = ({
                   type="text"
                   value={mcpPath}
                   onChange={(e) => setMcpPath(e.target.value)}
-                  className="w-full rounded-md border border-input bg-background px-2 py-1 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
+                  className="w-full rounded-md border border-input bg-background px-2 py-1 text-foreground font-mono focus:outline-hidden focus:ring-1 focus:ring-ring"
                 />
               </label>
               <pre className="p-2 rounded bg-background border border-border overflow-x-auto font-mono text-[10px] text-foreground">

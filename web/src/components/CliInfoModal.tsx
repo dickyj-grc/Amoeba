@@ -81,7 +81,7 @@ export const CliInfoModal: React.FC<CliInfoModalProps> = ({ isOpen, onClose }) =
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-xs p-4">
       <div className="w-full max-w-2xl rounded-xl border border-border bg-card p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-200 space-y-4">
         <div className="flex items-center justify-between pb-3 border-b border-border">
           <div className="flex items-center gap-2.5">
@@ -137,7 +137,7 @@ export const CliInfoModal: React.FC<CliInfoModalProps> = ({ isOpen, onClose }) =
                   onChange={(e) => setLabel(e.target.value)}
                   placeholder="e.g. Claude on my laptop"
                   maxLength={80}
-                  className="rounded-md border border-border bg-background px-2 py-1.5 text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                  className="rounded-md border border-border bg-background px-2 py-1.5 text-foreground focus:outline-hidden focus:ring-1 focus:ring-ring"
                 />
               </label>
               <label className="flex flex-col gap-1 text-muted-foreground">
@@ -145,7 +145,7 @@ export const CliInfoModal: React.FC<CliInfoModalProps> = ({ isOpen, onClose }) =
                 <select
                   value={ttlSeconds}
                   onChange={(e) => setTtlSeconds(Number(e.target.value))}
-                  className="rounded-md border border-border bg-background px-2 py-1.5 text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                  className="rounded-md border border-border bg-background px-2 py-1.5 text-foreground focus:outline-hidden focus:ring-1 focus:ring-ring"
                 >
                   {info.lifetimes.map((item) => (
                     <option key={item.label} value={item.seconds}>
@@ -190,7 +190,7 @@ export const CliInfoModal: React.FC<CliInfoModalProps> = ({ isOpen, onClose }) =
               value={bearer || 'Choose a kind and a lifetime, then create a token.'}
               rows={3}
               onFocus={(e) => e.target.select()}
-              className="mt-1 w-full rounded-md border border-border bg-background p-2 font-mono text-[11px] text-foreground focus:outline-none"
+              className="mt-1 w-full rounded-md border border-border bg-background p-2 font-mono text-[11px] text-foreground focus:outline-hidden"
             />
             {error && <p className="mt-1 text-red-400">{error}</p>}
 

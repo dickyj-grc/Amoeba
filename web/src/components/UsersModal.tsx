@@ -16,7 +16,7 @@ type Editing =
   | null;
 
 const inputClass =
-  'w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary';
+  'w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground focus:outline-hidden focus:ring-1 focus:ring-primary';
 
 /** Users who can sign in to Amoeba (console and connected AI apps), their roles, and what those roles unlock. */
 export const UsersModal: React.FC<UsersModalProps> = ({ isOpen, onClose }) => {
@@ -63,7 +63,7 @@ export const UsersModal: React.FC<UsersModalProps> = ({ isOpen, onClose }) => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-xs p-4">
       <div className="w-full max-w-4xl rounded-xl border border-border bg-card p-6 shadow-2xl space-y-4">
         <div className="flex items-center justify-between pb-3 border-b border-border">
           <div className="flex items-center gap-2.5">

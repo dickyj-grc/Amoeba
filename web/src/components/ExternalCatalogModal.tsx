@@ -4,7 +4,7 @@ import { api } from '../api/client';
 import { CatalogDiagnostic, CatalogResource } from '../types/amoeba';
 import { describeDiagnostic } from '../lib/catalogEdits';
 
-const field = 'w-full rounded-md border border-input bg-background px-3 py-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary';
+const field = 'w-full rounded-md border border-input bg-background px-3 py-2 text-xs text-foreground focus:outline-hidden focus:ring-1 focus:ring-primary';
 const button = 'rounded-md border border-border bg-secondary px-3 py-2 text-xs font-medium enabled:hover:bg-secondary/70 disabled:opacity-50';
 
 type Template = 'odoo-json2' | 'openapi' | 'query';
@@ -77,8 +77,8 @@ export function ExternalCatalogModal({ onClose, onConnected }: { onClose: () => 
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-sm">
-      <section className="max-h-full w-full max-w-2xl space-y-4 overflow-auto rounded-xl border border-border bg-card p-6 shadow-2xl [color-scheme:dark]" aria-label="Connect existing service">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-xs">
+      <section className="max-h-full w-full max-w-2xl space-y-4 overflow-auto rounded-xl border border-border bg-card p-6 shadow-2xl scheme-dark" aria-label="Connect existing service">
         <header className="flex items-center justify-between border-b border-border pb-3">
           <div>
             <h2 className="text-base font-semibold">Connect existing service</h2>

@@ -152,7 +152,7 @@ export const LibraryDeploy: React.FC<LibraryDeployProps> = ({ entries, initialId
   };
 
   const inputClass =
-    'w-full rounded-md border border-input bg-background px-3 py-2 text-foreground font-mono placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring';
+    'w-full rounded-md border border-input bg-background px-3 py-2 text-foreground font-mono placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-ring';
 
   return (
     <form onSubmit={handleDeploy} className="space-y-4 text-xs">
@@ -392,7 +392,7 @@ export const LibraryDeploy: React.FC<LibraryDeployProps> = ({ entries, initialId
         <button
           type="submit"
           disabled={!selected || isSubmitting}
-          className="inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-sm hover:bg-primary/90 transition-colors disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-xs hover:bg-primary/90 transition-colors disabled:opacity-50"
         >
           <Rocket className="h-3.5 w-3.5" />
           <span>

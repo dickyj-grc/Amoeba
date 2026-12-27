@@ -238,7 +238,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-xs p-4 overflow-y-auto">
       <div className="w-full max-w-2xl rounded-xl border border-border bg-card p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-200 my-8">
         <div className="flex items-center justify-between pb-4 border-b border-border">
           <div className="flex items-center gap-2.5">
@@ -376,7 +376,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                   setReplace(false);
                 }}
                 placeholder="e.g. pdf-parser, ai-search"
-                className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground font-mono placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground font-mono placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-ring"
                 required
               />
               <p className="mt-1 text-[11px] text-muted-foreground">
@@ -408,7 +408,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                 value={port}
                 onChange={(e) => setPort(Number(e.target.value))}
                 placeholder="8080"
-                className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
+                className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground font-mono focus:outline-hidden focus:ring-1 focus:ring-ring"
                 required
               />
             </div>
@@ -424,7 +424,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                 value={gitUrl}
                 onChange={(e) => setGitUrl(e.target.value)}
                 placeholder="https://github.com/username/fastapi-service.git"
-                className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground font-mono placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground font-mono placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-ring"
                 required
               />
               <KnownAppHint
@@ -447,7 +447,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                 value={dockerImage}
                 onChange={(e) => setDockerImage(e.target.value)}
                 placeholder="e.g. python:3.11-slim, redis:7-alpine, myorg/api:v1"
-                className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground font-mono placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground font-mono placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-ring"
                 required
               />
               <KnownAppHint
@@ -467,7 +467,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                 value={dockerfileContent}
                 onChange={(e) => setDockerfileContent(e.target.value)}
                 rows={5}
-                className="w-full rounded-md border border-input bg-background p-2.5 font-mono text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                className="w-full rounded-md border border-input bg-background p-2.5 font-mono text-[11px] text-foreground focus:outline-hidden focus:ring-1 focus:ring-ring"
                 required
               />
               <label className="block font-medium text-foreground mt-3 mb-1">
@@ -478,7 +478,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                 value={contextUrl}
                 onChange={(e) => setContextUrl(e.target.value)}
                 placeholder="https://github.com/username/fastapi-service.git"
-                className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground font-mono placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground font-mono placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-ring"
               />
               <p className="mt-1 text-[10px] text-muted-foreground">
                 Cloned as the build context so COPY has files to copy. Without it the Dockerfile builds on its own.
@@ -496,7 +496,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                 type="number"
                 value={cooldown}
                 onChange={(e) => setCooldown(Number(e.target.value))}
-                className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
+                className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground font-mono focus:outline-hidden focus:ring-1 focus:ring-ring"
               />
             </div>
 
@@ -573,14 +573,14 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                     placeholder="KEY"
                     value={pair.key}
                     onChange={(e) => handleEnvChange(index, 'key', e.target.value)}
-                    className="flex-1 rounded-md border border-input bg-background px-2.5 py-1.5 font-mono text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                    className="flex-1 rounded-md border border-input bg-background px-2.5 py-1.5 font-mono text-[11px] text-foreground focus:outline-hidden focus:ring-1 focus:ring-ring"
                   />
                   <input
                     type={pair.isSecret ? 'password' : 'text'}
                     placeholder="VALUE"
                     value={pair.value}
                     onChange={(e) => handleEnvChange(index, 'value', e.target.value)}
-                    className="flex-1 rounded-md border border-input bg-background px-2.5 py-1.5 font-mono text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                    className="flex-1 rounded-md border border-input bg-background px-2.5 py-1.5 font-mono text-[11px] text-foreground focus:outline-hidden focus:ring-1 focus:ring-ring"
                   />
                   <label className="flex items-center gap-1 cursor-pointer text-[10px] text-muted-foreground px-1" title="Store securely as encrypted secret">
                     <input
@@ -658,7 +658,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
             <button
               type="submit"
               disabled={isSubmitting}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-sm hover:bg-primary/90 transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-xs hover:bg-primary/90 transition-colors disabled:opacity-50"
             >
               <Rocket className="h-3.5 w-3.5" />
               <span>{phase === 'building'

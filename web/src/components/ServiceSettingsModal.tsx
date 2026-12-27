@@ -74,8 +74,8 @@ export const ServiceSettingsModal: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-sm">
-      <div className={`flex max-h-full w-full flex-col overflow-hidden rounded-xl border border-border bg-card p-6 shadow-2xl [color-scheme:dark] animate-in fade-in zoom-in-95 duration-200 ${catalog ? 'max-w-2xl' : 'max-w-lg'}`}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-xs">
+      <div className={`flex max-h-full w-full flex-col overflow-hidden rounded-xl border border-border bg-card p-6 shadow-2xl scheme-dark animate-in fade-in zoom-in-95 duration-200 ${catalog ? 'max-w-2xl' : 'max-w-lg'}`}>
         <div className="flex shrink-0 items-center justify-between border-b border-border pb-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-500/10 text-blue-400 border border-blue-500/20">
@@ -145,7 +145,7 @@ export const ServiceSettingsModal: React.FC<{
             type="button"
             onClick={save}
             disabled={saving || nothingChanged || Boolean(draftError)}
-            className="rounded-md border border-transparent bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-sm transition-colors enabled:hover:bg-primary/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:border-border disabled:bg-secondary disabled:text-muted-foreground"
+            className="rounded-md border border-transparent bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-xs transition-colors enabled:hover:bg-primary/90 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:border-border disabled:bg-secondary disabled:text-muted-foreground"
           >
             {saving ? 'Saving...' : 'Save'}
           </button>}

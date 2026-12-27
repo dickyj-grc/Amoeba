@@ -7,7 +7,7 @@ import {
 } from '../lib/catalogEdits';
 
 const inputClass =
-  'w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary disabled:cursor-not-allowed disabled:opacity-60';
+  'w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-primary disabled:cursor-not-allowed disabled:opacity-60';
 
 export function AccessCatalogGrid({ name, resources, invalid = [], permissions, knownRoles, disabled, mcpReview, onSaved }: {
   name: string;
@@ -95,7 +95,7 @@ export function AccessCatalogGrid({ name, resources, invalid = [], permissions, 
           <span>Role or token role</span>
           <input aria-label="Role or token role" list="access-catalog-roles" value={role}
             placeholder="Choose or enter a role" onChange={event => setRole(event.target.value)}
-            className={`${inputClass} font-mono font-normal [color-scheme:dark]`} />
+            className={`${inputClass} font-mono font-normal scheme-dark`} />
         </label>
         <datalist id="access-catalog-roles">
           {roles.map(item => <option key={item} value={item} />)}
@@ -126,8 +126,8 @@ export function AccessCatalogGrid({ name, resources, invalid = [], permissions, 
               const problem = refusal(invalid, {resource, label, action});
               return (
                 <tr key={JSON.stringify([resource, action.id])} className="hover:bg-secondary/30">
-                  <td className="break-words px-3 py-2.5 align-top font-medium text-foreground">{label}</td>
-                  <td className="space-y-1 break-words px-3 py-2.5 align-top">
+                  <td className="wrap-break-word px-3 py-2.5 align-top font-medium text-foreground">{label}</td>
+                  <td className="space-y-1 wrap-break-word px-3 py-2.5 align-top">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="font-medium text-foreground">{action.id}</span>
                       <span className="rounded border border-border bg-secondary/60 px-1.5 py-0.5 text-[10px] capitalize text-muted-foreground">
@@ -148,7 +148,7 @@ export function AccessCatalogGrid({ name, resources, invalid = [], permissions, 
                   <td className="px-3 py-2.5 text-center align-middle">
                     {problem ? <span className="text-[11px] text-muted-foreground">Unavailable</span> :
                     <input type="checkbox" aria-label={`Grant ${action.operation}`} disabled={!selectedRole}
-                      className="h-4 w-4 cursor-pointer align-middle accent-primary [color-scheme:dark] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50"
+                      className="h-4 w-4 cursor-pointer align-middle accent-primary scheme-dark focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50"
                       checked={selected.includes(selectedRole)} onChange={() => toggle({resource, label, action})} />}
                   </td>
                 </tr>
@@ -161,7 +161,7 @@ export function AccessCatalogGrid({ name, resources, invalid = [], permissions, 
         </table>
       </div>
       <details className="group rounded-md border border-border bg-secondary/20">
-        <summary className="flex cursor-pointer list-none items-center justify-between rounded-md px-3 py-2.5 font-medium text-foreground hover:bg-secondary/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary [&::-webkit-details-marker]:hidden">
+        <summary className="flex cursor-pointer list-none items-center justify-between rounded-md px-3 py-2.5 font-medium text-foreground hover:bg-secondary/50 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-primary [&::-webkit-details-marker]:hidden">
           Add custom action
           <ChevronDown aria-hidden="true" className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-180" />
         </summary>
@@ -179,14 +179,14 @@ export function AccessCatalogGrid({ name, resources, invalid = [], permissions, 
           <label className="block space-y-1.5 font-medium">
             <span>Method</span>
             <select aria-label="Custom method" value={method}
-              onChange={event => setMethod(event.target.value)} className={`${inputClass} [color-scheme:dark]`}>
+              onChange={event => setMethod(event.target.value)} className={`${inputClass} scheme-dark`}>
               {['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].map(item => <option key={item}>{item}</option>)}
             </select>
           </label>
           <div className="sm:col-span-3 sm:text-right">
             <button type="button" onClick={addCustom}
               disabled={!operation.trim() || rows.some(row => row.action.operation === operation.trim())}
-              className="rounded-md border border-border bg-secondary px-3 py-1.5 font-medium text-secondary-foreground transition-colors enabled:hover:bg-secondary/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:text-muted-foreground">
+              className="rounded-md border border-border bg-secondary px-3 py-1.5 font-medium text-secondary-foreground transition-colors enabled:hover:bg-secondary/70 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:text-muted-foreground">
               Add action
             </button>
           </div>
@@ -207,7 +207,7 @@ export function AccessCatalogGrid({ name, resources, invalid = [], permissions, 
         </p>
         {edits.size > MAX_CATALOG_EDITS && <p role="alert" className="w-full text-amber-400">{saveBlock}</p>}
         <button type="button" disabled={saveBlock !== null} onClick={save}
-          className="rounded-md border border-transparent bg-primary px-4 py-2 font-semibold text-primary-foreground transition-colors enabled:hover:bg-primary/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:border-border disabled:bg-secondary disabled:text-muted-foreground">
+          className="rounded-md border border-transparent bg-primary px-4 py-2 font-semibold text-primary-foreground transition-colors enabled:hover:bg-primary/90 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:border-border disabled:bg-secondary disabled:text-muted-foreground">
           {saving ? 'Saving access…' : `Save access${edits.size ? ` (${edits.size})` : ''}`}
         </button>
       </div>

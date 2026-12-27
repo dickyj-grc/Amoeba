@@ -59,7 +59,7 @@ export const TestEndpointModal: React.FC<TestEndpointModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-xs p-4">
       <div className="w-full max-w-2xl rounded-xl border border-border bg-card p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-200">
         <div className="flex items-center justify-between pb-4 border-b border-border">
           <div className="flex items-center gap-2.5">
@@ -86,7 +86,7 @@ export const TestEndpointModal: React.FC<TestEndpointModalProps> = ({
             <select
               value={method}
               onChange={(e: any) => setMethod(e.target.value)}
-              className="rounded-md border border-input bg-background px-3 py-2 font-mono font-bold text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+              className="rounded-md border border-input bg-background px-3 py-2 font-mono font-bold text-xs text-foreground focus:outline-hidden focus:ring-1 focus:ring-ring"
             >
               <option value="GET">GET</option>
               <option value="POST">POST</option>
@@ -101,14 +101,14 @@ export const TestEndpointModal: React.FC<TestEndpointModalProps> = ({
                 value={subpath}
                 onChange={(e) => setSubpath(e.target.value)}
                 placeholder="/docs or /healthz"
-                className="w-full rounded-md border border-input bg-background pl-28 sm:pl-36 pr-3 py-2 font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                className="w-full rounded-md border border-input bg-background pl-28 sm:pl-36 pr-3 py-2 font-mono text-foreground focus:outline-hidden focus:ring-1 focus:ring-ring"
               />
             </div>
 
             <button
               type="submit"
               disabled={isLoading}
-              className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 px-4 py-2 font-semibold text-white transition-colors shadow-sm disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 px-4 py-2 font-semibold text-white transition-colors shadow-xs disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
               <span>{isLoading ? 'Booting...' : 'Send'}</span>
@@ -122,7 +122,7 @@ export const TestEndpointModal: React.FC<TestEndpointModalProps> = ({
                 value={requestBody}
                 onChange={(e) => setRequestBody(e.target.value)}
                 rows={4}
-                className="w-full rounded-md border border-input bg-background p-2.5 font-mono text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                className="w-full rounded-md border border-input bg-background p-2.5 font-mono text-[11px] text-foreground focus:outline-hidden focus:ring-1 focus:ring-ring"
               />
             </div>
           )}
