@@ -1,0 +1,73 @@
+name: App templates
+
+# Scaffolds every `amoeba-admin new-app` kind and language pair with the
+# built amoeba-admin, then runs the generated app's own tests, builds its
+# Dockerfile and checks the image answers GET /healthz. The unit test in
+# src/apps/scaffold.rs covers check-app; this covers the code it writes.
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    paths:
+      - "library/templates/**"
+      - "src/apps/scaffold.rs"
+      - "src/apps/check.rs"
+      - "src/bin/amoeba-admin.rs"
+      - ".github/workflows/app-templates.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-templates-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  template:
+    name: ${{ matrix.kind }} / ${{ matrix.lang }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [ mcp, http ]
+        lang: [ python, node, rust ]
+
+    steps:
+    - uses: actions/checkout@v7
+    - uses: Swatinem/rust-cache@v2
+
+    - name: Scaffold
+      env:
+        KIND: ${{ matrix.kind }}
+        LANG_: ${{ matrix.lang }}
+      run: |
+        cargo build -q --bin amoeba-admin
+        ./target/debug/amoeba-admin new-app demo-app --kind "$KIND" --lang "$LANG_" --dir "$RUNNER_TEMP/demo-app"
+
+    - name: Run the generated tests
+      working-directory: ${{ runner.temp }}/demo-app
+      env:
+        LANG_: ${{ matrix.lang }}
+      run: |
+        case "$LANG_" in
+          python) python3 -m unittest -v ;;
+          node) npm test ;;
+          rust) cargo test ;;
+        esac
+
+    - name: Build the image and check /healthz
+      working-directory: ${{ runner.temp }}/demo-app
+      run: |
+        docker build -t demo-app:ci .
+        docker run -d --name demo-app -p 127.0.0.1:18080:8080 demo-app:ci
+        for i in $(seq 1 30); do
+          if curl -fsS http://127.0.0.1:18080/healthz; then echo; exit 0; fi
+          sleep 1
+        done
+        docker logs demo-app
+        exit 1
