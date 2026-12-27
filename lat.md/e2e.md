@@ -22,4 +22,6 @@ Every run, scheduled or manual on any branch (`gh workflow run nightly-e2e.yml -
 
 The starter skills are published and in the access catalog; no one reads a skill before a grant; a viewer can neither propose nor publish; after the admin grants one skill to `analyst` and approves its tool (what Save access and Approve do in the console), the analyst reads it over HTTP and in `skills/list` on `/mcp/hub`, and a hidden skill errors exactly like a missing one. A newly published skill stays invisible until granted, and a `sandbox` publish is refused with 422 while the gateway has no runner.
 
+The package labels skills `private_data`, so reading one marks the reader's flow-guard session; the test checks that, then clears the sessions it marked with `POST /admin/flow/clear`. Otherwise Obscura's untrusted input earlier in the run plus these reads make the guard refuse the streaming test's call to an app that sends out (403 `flow-blocked`), which is the guard working, not a bug.
+
 The image comes from `docker-release.yml` (`ghcr.io/dickyj-grc/amoeba-skills:latest`), so the test checks the last image built from `main`, not the branch under test.
