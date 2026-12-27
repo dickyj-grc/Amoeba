@@ -46,7 +46,7 @@ export const ConnectCard: React.FC = () => {
   const dim = client === 'connector' && !advice.ready;
 
   return (
-    <div className="mb-6 rounded-xl border border-border bg-card p-4 shadow-sm">
+    <div className="mb-6 rounded-xl border border-border bg-card p-4 shadow-xs">
       <div className="flex items-start gap-3">
         <div className="p-2 rounded-lg bg-primary/10 text-primary border border-primary/20">
           <Plug className="h-4 w-4" />

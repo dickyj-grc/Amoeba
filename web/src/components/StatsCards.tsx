@@ -15,7 +15,7 @@ export const StatsCards: React.FC<StatsCardsProps> = ({ services, isLoading }) =
 
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-      <div className="rounded-xl border border-border bg-card p-4 shadow-sm relative overflow-hidden group">
+      <div className="rounded-xl border border-border bg-card p-4 shadow-xs relative overflow-hidden group">
         <div className="flex items-center justify-between">
           <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Total Services</p>
           <div className="p-2 rounded-lg bg-blue-500/10 text-blue-400 border border-blue-500/20">
@@ -30,7 +30,7 @@ export const StatsCards: React.FC<StatsCardsProps> = ({ services, isLoading }) =
         </div>
       </div>
 
-      <div className="rounded-xl border border-border bg-card p-4 shadow-sm relative overflow-hidden group">
+      <div className="rounded-xl border border-border bg-card p-4 shadow-xs relative overflow-hidden group">
         <div className="flex items-center justify-between">
           <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Active Workloads</p>
           <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
@@ -45,7 +45,7 @@ export const StatsCards: React.FC<StatsCardsProps> = ({ services, isLoading }) =
         </div>
       </div>
 
-      <div className="rounded-xl border border-border bg-card p-4 shadow-sm relative overflow-hidden group">
+      <div className="rounded-xl border border-border bg-card p-4 shadow-xs relative overflow-hidden group">
         <div className="flex items-center justify-between">
           <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Scale-to-Zero</p>
           <div className="p-2 rounded-lg bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
@@ -60,7 +60,7 @@ export const StatsCards: React.FC<StatsCardsProps> = ({ services, isLoading }) =
         </div>
       </div>
 
-      <div className="rounded-xl border border-border bg-card p-4 shadow-sm relative overflow-hidden group">
+      <div className="rounded-xl border border-border bg-card p-4 shadow-xs relative overflow-hidden group">
         <div className="flex items-center justify-between">
           <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Gateway Inflight</p>
           <div className="p-2 rounded-lg bg-amber-500/10 text-amber-400 border border-amber-500/20">

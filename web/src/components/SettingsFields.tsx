@@ -4,7 +4,7 @@ import { SettingsDraft } from '../lib/settings';
 import { ServiceItem } from '../types/amoeba';
 
 const inputClass =
-  'w-full rounded-md border border-input bg-background px-3 py-1.5 text-foreground font-mono placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring';
+  'w-full rounded-md border border-input bg-background px-3 py-1.5 text-foreground font-mono placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-ring';
 
 /** How an app runs on this site: who may call it, memory, CPU, idle time.
  *  The same fields before deploy ("Adjust") and after (Settings). */

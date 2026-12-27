@@ -43,7 +43,7 @@ const TABS: { id: Tab; label: string }[] = [
 const OUTCOMES = ['', 'ok', 'mcp_error', 'app_error', 'rejected', 'error', 'incomplete'];
 
 const inputClass =
-  'rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary';
+  'rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground focus:outline-hidden focus:ring-1 focus:ring-primary';
 
 const TONE: Record<Tone, string> = {
   ok: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
@@ -655,7 +655,7 @@ export const ActivityModal: React.FC<ActivityModalProps> = ({ isOpen, onClose })
   const summary = useSummary(isOpen && (tab === 'tools' || tab === 'coverage'), hours);
   if (!isOpen) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-xs p-4">
       <div className="flex max-h-[92vh] w-full max-w-6xl flex-col rounded-xl border border-border bg-card p-6 shadow-2xl">
         <div className="flex items-center justify-between border-b border-border pb-3">
           <div className="flex items-center gap-2">

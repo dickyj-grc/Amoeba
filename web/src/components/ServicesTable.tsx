@@ -121,7 +121,7 @@ export const ServicesTable: React.FC<ServicesTableProps> = ({
   };
 
   return (
-    <div className="rounded-xl border border-border bg-card shadow-sm overflow-hidden">
+    <div className="rounded-xl border border-border bg-card shadow-xs overflow-hidden">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 border-b border-border bg-muted/20">
         <div>
           <h2 className="text-base font-semibold text-foreground">Installed Microservices</h2>
@@ -138,7 +138,7 @@ export const ServicesTable: React.FC<ServicesTableProps> = ({
               placeholder="Search services..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="h-8.5 w-48 sm:w-64 rounded-md border border-input bg-background pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+              className="h-8.5 w-48 sm:w-64 rounded-md border border-input bg-background pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-ring"
             />
           </div>
 
@@ -221,7 +221,7 @@ export const ServicesTable: React.FC<ServicesTableProps> = ({
                       ) : null;
                     })()}
                     {service.state.error && (
-                      <p className="mt-1 max-w-xs text-[11px] leading-snug text-red-400/90 break-words">
+                      <p className="mt-1 max-w-xs text-[11px] leading-snug text-red-400/90 wrap-break-word">
                         {service.state.error}
                       </p>
                     )}
