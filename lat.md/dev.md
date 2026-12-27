@@ -70,7 +70,7 @@ The Dockerfile builds `web/` and copies it to `/app/console`; the gateway serves
 
 Every pull request, into any branch, runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` for the gateway and each service crate.
 
-`.github/workflows/rust.yml` has one job per crate: the gateway at the root, `services/amoeba-db` (against a Postgres service container) and `services/amoeba-skills`. Each service crate has its own `Cargo.lock`, so each job builds in its own directory with its own `Swatinem/rust-cache` entry. The skills job skips its steps on a branch without that crate, so stacked branches cut before it still pass. Pull requests are not limited to `main`, so a pull request stacked on another one is checked before its base merges.
+`.github/workflows/rust.yml` has one job per crate: the gateway at the root, `services/amoeba-db` (against a Postgres service container) and `services/amoeba-skills`. Each service crate has its own `Cargo.lock`, so each job builds in its own directory with its own `Swatinem/rust-cache` entry. Pull requests are not limited to `main`, so a pull request stacked on another one is checked before its base merges.
 
 ### Dependency updates
 
@@ -81,6 +81,8 @@ Cargo and npm minor and patch updates come grouped, one pull request per directo
 ### Scorecard and docs site
 
 `scorecard.yml` runs the OpenSSF Scorecard weekly and on pushes to `main`, feeding the README badge; `docs.yml` builds `docs/` into the GitHub Pages site.
+
+Neither workflow is in the repository yet: they were in a patch for #90 that was never pushed, so the README badge has no results behind it.
 
 The docs build runs on pull requests that change `docs/` and publishes only from `main`. Publishing needs Pages set to "GitHub Actions" in the repository settings.
 
