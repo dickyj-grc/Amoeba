@@ -285,6 +285,8 @@ fn run_backup(args: &[String]) -> Result<(), String> {
         return Err("usage: amoeba-admin backup <file|-> [--dir D] [--passphrase-file F | --recipient age1...]".into());
     };
     let key = match (&flags.recipient, passphrase(&flags)?) {
+        // Classic X25519 keys are what `age-keygen` gives today; keep them working.
+        #[allow(deprecated)]
         (Some(r), None) => Key::Recipient(
             r.parse::<age::x25519::Recipient>()
                 .map_err(|e| format!("--recipient is not an age public key: {e}"))?,
