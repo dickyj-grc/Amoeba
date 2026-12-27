@@ -2,9 +2,10 @@ name: Build and Push Docker Image
 
 # Multi-arch images for the gateway (amoeba), the MCP server (amoeba-mcp), the
 # database service (amoeba-db) and the skill library (amoeba-skills). Each
-# platform builds natively on its own runner (no QEMU: emulated Rust builds take far too long) and is pushed by
-# digest; the merge job then tags one manifest list per image and signs it
-# with cosign (keyless, GitHub OIDC). See lat.md/release.md.
+# platform builds natively on its own runner (no QEMU: emulated Rust builds
+# take far too long) and is pushed by digest; the merge job then tags one
+# manifest list per image and signs it with cosign (keyless, GitHub OIDC).
+# See lat.md/release.md.
 
 on:
   push:
