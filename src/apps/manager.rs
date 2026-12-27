@@ -1267,22 +1267,16 @@ async fn decrypt_age_file(
     let decryptor = age::Decryptor::new(file)
         .map_err(|e| AppManagerError::Decrypt(format!("failed to create age decryptor: {e}")))?;
 
-    let mut plaintext = Vec::new();
-    match decryptor {
-        age::Decryptor::Recipients(d) => {
-            let mut reader = d
-                .decrypt(std::iter::once(identity as &dyn age::Identity))
-                .map_err(|e| {
-                    AppManagerError::Decrypt(format!("failed to decrypt recipients: {e}"))
-                })?;
-            reader.read_to_end(&mut plaintext)?;
-        }
-        age::Decryptor::Passphrase(_) => {
-            return Err(AppManagerError::Decrypt(
-                "passphrase-encrypted age files are not supported".to_string(),
-            ));
-        }
+    if decryptor.is_scrypt() {
+        return Err(AppManagerError::Decrypt(
+            "passphrase-encrypted age files are not supported".to_string(),
+        ));
     }
+    let mut plaintext = Vec::new();
+    let mut reader = decryptor
+        .decrypt(std::iter::once(identity as &dyn age::Identity))
+        .map_err(|e| AppManagerError::Decrypt(format!("failed to decrypt recipients: {e}")))?;
+    reader.read_to_end(&mut plaintext)?;
 
     Ok(plaintext)
 }
@@ -2117,6 +2111,7 @@ async fn pull_images(
 }
 
 #[cfg(test)]
+#[allow(deprecated)] // the tests use classic X25519 keys, as packages do
 mod tests {
     use super::*;
     use std::io::Write;
@@ -2796,10 +2791,9 @@ permissions:
         recipient: &age::x25519::Recipient,
     ) -> Vec<u8> {
         let mut encrypted = Vec::new();
-        let encryptor = age::Encryptor::with_recipients(vec![
-            Box::new(recipient.clone()) as Box<dyn age::Recipient + Send>
-        ])
-        .expect("recipient is valid");
+        let encryptor =
+            age::Encryptor::with_recipients(std::iter::once(recipient as &dyn age::Recipient))
+                .expect("recipient is valid");
         {
             let mut writer = encryptor.wrap_output(&mut encrypted).unwrap();
             writer.write_all(plaintext.as_bytes()).unwrap();

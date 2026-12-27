@@ -15,6 +15,8 @@ pub enum Key {
     /// Anyone with the passphrase (scrypt).
     Passphrase(String),
     /// The holder of this age identity (`age1…` public key to encrypt).
+    // Classic X25519 keys are what `age-keygen` gives today; keep them working.
+    #[allow(deprecated)]
     Recipient(age::x25519::Recipient),
 }
 
@@ -95,9 +97,10 @@ pub fn create(dir: &Path, exclude: Option<&Path>, key: Key) -> Result<(Vec<u8>, 
     let plain = zip.finish().map_err(|e| e.to_string())?.into_inner();
 
     let encryptor = match key {
-        Key::Passphrase(p) => age::Encryptor::with_user_passphrase(SecretString::new(p)),
+        Key::Passphrase(p) => age::Encryptor::with_user_passphrase(SecretString::from(p)),
         Key::Recipient(r) => {
-            age::Encryptor::with_recipients(vec![Box::new(r)]).ok_or("no recipient given")?
+            age::Encryptor::with_recipients(std::iter::once(&r as &dyn age::Recipient))
+                .map_err(|e| e.to_string())?
         }
     };
     let mut out = Vec::new();
@@ -176,20 +179,23 @@ pub fn restore(
 
 fn decrypt(encrypted: &[u8], unlock: Unlock) -> Result<Vec<u8>, String> {
     let decryptor = age::Decryptor::new(encrypted).map_err(|e| format!("not a backup: {e}"))?;
-    let mut reader = match (decryptor, unlock) {
-        (age::Decryptor::Passphrase(d), Unlock::Passphrase(p)) => d
-            .decrypt(&SecretString::new(p), None)
-            .map_err(|e| format!("cannot decrypt: {e}"))?,
-        (age::Decryptor::Recipients(d), Unlock::Identity(id)) => d
-            .decrypt(std::iter::once(&id as &dyn age::Identity))
-            .map_err(|e| format!("cannot decrypt: {e}"))?,
-        (age::Decryptor::Passphrase(_), Unlock::Identity(_)) => {
+    let mut reader = match (decryptor.is_scrypt(), unlock) {
+        (true, Unlock::Passphrase(p)) => {
+            // Default max work factor, as `decrypt(passphrase, None)` had before age 0.11.
+            let id = age::scrypt::Identity::new(SecretString::from(p));
+            decryptor.decrypt(std::iter::once(&id as &dyn age::Identity))
+        }
+        (false, Unlock::Identity(id)) => {
+            decryptor.decrypt(std::iter::once(&id as &dyn age::Identity))
+        }
+        (true, Unlock::Identity(_)) => {
             return Err("this backup is locked with a passphrase, not a key".to_string());
         }
-        (age::Decryptor::Recipients(_), Unlock::Passphrase(_)) => {
+        (false, Unlock::Passphrase(_)) => {
             return Err("this backup is locked with an age key; pass --identity".to_string());
         }
-    };
+    }
+    .map_err(|e| format!("cannot decrypt: {e}"))?;
     let mut plain = Vec::new();
     reader
         .read_to_end(&mut plain)
@@ -209,7 +215,59 @@ fn set_mode(path: &Path, mode: Option<u32>) {
 fn set_mode(_path: &Path, _mode: Option<u32>) {}
 
 #[cfg(test)]
+#[allow(deprecated)] // the tests use classic X25519 keys, as operators do
 mod tests {
+
+    // Files written by age 0.10.1, the version Amoeba 0.2.2 shipped with: backups made
+    // before the age 0.13 upgrade must still open. Test-only key, made for this fixture.
+    const AGE_0_10_PASSPHRASE: &str = "YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBEZ1hoWitPUGhMMk9oYzFwL1lycFlBIDE0CnIrekltMVVGZncvQnZjRWZmUUxyUnN2RzREWGQ5WFdhQzFHelVzVHdFdG8KLS0tIGtsZEh4dlduT1NJSkF0ci9PckZLWlRzMTFRMmxiMmx6RTNiSHpEYThlaGsKGDnrQ2X/zHpJLCjy5Dd0J0+blJ6aEVZ2qh3NdF3xUKzbiWvbsM8h+7gdFWBh7AZi6og=";
+    const AGE_0_10_RECIPIENT: &str = "YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSAwZkxOR1U4U2VxRlFnVEphSUdyZExYdjJWTUJRUXllb1dweVZpSFFBclVzCkZNa2JpT25NVU9MRldhRitxVC9UUzdiOEpRUDFiQXZpbXZ1QUlsUmZ2eUUKLT4gMy1ncmVhc2UgS3koIz4oJCBJM257dSBGVSA+WAowVUsraWtidzlJZkRpZnM1YmdBQi9VOUpuRlZTV2dVcUpDMXVETEFHYkhUQzB6T0FKMW5WUzdpWGJrOUNIZXZSCktxZDVpQ2FwaVhGUGlmdjNXWDNGS3BzOFZlbDNtMkE4dkY2RHArYStZUmZQN2RwYnhPZHFOMVpXWmFnCi0tLSBqYTg5WnNuUHN3dzFhdkMxR25OcURaZUpob0lwbTN6aHkyL2xDZlBwSHlZCvU2JsotZlgN+/EvlAj7XqNnNoi4fLaZUUNZYGDe3zG1qfBbCN2A+N8f+baTt+g53Lp3";
+    const AGE_0_10_IDENTITY: &str =
+        "AGE-SECRET-KEY-1UNNP5CJNUE3VU4UK2393658WHZVN5RD6KJ7XVPJFDRM6NKE7PP2S3ZHH3Y";
+
+    fn fixture(b64: &str) -> Vec<u8> {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap()
+    }
+
+    #[test]
+    fn opens_a_passphrase_file_made_by_age_0_10() {
+        let plain = decrypt(
+            &fixture(AGE_0_10_PASSPHRASE),
+            Unlock::Passphrase("correct horse battery staple".into()),
+        )
+        .unwrap();
+        assert_eq!(plain, b"made by age 0.10.1");
+        assert!(
+            decrypt(
+                &fixture(AGE_0_10_PASSPHRASE),
+                Unlock::Passphrase("wrong".into())
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn opens_a_key_file_made_by_age_0_10() {
+        let id = AGE_0_10_IDENTITY.parse::<age::x25519::Identity>().unwrap();
+        let plain = decrypt(&fixture(AGE_0_10_RECIPIENT), Unlock::Identity(id)).unwrap();
+        assert_eq!(plain, b"made by age 0.10.1");
+    }
+
+    #[test]
+    fn says_which_kind_of_key_a_backup_needs() {
+        let id = AGE_0_10_IDENTITY.parse::<age::x25519::Identity>().unwrap();
+        let err = decrypt(&fixture(AGE_0_10_PASSPHRASE), Unlock::Identity(id)).unwrap_err();
+        assert!(err.contains("passphrase"), "{err}");
+        let err = decrypt(
+            &fixture(AGE_0_10_RECIPIENT),
+            Unlock::Passphrase("correct horse battery staple".into()),
+        )
+        .unwrap_err();
+        assert!(err.contains("--identity"), "{err}");
+    }
     use super::*;
     use age::secrecy::ExposeSecret;
 

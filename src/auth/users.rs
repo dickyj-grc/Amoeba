@@ -1,9 +1,7 @@
 //! Local user store for local_jwt mode: username -> password hash, roles, org_id.
 //! Backs `/etc/amoeba/users.json` (see `config/users.example.json`).
 
-use argon2::Argon2;
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
-use rand_core::OsRng;
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -57,10 +55,10 @@ impl std::error::Error for UserStoreError {}
 
 /// Hashes a plaintext password using Argon2id with a fresh random salt.
 pub fn hash_password(password: &str) -> Result<String, UserStoreError> {
-    let salt = SaltString::generate(&mut OsRng);
+    // argon2 draws a fresh 16-byte salt from the OS RNG.
     Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
-        .map(|h| h.to_string())
+        .hash_password(password.as_bytes())
+        .map(|h: PasswordHash| h.to_string())
         .map_err(|e| UserStoreError::Hash(e.to_string()))
 }
 
@@ -188,6 +186,24 @@ mod tests {
         let hash = hash_password("hunter2").unwrap();
         assert!(verify_password("hunter2", &hash));
         assert!(!verify_password("wrong-password", &hash));
+    }
+
+    #[test]
+    fn verifies_a_hash_made_by_argon2_0_5() {
+        // Stored by an earlier release (argon2 0.5.3, default Argon2id parameters):
+        // users.json files written before the 0.6 upgrade must keep working.
+        let hash = "$argon2id$v=19$m=19456,t=2,p=1$L+2RTMfXrH4/bUxcsoIslg$SxFXhT79v625D+nrOFs7D1mmoLay7h61XK+wsg3Zo3I";
+        assert!(verify_password("correct horse battery staple", hash));
+        assert!(!verify_password("correct horse battery stapler", hash));
+    }
+
+    #[test]
+    fn new_hashes_keep_the_default_argon2id_parameters() {
+        let hash = hash_password("hunter2").unwrap();
+        assert!(
+            hash.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"),
+            "{hash}"
+        );
     }
 
     #[test]
