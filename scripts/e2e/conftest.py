@@ -270,3 +270,30 @@ def create_user(
 
 def auth_header(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def clear_flow_sessions(base_url: str, admin_token: str, app: str) -> list[str]:
+    """Forget the flow-guard marks that reads from `app` left, and return the
+    sessions cleared.
+
+    Apps labelled private_data mark every reader's session. With untrusted
+    input from another test earlier in the run, that reader's next call to an
+    app that sends out is refused (403 flow-blocked): the guard working, but
+    not what later tests are about.
+    """
+    resp = requests.get(f"{base_url}/admin/flow", headers=auth_header(admin_token), timeout=30)
+    resp.raise_for_status()
+    sessions = [
+        s["session"]
+        for s in resp.json()["sessions"]
+        if (s.get("private") or {}).get("source", "").split(" ")[0] == app
+    ]
+    for session in sessions:
+        resp = requests.post(
+            f"{base_url}/admin/flow/clear",
+            headers=auth_header(admin_token),
+            json={"session": session},
+            timeout=30,
+        )
+        assert resp.status_code in (204, 404), resp.text
+    return sessions

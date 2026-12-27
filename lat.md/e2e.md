@@ -22,6 +22,14 @@ Every run, scheduled or manual on any branch (`gh workflow run nightly-e2e.yml -
 
 The starter skills are published and in the access catalog; no one reads a skill before a grant; a viewer can neither propose nor publish; after the admin grants one skill to `analyst` and approves its tool (what Save access and Approve do in the console), the analyst reads it over HTTP and in `skills/list` on `/mcp/hub`, and a hidden skill errors exactly like a missing one. A newly published skill stays invisible until granted, and a `sandbox` publish is refused with 422 while the gateway has no runner.
 
-The package labels skills `private_data`, so reading one marks the reader's flow-guard session; the test checks that, then clears the sessions it marked with `POST /admin/flow/clear`. Otherwise Obscura's untrusted input earlier in the run plus these reads make the guard refuse the streaming test's call to an app that sends out (403 `flow-blocked`), which is the guard working, not a bug.
+An edited skill must not reach agents before an admin approves it again: after the edit is published, `skills/list` and `resources/read` hide it, and after approval they serve the new text.
+
+The package labels skills `private_data`, so reading one marks the reader's flow-guard session; the test checks that, then clears the sessions it marked with `POST /admin/flow/clear` (`clear_flow_sessions` in `conftest.py`). Otherwise Obscura's untrusted input earlier in the run plus these reads make the guard refuse the streaming test's call to an app that sends out (403 `flow-blocked`), which is the guard working, not a bug.
 
 The image comes from `docker-release.yml` (`ghcr.io/dickyj-grc/amoeba-skills:latest`), so the test checks the last image built from `main`, not the branch under test.
+
+## Database service
+
+`scripts/e2e/test_database.py` installs `finance-db` against a real PostgreSQL that the test starts on the droplet, on a Docker network only the app joins (`sandbox.networks`, not egress).
+
+The demo data plus two rows for the e2e org are loaded over SSH. Checked through the gateway: `cs_agent` gets `nik` masked and no `balance`, `compliance` gets both; other orgs' rows never come back; roles without the table or query operation get 403 from the gateway; the named query masks `nik` for `analyst` and stays in the org; unknown params and filters on a masked column are 400; only `compliance` writes. An admin `PUT` of `definitions.json` takes effect without a reinstall and shows in the file history.
