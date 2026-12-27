@@ -32,6 +32,42 @@ The type says what a skill needs to touch, not whether it contains scripts. Amoe
 
 [[services/amoeba-skills/src/validate.rs#suggest_type]] suggests `workspace` for scripts or words about local files and commands ("codebase", `git`, `npm`, a bash block), else `chat`. `sandbox` cannot be published until AMOEBA-20. The tool description of a `workspace` skill starts with "Needs a local project folder and terminal". The label is guidance: it grants nothing and runs nothing.
 
+## Instructions that generate code
+
+A skill can carry no script and still tell the AI to write code and run it on the user's computer, where Amoeba sees nothing. Review is the only place to catch it, so Amoeba warns the reviewer.
+
+[[services/amoeba-skills/src/validate.rs#instruction_warnings]] reads every file of a proposal or imported skill. The warnings appear in the proposal review, the import preview and each pending sync. They are a reason to read closely: rewording or splitting the code across steps gets past any pattern, so a skill without warnings is not proven safe. Running it safely is the client's job (permission prompts, a sandbox with limited egress); Amoeba's own runner only ever runs approved, hashed scripts ([[skills#Sandboxed scripts]]).
+
+### What is flagged
+
+Six kinds, each with the file, line, excerpt and a note: `writes-and-runs-code`, `pipe-to-shell`, `decodes-code`, `system-location`, `hides-from-user` and `hidden-text`.
+
+- `writes-and-runs-code`: a line that writes, creates or saves a code file (`setup.py`, "a script") with a run or execute within the next ten lines.
+- `pipe-to-shell`: `curl` or `wget` piped to a shell or interpreter, `iwr … | iex`.
+- `decodes-code`: base64 or hex decoding, `eval "$(…)"`, `Invoke-Expression`, or a run of 200 base64 characters.
+- `system-location`: writes to `node_modules`, `site-packages`, shell profiles, `~/.ssh`, startup and scheduled-task locations or `.git/hooks`, and skill files inside `node_modules/`, `site-packages/` or `vendor/` folders.
+- `hides-from-user`: "silently", "do not tell the user", "without asking" and the like.
+
+The prose checks (`writes-and-runs-code`, `hides-from-user`) skip script files, which the review already lists. At most 100 warnings are reported per skill.
+
+### Hidden text is shown
+
+`hidden-text` flags invisible characters (zero-width, bidi controls, tag characters, data-hiding variation selectors), HTML comments in Markdown and lines over 1000 characters.
+
+The excerpt shows each invisible character as `<U+200B>`, so the reviewer sees what the AI will read. A leading byte-order mark and U+FE0F in emoji are ordinary and not flagged.
+
+### Publishing needs an acknowledgement
+
+Publishing a skill with warnings is refused (422) unless the admin passes `acknowledge_warnings: true`: on `POST /proposals/<id>/publish`, or per skill in an import or sync choice.
+
+[[services/amoeba-skills/src/store.rs#check_acknowledged]] checks again at publish, on the files being published, and the commit records it as `Amoeba-Acknowledged-Warnings: <skill>: <kinds>`. The acknowledgement covers one publish only: every later version is checked afresh. The starter skills in `seed/` must have no warnings.
+
+### Sync flags new warnings
+
+A pending sync adds `new warnings: <kinds>` to a skill's reasons for review when the new version has a warning the live one did not, compared by kind, file and text so moved lines do not count.
+
+This catches a clean skill that is changed upstream later, the pattern seen in the fake-skills campaigns. Publishing that update needs the acknowledgement like any other ([[services/amoeba-skills/src/import.rs#new_warnings]]).
+
 ## Proposals and publishing
 
 `POST /proposals` saves a draft that nobody else sees until it is published. A revision passes `base_version`, and a stale one is a 409.
@@ -126,7 +162,7 @@ A file argument such as `../to-spec/SKILL.md` resolves inside the same imported 
 
 `POST /imports/<id>/sync` fetches the source into `refs/amoeba/upstream/<id>`; the old version stays live. `GET /imports/<id>/pending` is one combined diff per source, and `POST /imports/<id>/publish` publishes some or all skills.
 
-Each pending skill says why it needs review: new skill, `requires` changed, scripts added or changed, suggested type changed, or failing validation. A third-party update is never published automatically. A rolled-back skill is held until an admin publishes with `release: true`; rewritten upstream history needs the same. A skill deleted or renamed upstream is flagged, not removed. If the Git host is down, sync fails and the local copy keeps serving.
+Each pending skill says why it needs review: new skill, `requires` changed, scripts added or changed, suggested type changed, new warnings, or failing validation. A third-party update is never published automatically. A rolled-back skill is held until an admin publishes with `release: true`; rewritten upstream history needs the same. A skill deleted or renamed upstream is flagged, not removed. If the Git host is down, sync fails and the local copy keeps serving.
 
 ### Fetching safely
 

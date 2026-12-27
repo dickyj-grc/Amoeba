@@ -92,6 +92,9 @@ pub struct Candidate {
     pub description: String,
     pub suggested_type: Runs,
     pub scripts: Vec<String>,
+    /// What to read closely before publishing; any warning means the
+    /// choice needs `acknowledge_warnings`.
+    pub warnings: Vec<crate::validate::Warning>,
     pub errors: Vec<String>,
     /// Listed in `.claude-plugin/plugin.json`.
     pub preselected: bool,
@@ -119,6 +122,8 @@ pub struct PendingSkill {
     pub held: bool,
     /// Why an admin must look: requires, scripts, type, new, invalid.
     pub needs_review: Vec<String>,
+    /// The new version's warnings.
+    pub warnings: Vec<crate::validate::Warning>,
     pub files: Vec<crate::store::FileChange>,
 }
 
@@ -156,6 +161,9 @@ pub struct Choice {
     /// Publish a held (rolled-back) skill's update anyway.
     #[serde(default)]
     pub release: bool,
+    /// The admin read this skill's warnings; needed when there are any.
+    #[serde(default)]
+    pub acknowledge_warnings: bool,
 }
 
 fn private(ip: IpAddr) -> bool {
@@ -544,6 +552,7 @@ fn candidates(repo: &Repository, commit: Oid, id: &str) -> Result<Vec<Candidate>
             user_invoked_only: frontmatter_flag(&md, "disable-model-invocation"),
             suggested_type: suggest_type(&files),
             scripts: script_files(&files),
+            warnings: crate::validate::instruction_warnings(&files),
             path: dir.clone(),
             preselected: preselected && errors.is_empty(),
             tool_name: tool,
@@ -723,6 +732,7 @@ impl GitStore {
             commit: commit.to_string(),
             skills: BTreeMap::new(),
         };
+        let mut acknowledged = String::new();
         for c in &found {
             let chosen = choices.get(&c.name);
             let mut skill = ImportedSkill {
@@ -739,6 +749,7 @@ impl GitStore {
                     ));
                 }
                 skill.runs = Some(confirm_runs(&c.name, choice.runs.as_deref())?);
+                acknowledged.push_str(&check_warnings(c, choice)?);
                 skill.enabled = true;
                 skill.triggers = choice.triggers.clone().filter(|t| !t.trim().is_empty());
                 skill.requires = check_requires(&c.name, choice.requires.clone())?;
@@ -766,7 +777,7 @@ impl GitStore {
         let new_tree = update.create_updated(&repo, &tree)?;
         let sig = signature(admin)?;
         let message = format!(
-            "Import {id} at {}\n\nAmoeba-Source: {url}\nAmoeba-Commit: {commit}\nAmoeba-Imported-By: {}\n",
+            "Import {id} at {}\n\nAmoeba-Source: {url}\nAmoeba-Commit: {commit}\nAmoeba-Imported-By: {}\n{acknowledged}",
             &commit[..commit.len().min(12)],
             one_line(admin)
         );
@@ -1003,6 +1014,9 @@ impl GitStore {
             if known.is_some() && suggest_type(&old_files) != suggest_type(&new_files) {
                 needs.push("suggested type changed".into());
             }
+            if let Some(kinds) = new_warnings(&old_files, &c.warnings) {
+                needs.push(format!("new warnings: {kinds}"));
+            }
             out.skills.push(PendingSkill {
                 name: c.name.clone(),
                 path: c.path.clone(),
@@ -1010,6 +1024,7 @@ impl GitStore {
                 enabled: known.is_some_and(|s| s.enabled),
                 held: known.is_some_and(|s| s.held),
                 needs_review: needs,
+                warnings: c.warnings.clone(),
                 files,
             });
         }
@@ -1024,6 +1039,7 @@ impl GitStore {
                     needs_review: vec![
                         "deleted or renamed upstream; archive it after checking".into(),
                     ],
+                    warnings: Vec::new(),
                     files: Vec::new(),
                 });
             }
@@ -1060,6 +1076,7 @@ impl GitStore {
         let new_dirs = skill_dirs(&new_paths);
         let found = candidates(&repo, upstream.id(), id)?;
         let mut update = TreeUpdateBuilder::new();
+        let mut acknowledged = String::new();
         for (name, choice) in choices {
             let p = pending
                 .skills
@@ -1087,6 +1104,7 @@ impl GitStore {
                 )));
             }
             let runs = confirm_runs(name, choice.runs.as_deref())?;
+            acknowledged.push_str(&check_warnings(c, choice)?);
             // Replace the live folder with the new one.
             let dir = join(&root, &c.path);
             let new_files = skill_files(&repo, &new_paths, &c.path, &new_dirs);
@@ -1144,7 +1162,7 @@ impl GitStore {
         let sig = signature(admin)?;
         let names: Vec<&str> = choices.keys().map(String::as_str).collect();
         let message = format!(
-            "Update {id}: {}\n\nAmoeba-Source-Commit: {}\nAmoeba-Published-By: {}\n",
+            "Update {id}: {}\n\nAmoeba-Source-Commit: {}\nAmoeba-Published-By: {}\n{acknowledged}",
             names.join(", "),
             upstream.id(),
             one_line(admin)
@@ -1226,6 +1244,42 @@ fn scripts(files: &[SkillFile]) -> Vec<(String, String)> {
         .filter(|f| names.contains(&f.path))
         .map(|f| (f.path.clone(), f.content.clone()))
         .collect()
+}
+
+/// Refuses a chosen skill with warnings the admin did not acknowledge;
+/// returns the commit trailer that records the acknowledgement.
+fn check_warnings(c: &Candidate, choice: &Choice) -> Result<String> {
+    if c.warnings.is_empty() {
+        return Ok(String::new());
+    }
+    let kinds = crate::validate::warning_kinds(&c.warnings).join(", ");
+    if !choice.acknowledge_warnings {
+        return Err(StoreError::Refused(format!(
+            "{} has {} warning(s) ({kinds}); read them and choose it with acknowledge_warnings: true",
+            c.name,
+            c.warnings.len()
+        )));
+    }
+    Ok(format!(
+        "Amoeba-Acknowledged-Warnings: {}: {kinds}\n",
+        c.name
+    ))
+}
+
+/// The kinds of warnings in the new version that the live one did not
+/// have, compared by kind, file and text so moved lines do not count.
+// @lat: [[skills#Instructions that generate code#Sync flags new warnings]]
+fn new_warnings(old_files: &[SkillFile], new: &[crate::validate::Warning]) -> Option<String> {
+    let old: BTreeSet<_> = crate::validate::instruction_warnings(old_files)
+        .into_iter()
+        .map(|w| (w.kind, w.path, w.excerpt))
+        .collect();
+    let added: Vec<_> = new
+        .iter()
+        .filter(|w| !old.contains(&(w.kind, w.path.clone(), w.excerpt.clone())))
+        .cloned()
+        .collect();
+    (!added.is_empty()).then(|| crate::validate::warning_kinds(&added).join(", "))
 }
 
 fn confirm_runs(name: &str, runs: Option<&str>) -> Result<Runs> {

@@ -240,6 +240,14 @@ pub async fn review(
             json!("Suggested workspace: it has scripts or refers to local files or commands. Confirm the type when publishing."),
         );
     }
+    if !review.warnings.is_empty()
+        && let Value::Object(map) = &mut value
+    {
+        map.insert(
+            "warnings_note".into(),
+            json!("Read each warning before publishing: the AI follows these instructions on the user's computer, where Amoeba sees nothing. Publishing needs acknowledge_warnings: true."),
+        );
+    }
     ok(value)
 }
 
@@ -249,6 +257,9 @@ struct PublishBody {
     /// For `sandbox`: each script that may run, with its settings.
     #[serde(default)]
     scripts: std::collections::BTreeMap<String, crate::run::ScriptSettings>,
+    /// The admin read the review's warnings; needed when there are any.
+    #[serde(default)]
+    acknowledge_warnings: bool,
 }
 
 pub async fn publish(
@@ -274,8 +285,9 @@ pub async fn publish(
         ));
     }
     let scripts = body.scripts;
+    let acknowledged = body.acknowledge_warnings;
     let published = svc
-        .blocking(move |s| s.publish(&id, &who.user, runs, scripts))
+        .blocking(move |s| s.publish(&id, &who.user, runs, scripts, acknowledged))
         .await?;
     ok(json!({ "published": published }))
 }
