@@ -6,7 +6,7 @@ A maintainer tags the release commit and runs `gh release create vX.Y.Z`. Two wo
 
 ## Images
 
-`ghcr.io/dickyj-grc/amoeba` (gateway and console), `amoeba-mcp` (MCP server, from `Dockerfile.mcp`) and `amoeba-db` are each published for `linux/amd64` and `linux/arm64`.
+`ghcr.io/dickyj-grc/amoeba` (gateway and console), `amoeba-mcp` (MCP server, from `Dockerfile.mcp`), `amoeba-db` and `amoeba-skills` are each published for `linux/amd64` and `linux/arm64`.
 
 Each platform builds natively: amd64 on `ubuntu-24.04`, arm64 on `ubuntu-24.04-arm`. QEMU was rejected because emulated release builds of the Rust crate take far too long. Each build pushes by digest only; a merge job per image then joins the two digests into one manifest list with `docker buildx imagetools create` and applies the tags.
 
