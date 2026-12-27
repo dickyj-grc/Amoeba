@@ -72,6 +72,12 @@ Every pull request, into any branch, runs `cargo fmt --check`, `cargo clippy --a
 
 `.github/workflows/rust.yml` has one job per crate: the gateway at the root, `services/amoeba-db` (against a Postgres service container) and `services/amoeba-skills`. Each service crate has its own `Cargo.lock`, so each job builds in its own directory with its own `Swatinem/rust-cache` entry. Pull requests are not limited to `main`, so a pull request stacked on another one is checked before its base merges.
 
+### Compose files
+
+`scripts/check-compose.sh` runs `docker compose config` on every Compose file and each documented combination (the dev, e2e and observability overlays on `docker-compose.yml`; hardened and both tunnel profiles on the quick start; the public file; each example app's `compose.yaml`), with placeholder secrets.
+
+It also requires Prometheus in the observability example to sit on the `observability` network alone, the rule #93 fixed: Prometheus has no login. `.github/workflows/compose.yml` runs it on pull requests that touch a Compose file and on `main`.
+
 ### Dependency updates
 
 Dependabot (`.github/dependabot.yml`) opens weekly pull requests for base images, GitHub Actions, the three Cargo lockfiles and the console's npm packages.

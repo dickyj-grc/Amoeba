@@ -1,0 +1,28 @@
+name: Compose files
+
+# `docker compose config` on every Compose file and documented overlay
+# combination, plus the observability network rule. See
+# scripts/check-compose.sh.
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    paths:
+      - "**/docker-compose*.yml"
+      - "**/compose.yaml"
+      - "examples/observability/**"
+      - "scripts/check-compose.sh"
+      - ".github/workflows/compose.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v7
+    - name: Validate Compose files
+      run: scripts/check-compose.sh
