@@ -73,6 +73,15 @@
         }
       }
     },
+    "catalog": {
+      "type": "object",
+      "description": "Where the access editor and the tool hub find this app's resources and actions: endpoint reads them from the app at path, mcp from its approved tools; static, query and openapi as for a connected service. Suggestions only: nothing is granted until an admin saves access.",
+      "required": ["source"],
+      "properties": {
+        "source": { "enum": ["static", "endpoint", "mcp", "query", "openapi"] },
+        "path": { "type": "string", "description": "endpoint: an app-relative path such as /access-catalog. openapi: where the spec is served." }
+      }
+    },
     "tenant": { "type": "string", "description": "Only this org may call. Not with tenant_permissions or public." },
     "tenant_permissions": {
       "type": "object",

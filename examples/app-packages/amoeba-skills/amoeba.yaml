@@ -8,6 +8,11 @@ app:
 placement:
   port: 8080
   cooldown_seconds: 300
+# Where the access editor and the hub find one tool per live skill. Without
+# it the package installs but no skill is ever a tool.
+catalog:
+  source: endpoint
+  path: /access-catalog
 # No outbound access: the built-in library needs none. Importing from Git
 # repos needs `sandbox: {egress: true}`; check the flow guard first (see
 # lat.md/skills.md), or run imports in a second copy of this app.

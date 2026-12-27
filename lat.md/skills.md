@@ -52,6 +52,8 @@ The `SKILL.md` answer tells the AI to pass that version with each file request, 
 
 `GET /access-catalog` (signed admin identity only) lists one resource per live skill with one `read` action, `skill.<name>.read` on `GET skills/<name>`, plus one `propose` action.
 
+The package declares it as `catalog: {source: endpoint, path: /access-catalog}`. Without that line the service installs and serves HTTP, but no skill ever becomes a tool or appears in `skills/list`; the nightly e2e checks it ([[e2e#E2E#Skill library]]).
+
 Each skill is then its own hub tool (`amoeba-skills__<name>_read`), granted per role in the access grid, and the ledger names the skill fetched; one generic `get_skill` tool would hide which skill was used. Without a grant a new skill is invisible.
 
 [[services/amoeba-skills/src/catalog.rs#description]] ends each description with a hash of every file in the skill ([[services/amoeba-skills/src/validate.rs#content_hash]]). Approval pins the description, so any edit needs approval again. Drafts never appear, so a working skill does not vanish from search while a revision waits.
