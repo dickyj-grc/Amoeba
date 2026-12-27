@@ -74,7 +74,9 @@ Every pull request, into any branch, runs `cargo fmt --check`, `cargo clippy --a
 
 ### Compose files
 
-`scripts/check-compose.sh` runs `docker compose config` on every Compose file and each documented combination (the dev, e2e and observability overlays on `docker-compose.yml`; hardened and both tunnel profiles on the quick start; the public file; each example app's `compose.yaml`), with placeholder secrets.
+`scripts/check-compose.sh` runs `docker compose config` with placeholder secrets on every Compose file and each documented overlay combination.
+
+The combinations: the dev, e2e and observability overlays on `docker-compose.yml`; hardened and both tunnel profiles on the quick start; the public file; each example app's `compose.yaml`.
 
 It also requires Prometheus in the observability example to sit on the `observability` network alone, the rule #93 fixed: Prometheus has no login. `.github/workflows/compose.yml` runs it on pull requests that touch a Compose file and on `main`.
 
