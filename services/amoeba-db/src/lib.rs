@@ -211,12 +211,12 @@ pub fn router(svc: Arc<Service>) -> Router {
     Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/access-catalog", get(catalog::get))
-        .route("/tables/:table", get(list_rows).post(create_row))
+        .route("/tables/{table}", get(list_rows).post(create_row))
         .route(
-            "/tables/:table/:key",
+            "/tables/{table}/{key}",
             get(get_row).patch(update_row).delete(delete_row),
         )
-        .route("/queries/:name", post(run_query))
+        .route("/queries/{name}", post(run_query))
         .route("/mcp", post(mcp::handle))
         .with_state(svc)
 }
