@@ -75,6 +75,7 @@ pub fn verify_access_token(secret: &[u8], token: &str) -> Result<Claims, String>
         roles: c.roles,
         exp: c.exp,
         jti: c.jti,
+        iat: Some(c.iat as u64),
         resource: Some(c.aud),
         client_id: Some(c.client_id),
         ..Default::default()

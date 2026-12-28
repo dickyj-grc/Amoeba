@@ -7,17 +7,44 @@
 //! unexpired token. `RevocationStore::persistent` reloads the file at startup
 //! so revoked tokens stay revoked for the rest of their lifetime.
 
-use std::collections::HashSet;
+use super::Claims;
+use super::users::{DisableReason, UserStore};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::warn;
 
-/// Shared set of revoked JWT IDs (`jti`), optionally persisted to disk.
+/// Shared set of revoked JWT IDs (`jti`), optionally persisted to disk, and
+/// the users whose tokens are refused by `sub` ([`UserCutoff`]).
 #[derive(Clone, Default)]
 pub struct RevocationStore {
     revoked: Arc<RwLock<HashSet<String>>>,
     persist_path: Option<PathBuf>,
+    users: Arc<std::sync::RwLock<UserCutoffs>>,
+}
+
+/// Why tokens naming a user are refused, from `users.json`
+/// ([`super::users::User::disabled`], `tokens_valid_after`). This is
+/// kept in memory only: `users.json` is its record, loaded at startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UserCutoff {
+    /// Every token naming the user is refused.
+    pub disabled: bool,
+    /// An admin disabled the user, also when `users.json` could not be
+    /// written and still says otherwise: signing in does not end it.
+    pub by_admin: bool,
+    /// Tokens without `iat`, or issued at or before this Unix second, are
+    /// refused: they may predate the user's last disable.
+    pub valid_after: u64,
+}
+
+#[derive(Default)]
+struct UserCutoffs {
+    by_user: HashMap<String, UserCutoff>,
+    /// Set when `users.json` could not be read at startup: who is disabled
+    /// is unknown, so every user token is refused (service tokens still work).
+    unknown: bool,
 }
 
 impl RevocationStore {
@@ -39,6 +66,108 @@ impl RevocationStore {
         Self {
             revoked: Arc::new(RwLock::new(revoked)),
             persist_path: Some(path),
+            users: Default::default(),
+        }
+    }
+
+    fn user_cutoffs(&self) -> std::sync::RwLockWriteGuard<'_, UserCutoffs> {
+        self.users.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Takes the disabled users and token cutoffs from `users.json`, or,
+    /// when it could not be read, refuses every user token until it can.
+    pub fn load_user_cutoffs(&self, users: Result<&UserStore, String>) {
+        let mut cutoffs = self.user_cutoffs();
+        match users {
+            Ok(store) => {
+                cutoffs.unknown = false;
+                cutoffs.by_user = store
+                    .users
+                    .iter()
+                    .filter_map(|(name, u)| {
+                        let cutoff = UserCutoff {
+                            disabled: u.is_disabled(),
+                            by_admin: u
+                                .disabled
+                                .as_ref()
+                                .is_some_and(|d| d.reason == DisableReason::Admin),
+                            valid_after: u
+                                .tokens_valid_after
+                                .or(u.disabled.as_ref().map(|d| d.at))?,
+                        };
+                        Some((name.clone(), cutoff))
+                    })
+                    .collect();
+            }
+            Err(e) => {
+                warn!(
+                    "cannot read the users file ({e}); refusing every user token until it is fixed and the gateway restarts"
+                );
+                cutoffs.unknown = true;
+            }
+        }
+    }
+
+    /// Records a disable or enable of `user` in memory. The cutoff only
+    /// moves forward, so tokens refused once stay refused.
+    pub fn set_user_cutoff(&self, user: &str, disabled: bool, valid_after: u64) {
+        let mut cutoffs = self.user_cutoffs();
+        let entry = cutoffs
+            .by_user
+            .entry(user.to_string())
+            .or_insert(UserCutoff {
+                disabled,
+                by_admin: false,
+                valid_after,
+            });
+        entry.disabled = disabled;
+        entry.by_admin &= disabled;
+        entry.valid_after = entry.valid_after.max(valid_after);
+    }
+
+    /// Marks a disable already recorded here as an admin's
+    /// ([`UserCutoff::by_admin`]).
+    pub fn set_disabled_by_admin(&self, user: &str) {
+        if let Some(entry) = self.user_cutoffs().by_user.get_mut(user) {
+            entry.by_admin = entry.disabled;
+        }
+    }
+
+    pub fn user_cutoff(&self, user: &str) -> Option<UserCutoff> {
+        self.users
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .by_user
+            .get(user)
+            .copied()
+    }
+
+    /// Refuses a token naming a disabled user, or issued before the user's
+    /// last disable or enable. A token marked `service` names an app, never
+    /// a user. The shape of `sub` proves nothing: older accounts may be named
+    /// `mcp:<app>` too, so an unmarked token is held to the user of that name.
+    pub fn check_user(&self, claims: &Claims) -> Result<(), String> {
+        if claims.kind.as_deref() == Some("service") {
+            return Ok(());
+        }
+        let cutoffs = self.users.read().unwrap_or_else(|e| e.into_inner());
+        if cutoffs.unknown {
+            // Service tokens from before the mark have no `iat` either; a
+            // delegated token's caller already passed this check.
+            if claims.sub.starts_with("mcp:") && (claims.iat.is_none() || claims.via.is_some()) {
+                return Ok(());
+            }
+            return Err("user accounts are unavailable".to_string());
+        }
+        let Some(cutoff) = cutoffs.by_user.get(&claims.sub) else {
+            return Ok(());
+        };
+        if cutoff.disabled {
+            return Err("the user is disabled".to_string());
+        }
+        match claims.iat {
+            Some(iat) if iat > cutoff.valid_after => Ok(()),
+            _ => Err("the token predates the user's last disable".to_string()),
         }
     }
 
@@ -152,5 +281,70 @@ mod tests {
         store.revoke("fresh".to_string()).await;
         assert!(path.exists());
         std::fs::remove_file(&path).ok();
+    }
+
+    fn token(sub: &str, iat: Option<u64>) -> Claims {
+        Claims {
+            sub: sub.into(),
+            iat,
+            ..Default::default()
+        }
+    }
+
+    // @lat: [[users#Disabling a user#Token age decides after an enable]]
+    #[test]
+    fn a_cutoff_refuses_tokens_from_its_own_second_and_without_iat() {
+        let store = RevocationStore::new();
+        store.set_user_cutoff("ana", false, 1_000);
+        // Issued in the second of the disable or enable: refused, since it
+        // may come from before it.
+        assert!(store.check_user(&token("ana", Some(1_000))).is_err());
+        assert!(store.check_user(&token("ana", Some(999))).is_err());
+        assert!(store.check_user(&token("ana", None)).is_err());
+        assert!(store.check_user(&token("ana", Some(1_001))).is_ok());
+        // Never moved back, and a disable refuses everything.
+        store.set_user_cutoff("ana", false, 10);
+        assert!(store.check_user(&token("ana", Some(1_000))).is_err());
+        store.set_user_cutoff("ana", true, 10);
+        assert!(store.check_user(&token("ana", Some(5_000))).is_err());
+        // Other users, legacy tokens included, and service tokens pass.
+        assert!(store.check_user(&token("budi", None)).is_ok());
+        assert!(store.check_user(&token("mcp:reports", None)).is_ok());
+    }
+
+    // @lat: [[users#Disabling a user#Service tokens are told apart by their mark]]
+    #[test]
+    fn a_service_token_is_known_by_its_mark_not_its_name() {
+        let store = RevocationStore::new();
+        let service = Claims {
+            kind: Some("service".into()),
+            ..token("mcp:reports", Some(5))
+        };
+        let old_service = token("mcp:reports", None);
+        let user = token("mcp:reports", Some(5));
+        let delegated = Claims {
+            via: Some("reports".into()),
+            ..user.clone()
+        };
+        // No user of that name was ever disabled: all pass.
+        for t in [&service, &old_service, &user, &delegated] {
+            assert!(store.check_user(t).is_ok());
+        }
+        // Such a user is disabled: only the marked token surely is not theirs.
+        store.set_user_cutoff("mcp:reports", true, 1);
+        assert!(store.check_user(&service).is_ok());
+        for t in [&old_service, &user, &delegated] {
+            assert!(store.check_user(t).is_err());
+        }
+        // Users unknown: service tokens, old ones too, pass; users do not.
+        let store = RevocationStore::new();
+        store.load_user_cutoffs(Err("corrupt".into()));
+        for t in [&service, &old_service, &delegated] {
+            assert!(store.check_user(t).is_ok());
+        }
+        for sub in ["mcp:reports", "si:ti", "budi"] {
+            assert!(store.check_user(&token(sub, Some(5))).is_err(), "{sub}");
+        }
+        assert!(store.check_user(&token("si:ti", None)).is_err());
     }
 }

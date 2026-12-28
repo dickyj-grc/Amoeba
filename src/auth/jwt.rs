@@ -113,9 +113,10 @@ impl JwtEngine {
             return Err("issue_token is only supported in local HMAC mode".to_string());
         };
 
-        let exp = SystemTime::now()
+        let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        let exp = now
             .checked_add(ttl)
             .ok_or("token expiry overflowed")?
             .as_secs() as usize;
@@ -126,6 +127,7 @@ impl JwtEngine {
             roles: roles.to_vec(),
             exp,
             jti: uuid::Uuid::new_v4().to_string(),
+            iat: Some(now.as_secs()),
             kind: kind.map(String::from),
             request_id_authority,
             ..Default::default()

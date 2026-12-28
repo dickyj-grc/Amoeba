@@ -672,7 +672,7 @@ A `kind: admin` token keeps every role, `admin` included, for at most 30 days. O
 
 `GET /auth/mcp-tokens` lists the caller's unexpired personal tokens (metadata only); an admin adds `?all=true` for everyone's. `DELETE /auth/mcp-tokens/<jti>` revokes one: your own, or anyone's as an admin.
 
-New roles, a new password, or deleting the user ends all of that user's personal tokens at once ([[src/state.rs#AppState#revoke_personal_tokens_for_user]]), so no token keeps rights its user lost.
+New roles, a new password, disabling ([[users#Disabling a user]]) or deleting the user ends all of that user's personal tokens at once ([[src/state.rs#AppState#revoke_personal_tokens_for_user]]), so no token keeps rights its user lost.
 
 ## Flow guard
 

@@ -47,6 +47,8 @@ pub fn issue(caller: &Claims, app: &str, services: &[String]) -> Result<String, 
         roles: caller.roles.clone(),
         exp: caller.exp.min(now() + MAX_TTL_SECS),
         jti: caller.jti.clone(),
+        // The caller's, so it ends with the caller's token.
+        iat: caller.iat,
         svc: Some(services.to_vec()),
         via: Some(app.to_string()),
         ..Default::default()

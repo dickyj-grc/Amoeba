@@ -26,6 +26,11 @@ pub struct Claims {
     pub roles: Vec<String>,
     pub exp: usize,
     pub jti: String,
+    /// When the token was issued (Unix seconds). Tokens issued before this
+    /// field existed have none; for a user ever disabled they are refused
+    /// ([`revocation::RevocationStore::check_user`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iat: Option<u64>,
     /// Services this token may be used on; absent means any. Set on tokens
     /// an app gets to call services for its caller ([`delegation`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -157,10 +162,11 @@ impl JwtEngine {
             }
         };
 
-        if let Some(store) = &self.revocation_store
-            && store.is_revoked(&claims.jti).await
-        {
-            return Err("Token has been revoked".to_string());
+        if let Some(store) = &self.revocation_store {
+            if store.is_revoked(&claims.jti).await {
+                return Err("Token has been revoked".to_string());
+            }
+            store.check_user(&claims)?;
         }
 
         Ok(claims)

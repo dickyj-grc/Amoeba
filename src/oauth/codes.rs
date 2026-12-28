@@ -48,6 +48,14 @@ impl CodeStore {
         self.take_at(value, Instant::now())
     }
 
+    /// Drops every code waiting to be redeemed for `user`.
+    pub fn revoke_user(&self, user: &str) {
+        self.codes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, (code, _)| code.user != user);
+    }
+
     fn take_at(&self, value: &str, now: Instant) -> Option<AuthCode> {
         let (code, expires) = self
             .codes

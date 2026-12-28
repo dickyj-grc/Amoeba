@@ -187,11 +187,14 @@ pub struct TokenResponse {
     pub refresh_token: Option<String>,
 }
 
+/// Stands in for the `error` code of a refusal that names none.
+pub const NO_ERROR_CODE: &str = "error";
+
 /// Why a token request failed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TokenError {
-    /// The IdP refused the grant (`invalid_grant` and friends): for a
-    /// refresh, the account is disabled, deleted or signed out.
+    /// The IdP refused the request, with its `error` code. For a refresh,
+    /// `invalid_grant` means the account is disabled, deleted or signed out.
     Refused(String),
     /// The IdP could not be reached or answered with a server error.
     Unavailable(String),
@@ -319,7 +322,7 @@ impl Client {
             let error = body
                 .get("error")
                 .and_then(Value::as_str)
-                .unwrap_or("error")
+                .unwrap_or(NO_ERROR_CODE)
                 .to_string();
             return Err(TokenError::Refused(error));
         }

@@ -7,7 +7,7 @@
 //! when there are no users, and writes an empty service catalog when there is
 //! none. Nothing that already exists is changed.
 
-use crate::auth::users::UserStore;
+use crate::auth::users::{UserStore, UsersFileLock};
 use rand_core::{OsRng, RngCore};
 use std::path::Path;
 
@@ -46,8 +46,14 @@ pub fn existing_jwt_secret(dir: &Path) -> Result<Option<String>, String> {
 /// Creates `admin` (roles `admin`, org `default`) when `users_file` has no
 /// users. Returns the new password, also written to `dir/admin-password`.
 pub fn ensure_admin(users_file: &str, dir: &Path) -> Result<Option<String>, String> {
+    let has_users = |store: &UserStore| !store.users.is_empty();
+    if has_users(&UserStore::load(users_file).map_err(|e| e.to_string())?) {
+        return Ok(None);
+    }
+    // Again under the lock: `amoeba-admin` may have just added someone.
+    let _lock = UsersFileLock::acquire(users_file).map_err(|e| e.to_string())?;
     let mut store = UserStore::load(users_file).map_err(|e| e.to_string())?;
-    if !store.users.is_empty() {
+    if has_users(&store) {
         return Ok(None);
     }
     let password = random_password(20);

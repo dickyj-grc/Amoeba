@@ -233,7 +233,7 @@ amoeba-admin delete-user analyst_user
 amoeba-admin add-user viewer_bot secret --roles viewer --org org_client_alpha --users-file ./config/users.json
 ```
 
-Each command loads `users.json`, applies the change, and rewrites the file with `0600` permissions (owner read/write only) — the file holds password hashes, so it's never left world-readable. In the Docker Compose deployment, run this via `docker compose exec orchestrator amoeba-admin ...` against the mounted `/etc/amoeba/users.json`.
+Each command loads `users.json`, applies the change, and rewrites the file with `0600` permissions (owner read/write only) — the file holds password hashes, so it's never left world-readable. It takes the same lock as the gateway, so it is safe to run while the gateway is up; if the lock stays taken for 5 seconds, the command fails and changes nothing. In the Docker Compose deployment, run this via `docker compose exec orchestrator amoeba-admin ...` against the mounted `/etc/amoeba/users.json`.
 
 ### `/admin/users` HTTP API
 
@@ -245,8 +245,12 @@ Once at least one admin exists, everyone else can be managed over HTTP instead o
 | `POST` | `/admin/users` | `{"username", "password", "roles", "org_id"}` | `201 Created`, `409 Conflict` if the username exists, `400` for a weak password (under 8 characters), bad username or a role with a comma |
 | `PATCH` | `/admin/users/:username` | any of `{"password", "roles", "org_id"}` | `200 OK`, `404` if unknown, `400` if body is empty, `409` if it would remove the last admin or your own admin role |
 | `DELETE` | `/admin/users/:username` | — | `204 No Content`, `404` if unknown, `409` for yourself or the last admin |
+| `POST` | `/admin/users/:username/disable` | — | `200` with what was revoked: no sign-in, and every token they hold is refused. `404` if unknown, `409` for yourself or the last admin, `500` with `"saved": false` if it holds only until a restart: retry |
+| `POST` | `/admin/users/:username/enable` | — | `200`: they can sign in again, but no token from before works. `404` if unknown |
 
 The web console's **Users** page uses these routes. A new password ends the user's connected AI apps (OAuth); new roles end their current access tokens so the next refresh carries the new roles. With `auth.mode = "jwks"` users are managed in your identity provider and these routes answer `409`.
+
+People who sign in with an `[[auth.providers]]` entry are disabled by Amoeba when that provider refuses them; it asks every `[auth] leaver_check_minutes` (15). Such a disable ends when they sign in with it again, an admin's only with `/enable`. The page does not show who is disabled yet; `GET /admin/users` does. Before going back to a version without these routes, see "Before a rollback" in `lat.md/users.md`.
 
 ```bash
 curl -X POST https://compute.yourdomain.com/admin/users \

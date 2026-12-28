@@ -1,10 +1,11 @@
 //! "Sign in with Google, Microsoft or Keycloak": the identity providers in
 //! `[[auth.providers]]`, the sign-ins in flight, creating users on first
-//! sign-in, and asking the IdP whether an account is still active before
-//! its AI app connections are refreshed.
+//! sign-in, and asking the IdP whether an account is still active: on a
+//! timer ([`crate::lifecycle::leaver`]) and before its AI app connections
+//! are refreshed.
 
 use super::claims_map::ClaimMapping;
-use super::idp_sessions::IdpSessions;
+use super::idp_sessions::{IdpSession, IdpSessions};
 use super::oidc::{self, TokenError};
 use super::users::{IdpLink, User, UserStore};
 use crate::config::settings::ProviderSettings;
@@ -21,8 +22,24 @@ use tracing::{info, warn};
 const PENDING_TTL: Duration = Duration::from_secs(600);
 const PENDING_MAX: usize = 2_000;
 /// A good answer from the IdP is reused this long, so several connections
-/// refreshing together ask once.
-const ACTIVE_CACHE: Duration = Duration::from_secs(60);
+/// refreshing together ask once. Clearly less than a minute, the shortest time
+/// between two checks for people who left, so that the next one asks again.
+const ACTIVE_CACHE: Duration = Duration::from_secs(50);
+/// Refusals that say nothing about the account: of Amoeba's own request (RFC
+/// 6749 section 5.2), such as for a wrong or expired client secret, or by an
+/// IdP in trouble.
+const NOT_ABOUT_THE_ACCOUNT: &[&str] = &[
+    "invalid_client",
+    "unauthorized_client",
+    "invalid_request",
+    "unsupported_grant_type",
+    "invalid_scope",
+    "server_error",
+    "temporarily_unavailable",
+    // Keycloak, to everyone, while the realm is disabled.
+    "access_denied",
+    oidc::NO_ERROR_CODE,
+];
 
 pub struct Provider {
     pub settings: ProviderSettings,
@@ -112,8 +129,16 @@ pub struct Pending {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Activity {
     Active,
-    /// Disabled, deleted, signed out everywhere, or never gave Amoeba a
-    /// refresh token: its connections end.
+    /// The IdP refused the account's refresh token `refused`: disabled,
+    /// deleted or signed out everywhere. The user's access ends
+    /// ([`crate::lifecycle::leaver`]).
+    Left {
+        reason: String,
+        refused: IdpSession,
+    },
+    /// Nothing shows the account is still active, and nothing shows it is
+    /// gone (never gave Amoeba a refresh token, must sign in again): its
+    /// connections end, the user stays.
     Inactive(String),
     /// The IdP could not answer; try again later and keep the connection.
     Unavailable(String),
@@ -162,6 +187,10 @@ impl Providers {
 
     pub fn get(&self, id: &str) -> Option<&Arc<Provider>> {
         self.list.iter().find(|p| p.id() == id)
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.list.iter().map(|p| p.id())
     }
 
     /// Providers with a sign-in button: `(id, name)`.
@@ -295,7 +324,8 @@ impl Providers {
     }
 
     /// Asks the IdP whether `user` is still active, with their refresh
-    /// token. A refusal drops the stored token; roles in a new ID token
+    /// token. A refused token stays stored until the user is disabled, so a
+    /// caller that could not do that is told again. Roles in a new ID token
     /// are applied to the user.
     pub async fn check_active(&self, users_file: &str, user: &str, link: &IdpLink) -> Activity {
         let Some(provider) = self.get(&link.provider) else {
@@ -353,9 +383,14 @@ impl Providers {
                     .insert(user.to_string(), Instant::now());
                 Activity::Active
             }
+            Err(TokenError::Refused(e)) if e == "invalid_grant" => Activity::Left {
+                reason: format!("the IdP refused the refresh ({e})"),
+                refused: session,
+            },
+            Err(TokenError::Refused(e)) if NOT_ABOUT_THE_ACCOUNT.contains(&e.as_str()) => {
+                Activity::Unavailable(format!("the IdP refused Amoeba's request ({e})"))
+            }
             Err(TokenError::Refused(e)) => {
-                self.sessions.remove(user);
-                self.forget_check(user);
                 Activity::Inactive(format!("the IdP refused the refresh ({e})"))
             }
             Err(TokenError::Unavailable(e)) => Activity::Unavailable(e),
@@ -384,6 +419,10 @@ fn clean_username(raw: &str) -> String {
 /// Creates the user on first sign-in, or finds them by their IdP account.
 /// Roles from the token, when it carries any, replace the stored ones; a
 /// new user without any gets the provider's `default_roles`.
+///
+/// Never enables a disabled user. One the IdP had refused passes, still
+/// disabled: [`crate::state::AppState::restore_returned`] enables them if
+/// this is their own sign-in.
 pub async fn provision(
     users_file: &str,
     provider: &Provider,
@@ -396,7 +435,8 @@ pub async fn provision(
         .ok_or("the IdP token has no user id")?;
     let idp_roles = provider.mapping.idp_roles(claims);
     let org = provider.mapping.org(claims);
-    let _guard = crate::routing::admin::users_lock().lock().await;
+    let (_guard, file_lock) = crate::routing::admin::lock_users(users_file).await;
+    let _file_lock = file_lock.map_err(|e| e.to_string())?;
     let mut store = UserStore::load(users_file).map_err(|e| e.to_string())?;
     let existing = store
         .find_linked(provider.id(), &subject)
@@ -404,6 +444,10 @@ pub async fn provision(
     let username = match existing {
         Some(name) => {
             let user = store.users.get_mut(&name).expect("just found");
+            // Only an admin undoes an admin's disable.
+            if user.is_disabled() && !user.may_return_by_sign_in() {
+                return Err(format!("the account '{name}' is disabled"));
+            }
             if let Some(roles) = idp_roles {
                 user.roles = roles;
             }
@@ -434,6 +478,8 @@ pub async fn provision(
                         provider: provider.id().to_string(),
                         subject,
                     }),
+                    disabled: None,
+                    tokens_valid_after: None,
                 },
             );
             info!(user = %wanted, provider = %provider.id(), "created a user on first sign-in");
@@ -453,7 +499,8 @@ async fn sync_roles(
     let Some(roles) = provider.mapping.idp_roles(claims) else {
         return Ok(());
     };
-    let _guard = crate::routing::admin::users_lock().lock().await;
+    let (_guard, file_lock) = crate::routing::admin::lock_users(users_file).await;
+    let _file_lock = file_lock.map_err(|e| e.to_string())?;
     let mut store = UserStore::load(users_file).map_err(|e| e.to_string())?;
     let Some(u) = store.users.get_mut(user) else {
         return Ok(());
@@ -468,6 +515,49 @@ async fn sync_roles(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ana's provider, where nothing listens.
+    fn unreachable_idp() -> (Providers, IdpLink) {
+        let settings: ProviderSettings = serde_json::from_value(serde_json::json!({
+            "id": "kc", "preset": "keycloak", "issuer": "http://127.0.0.1:1",
+            "client_id": "amoeba", "client_secret": "s",
+        }))
+        .unwrap();
+        let providers = Providers::new(&[settings], "https://gw.example.com", None).unwrap();
+        providers.sessions.set("ana", "kc", "rt");
+        let link = IdpLink {
+            provider: "kc".into(),
+            subject: "kc-user-1".into(),
+        };
+        (providers, link)
+    }
+
+    /// No answer is not a refusal.
+    #[tokio::test]
+    async fn an_unreachable_idp_is_not_a_refusal() {
+        let (providers, link) = unreachable_idp();
+        let activity = providers.check_active("unused.json", "ana", &link).await;
+        assert!(matches!(activity, Activity::Unavailable(_)));
+        assert!(providers.sessions.get("ana").is_some());
+    }
+
+    /// Checks a minute apart, the first of which took up to ten seconds.
+    // @lat: [[users#People who left#The next check asks again]]
+    #[tokio::test]
+    async fn the_next_check_asks_again() {
+        let (providers, link) = unreachable_idp();
+        for (seconds_ago, reused) in [(5, true), (50, false), (60, false)] {
+            let answered = Instant::now() - Duration::from_secs(seconds_ago);
+            providers
+                .checked
+                .lock()
+                .unwrap()
+                .insert("ana".into(), answered);
+            let activity = providers.check_active("unused.json", "ana", &link).await;
+            let active = matches!(activity, Activity::Active);
+            assert_eq!(active, reused, "{seconds_ago} seconds: {activity:?}");
+        }
+    }
 
     #[test]
     fn usernames_are_cleaned() {

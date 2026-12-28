@@ -33,6 +33,11 @@ jwks_url = "https://auth.amoeba.example.com/.well-known/jwks.json"
 # Required only if mode = "local_jwt"
 jwt_secret = "env:AMOEBA_LOCAL_JWT_SECRET"
 users_file = "/etc/amoeba/users.json"
+# How often to ask the [[auth.providers]] below whether the people who sign in
+# with them are still active; whoever is not loses all access until they sign
+# in again. 0 turns off this timer only: a refusal when an AI app refreshes
+# its connection still ends their access. Keep it above the first [[auth.providers]].
+# leaver_check_minutes = 15
 
 # "Sign in with ..." (local_jwt mode; needs [oauth] public_url or a domain).
 # Users are created on first sign-in; register the redirect URI

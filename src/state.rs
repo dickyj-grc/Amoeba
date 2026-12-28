@@ -3,8 +3,10 @@
 use crate::apps::build::BuildProgress;
 use crate::apps::state::{AppLifecycleSnapshot, AppLifecycleState};
 use crate::auth::JwtEngine;
+use crate::auth::idp_sessions::IdpSession;
 use crate::auth::issued::IssuedTokenStore;
 use crate::auth::revocation::RevocationStore;
+use crate::auth::users::{DisableReason, Disabled};
 use crate::config::schema::ServiceCatalog;
 use crate::config::watcher::{load_catalog, spawn_file_watcher};
 use crate::lifecycle::container::ServiceRuntimeState;
@@ -17,6 +19,70 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::warn;
+
+/// The result of [`AppState::disable_user`] or [`AppState::enable_user`].
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct AccessChange {
+    pub user: String,
+    pub disabled: bool,
+    pub personal_tokens_revoked: usize,
+    pub connections_revoked: usize,
+    /// The `jti` of every personal and OAuth token revoked, for the log.
+    #[serde(skip)]
+    pub revoked: Vec<String>,
+}
+
+impl AccessChange {
+    fn unchanged(user: &str, disabled: bool) -> Self {
+        Self {
+            user: user.to_string(),
+            disabled,
+            personal_tokens_revoked: 0,
+            connections_revoked: 0,
+            revoked: Vec::new(),
+        }
+    }
+
+    /// Stands in for the ledger row of a disable: who, by whom, and what was
+    /// revoked, by `jti` only.
+    fn log_disable(&self, by: &str, saved: bool) {
+        tracing::info!(
+            user = %self.user,
+            by = %by,
+            personal_tokens = self.personal_tokens_revoked,
+            connections = self.connections_revoked,
+            revoked = %self.revoked.join(","),
+            saved,
+            "🚫 user disabled"
+        );
+    }
+}
+
+/// The result of [`AppState::disable_leaver`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum LeaverChange {
+    Ended,
+    AlreadyDisabled,
+    /// The user signed in again after the refusal; nothing changed.
+    SignedInAgain,
+}
+
+#[derive(Debug)]
+pub enum AccessChangeError {
+    NotFound,
+    /// Disabling would leave no enabled admin.
+    LastAdmin,
+    /// `users.json` could not be read or written; nothing changed.
+    Unavailable(String),
+    /// The user is disabled and their tokens revoked in memory, but
+    /// `users.json` was not written: after a restart they would be enabled
+    /// again. Retrying the disable writes it.
+    NotSaved {
+        change: AccessChange,
+        error: String,
+        user_found: bool,
+    },
+}
 
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const UPSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -182,6 +248,12 @@ impl AppState {
             docker,
         });
 
+        // Disabled users stay disabled across restarts: users.json holds it.
+        let users = crate::auth::users::UserStore::load(users_file).map_err(|e| e.to_string());
+        for store in state.user_cutoff_stores() {
+            store.load_user_cutoffs(users.as_ref().map_err(Clone::clone));
+        }
+
         Self::watch_config(state.clone(), config_path.to_string());
         spawn_reaper_thread(state.clone());
         Self::spawn_initial_readiness_probes(state.clone());
@@ -327,6 +399,276 @@ impl AppState {
                 store.revoke(jti.clone()).await;
             }
         }
+    }
+
+    /// The stores that refuse a user's tokens by `sub`: the one the JWT
+    /// engine checks, and the state's if it is another.
+    fn user_cutoff_stores(&self) -> Vec<&RevocationStore> {
+        let mut stores: Vec<&RevocationStore> = self.jwt_engine.revocation_store.iter().collect();
+        stores.extend(self.revocation_store.iter());
+        stores
+    }
+
+    /// Whether all of `user`'s tokens are refused in memory.
+    fn is_cut_off(&self, user: &str) -> bool {
+        self.user_cutoff_stores()
+            .iter()
+            .any(|s| s.user_cutoff(user).is_some_and(|c| c.disabled))
+    }
+
+    /// Whether an admin disabled `user`, saved or not.
+    fn is_cut_off_by_admin(&self, user: &str) -> bool {
+        self.user_cutoff_stores()
+            .iter()
+            .any(|s| s.user_cutoff(user).is_some_and(|c| c.by_admin))
+    }
+
+    /// Refuses all of `user`'s tokens, in memory, until an admin enables them.
+    fn cut_off_by_admin(&self, user: &str, now: u64) {
+        self.cut_off_user(user, true, now);
+        for store in self.user_cutoff_stores() {
+            store.set_disabled_by_admin(user);
+        }
+    }
+
+    /// Refuses `user`'s tokens issued up to `valid_after` (all of them
+    /// while `disabled`), in memory, at once.
+    pub fn cut_off_user(&self, user: &str, disabled: bool, valid_after: u64) {
+        for store in self.user_cutoff_stores() {
+            store.set_user_cutoff(user, disabled, valid_after);
+        }
+    }
+
+    /// Disables a user: no sign-in, no new token, and every token they hold
+    /// refused, whatever kind (console, personal incl. `admin`, OAuth,
+    /// delegated). The refusal is in memory before `users.json` is written,
+    /// so a failed write still stops the user until a restart
+    /// ([`AccessChangeError::NotSaved`]). The last enabled admin cannot be
+    /// disabled. `by` is who asked, kept with the disable and logged.
+    pub async fn disable_user(
+        &self,
+        user: &str,
+        by: &str,
+    ) -> Result<AccessChange, AccessChangeError> {
+        use crate::routing::admin::{enabled_admin_count, is_admin, lock_users};
+        // Without a revocation store nothing would refuse their tokens.
+        if self.user_cutoff_stores().is_empty() {
+            return Err(AccessChangeError::Unavailable(
+                "token revocation is not configured".to_string(),
+            ));
+        }
+        let now = crate::auth::issued::now_secs();
+        // Without the file lock nothing is written, but the user is stopped.
+        let (guard, file_lock) = lock_users(&self.users_file).await;
+        let (saved, existed) = match crate::auth::users::UserStore::load(&self.users_file) {
+            Ok(mut store) => {
+                if store
+                    .users
+                    .get(user)
+                    .is_some_and(|u| is_admin(u) && !u.is_disabled())
+                    && enabled_admin_count(&store) <= 1
+                {
+                    return Err(AccessChangeError::LastAdmin);
+                }
+                let Some(u) = store.users.get_mut(user) else {
+                    return Err(AccessChangeError::NotFound);
+                };
+                // Also over a sweep's disable: signing in no longer ends it.
+                if u.disabled.is_none() || u.may_return_by_sign_in() {
+                    u.disabled = Some(Disabled {
+                        at: u.disabled.as_ref().map_or(now, |d| d.at),
+                        reason: DisableReason::Admin,
+                        by: (!by.is_empty()).then(|| by.to_string()),
+                    });
+                }
+                u.tokens_valid_after = Some(u.tokens_valid_after.unwrap_or(0).max(now));
+                self.cut_off_by_admin(user, now);
+                let saved = match &file_lock {
+                    Ok(_) => store.save(&self.users_file).map_err(|e| e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                };
+                (saved, true)
+            }
+            // Whether the user exists is unknown: refuse their tokens anyway.
+            Err(e) => {
+                self.cut_off_by_admin(user, now);
+                (Err(e.to_string()), false)
+            }
+        };
+        drop((file_lock, guard));
+        let change = self.end_access_of(user, true, false).await;
+        change.log_disable(by, saved.is_ok());
+        match saved {
+            Ok(()) => Ok(change),
+            Err(error) => Err(AccessChangeError::NotSaved {
+                change,
+                error,
+                user_found: existed,
+            }),
+        }
+    }
+
+    /// Disables a user whose identity provider turned down their refresh
+    /// token `refused`, until they sign in with it again
+    /// ([`Self::restore_returned`]). Unlike [`Self::disable_user`] it writes
+    /// `users.json` first, since only a disable whose reason is on record may
+    /// end that way. If the write fails nothing changes and the refused token
+    /// stays stored, so the next check tries again.
+    pub async fn disable_leaver(
+        &self,
+        user: &str,
+        refused: &IdpSession,
+    ) -> Result<LeaverChange, AccessChangeError> {
+        use crate::routing::admin::{enabled_admin_count, is_admin, lock_users};
+        let unavailable = |e: String| AccessChangeError::Unavailable(e);
+        if self.user_cutoff_stores().is_empty() {
+            return Err(unavailable("token revocation is not configured".into()));
+        }
+        // Held to the end: a sign-in waits for it before it gets a token
+        // ([`Self::restore_returned`]), so none of its tokens is ended here.
+        let (guard, file_lock) = lock_users(&self.users_file).await;
+        let file_lock = file_lock.map_err(|e| unavailable(e.to_string()))?;
+        let now = crate::auth::issued::now_secs();
+        let mut store = crate::auth::users::UserStore::load(&self.users_file)
+            .map_err(|e| unavailable(e.to_string()))?;
+        let one_admin = enabled_admin_count(&store) <= 1;
+        let Some(u) = store.users.get_mut(user) else {
+            return Err(AccessChangeError::NotFound);
+        };
+        // In memory only: an admin's disable that could not be saved. It
+        // stays the admin's, so no sign-in can end it.
+        if u.is_disabled() || self.is_cut_off(user) {
+            return Ok(LeaverChange::AlreadyDisabled);
+        }
+        let session = self.providers.get().and_then(|p| p.sessions.get(user));
+        if session.as_ref() != Some(refused) {
+            return Ok(LeaverChange::SignedInAgain);
+        }
+        if is_admin(u) && one_admin {
+            return Err(AccessChangeError::LastAdmin);
+        }
+        u.disabled = Some(Disabled {
+            at: now,
+            reason: DisableReason::IdpRefused,
+            by: None,
+        });
+        u.tokens_valid_after = Some(u.tokens_valid_after.unwrap_or(0).max(now));
+        store
+            .save(&self.users_file)
+            .map_err(|e| unavailable(e.to_string()))?;
+        self.cut_off_user(user, true, now);
+        drop(file_lock);
+        let change = self.end_access_of(user, true, true).await;
+        // Not that of a sign-in under way, which is stored without the guard.
+        if let Some(providers) = self.providers.get() {
+            providers.sessions.remove_if(user, refused);
+        }
+        drop(guard);
+        change.log_disable("identity provider", true);
+        Ok(LeaverChange::Ended)
+    }
+
+    /// Enables a user disabled by [`Self::disable_leaver`], now that they
+    /// signed in with their identity provider again; anyone else, disabled by
+    /// an admin included, is left as they are. Returns once a token issued
+    /// now is newer than the cutoff.
+    pub async fn restore_returned(&self, user: &str) -> Result<(), AccessChangeError> {
+        self.enable(user, "their own sign-in", true).await?;
+        // A token from the cutoff's own second is refused. Asked of the
+        // cutoff, since another sign-in may have enabled them just now.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let cut_this_second = self.user_cutoff_stores().iter().any(|s| {
+            s.user_cutoff(user)
+                .is_some_and(|c| c.valid_after >= now.as_secs())
+        });
+        if cut_this_second {
+            let past = Duration::from_nanos(now.subsec_nanos().into());
+            tokio::time::sleep(Duration::from_secs(1) - past).await;
+        }
+        Ok(())
+    }
+
+    /// Enables a disabled user again. Their tokens from before stay refused:
+    /// the cutoff moves to now, and whatever was issued while they were
+    /// disabled is revoked. Written to `users.json` first; if that fails the
+    /// user stays disabled. A user who is not disabled is left alone.
+    pub async fn enable_user(
+        &self,
+        user: &str,
+        by: &str,
+    ) -> Result<AccessChange, AccessChangeError> {
+        self.enable(user, by, false).await
+    }
+
+    /// Both ways of enabling a user. `returning`: they signed in themselves,
+    /// which ends only a disable that allows it, and keeps the IdP session
+    /// they just got.
+    async fn enable(
+        &self,
+        user: &str,
+        by: &str,
+        returning: bool,
+    ) -> Result<AccessChange, AccessChangeError> {
+        // Held until the runtime cutoff is set, so a disable cannot fall in
+        // between and be undone in memory. The clock is read under it: tokens
+        // signed while this waited are cut off too.
+        let (guard, file_lock) = crate::routing::admin::lock_users(&self.users_file).await;
+        let file_lock = file_lock.map_err(|e| AccessChangeError::Unavailable(e.to_string()))?;
+        let now = crate::auth::issued::now_secs();
+        let mut store = crate::auth::users::UserStore::load(&self.users_file)
+            .map_err(|e| AccessChangeError::Unavailable(e.to_string()))?;
+        let in_memory = self.is_cut_off(user);
+        let Some(u) = store.users.get_mut(user) else {
+            return Err(AccessChangeError::NotFound);
+        };
+        let applies = if returning {
+            // Not what users.json says alone: an admin's disable on top of the
+            // check's may have failed to be saved.
+            u.may_return_by_sign_in() && !self.is_cut_off_by_admin(user)
+        } else {
+            u.is_disabled() || in_memory
+        };
+        if !applies {
+            return Ok(AccessChange::unchanged(user, u.is_disabled()));
+        }
+        u.disabled = None;
+        u.tokens_valid_after = Some(u.tokens_valid_after.unwrap_or(0).max(now));
+        store
+            .save(&self.users_file)
+            .map_err(|e| AccessChangeError::Unavailable(e.to_string()))?;
+        drop(file_lock);
+        let change = self.end_access_of(user, false, returning).await;
+        self.cut_off_user(user, false, now);
+        drop(guard);
+        tracing::info!(user = %user, by = %by, "✅ user enabled; tokens from before stay refused");
+        Ok(change)
+    }
+
+    /// Revokes every token and connection `user` holds: unredeemed OAuth
+    /// codes, grants and their access tokens, personal tokens, and the IdP
+    /// session unless `keep_session`. Codes go first, so none becomes a grant
+    /// after the grants went.
+    async fn end_access_of(&self, user: &str, disabled: bool, keep_session: bool) -> AccessChange {
+        let mut change = AccessChange::unchanged(user, disabled);
+        if let Some(oauth) = self.oauth.get() {
+            oauth.codes.revoke_user(user);
+            for grant in oauth.grants.revoke_user(user) {
+                let live = grant.live_access_tokens();
+                self.revoke_access_tokens(&live).await;
+                change.connections_revoked += 1;
+                change.revoked.extend(live);
+            }
+        }
+        let personal = self.issued_tokens.remove_personal_of(user).await;
+        self.revoke_access_tokens(&personal).await;
+        change.personal_tokens_revoked = personal.len();
+        change.revoked.extend(personal);
+        if let Some(providers) = self.providers.get().filter(|_| !keep_session) {
+            providers.sessions.remove(user);
+        }
+        change
     }
 
     /// Read the lifecycle state for a service, if one exists.

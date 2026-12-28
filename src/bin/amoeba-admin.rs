@@ -13,7 +13,7 @@
 //!   amoeba-admin upgrade <version> [--compose-dir /opt/amoeba] [options]
 //!   amoeba-admin upgrade --binary <new amoeba> --restart-cmd <cmd> [options]
 
-use amoeba::auth::users::UserStore;
+use amoeba::auth::users::{UserStore, UsersFileLock};
 use std::env;
 use std::io::{Read, Write};
 use std::process::ExitCode;
@@ -125,7 +125,9 @@ fn run_add_user(args: &[String]) -> Result<(), String> {
     };
     let roles = flags.roles.ok_or("missing required --roles")?;
     let org = flags.org.ok_or("missing required --org")?;
+    amoeba::routing::admin::validate_username(username).map_err(|(_, e)| e)?;
 
+    let _lock = UsersFileLock::acquire(&flags.users_file).map_err(|e| e.to_string())?;
     let mut store = UserStore::load(&flags.users_file).map_err(|e| e.to_string())?;
     store
         .add_user(username, password, roles, org)
@@ -142,6 +144,7 @@ fn run_delete_user(args: &[String]) -> Result<(), String> {
         return Err("usage: delete-user <username>".into());
     };
 
+    let _lock = UsersFileLock::acquire(&flags.users_file).map_err(|e| e.to_string())?;
     let mut store = UserStore::load(&flags.users_file).map_err(|e| e.to_string())?;
     store.delete_user(username).map_err(|e| e.to_string())?;
     store.save(&flags.users_file).map_err(|e| e.to_string())?;
@@ -163,6 +166,7 @@ fn run_update_user(args: &[String]) -> Result<(), String> {
         return Err("nothing to update: pass --password, --roles, and/or --org".into());
     }
 
+    let _lock = UsersFileLock::acquire(&flags.users_file).map_err(|e| e.to_string())?;
     let mut store = UserStore::load(&flags.users_file).map_err(|e| e.to_string())?;
     store
         .update_user(username, flags.password.as_deref(), flags.roles, flags.org)
@@ -214,6 +218,33 @@ mod tests {
     #[test]
     fn errors_when_flag_value_missing() {
         assert!(parse_flags(&args(&["dicky", "--roles"])).is_err());
+    }
+
+    // @lat: [[users#Safety rules#The CLI checks new usernames]]
+    #[test]
+    fn add_user_refuses_the_usernames_the_api_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("users.json");
+        let add = |name: &str| {
+            run_add_user(&args(&[
+                name,
+                "a-long-password",
+                "--roles",
+                "analyst",
+                "--org",
+                "org",
+                "--users-file",
+                file.to_str().unwrap(),
+            ]))
+        };
+        for name in ["si:ti", "mcp:reports", "../x", ""] {
+            let err = add(name).unwrap_err();
+            assert!(err.contains("username must be"), "{name}: {err}");
+        }
+        assert!(!file.exists(), "nothing was written");
+        add("si.ti").unwrap();
+        let store = UserStore::load(file.to_str().unwrap()).unwrap();
+        assert!(store.users.contains_key("si.ti"));
     }
 
     #[test]

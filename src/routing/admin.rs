@@ -2,22 +2,24 @@
 //! which must run after `unified_auth_middleware` on these routes.
 //!
 //! The console's Users page uses these. Rules that keep the gateway usable
-//! live here, not only in the UI: the last admin cannot be deleted or
-//! demoted, an admin cannot delete or demote themselves, and a password or
-//! role change takes effect on the user's connected AI apps at once.
+//! live here, not only in the UI: the last admin cannot be deleted, demoted
+//! or disabled, an admin cannot delete, demote or disable themselves, and a
+//! password or role change takes effect on the user's connected AI apps at
+//! once.
 
 use crate::apps::hub::may_call;
-use crate::auth::users::{UserStore, UserStoreError};
+use crate::auth::users::{USERS_LOCK_TIMEOUT, User, UserStore, UserStoreError, UsersFileLock};
 use crate::auth::{AuthMode, Claims};
 use crate::config::schema::{InterfaceType, ServiceCatalog};
 use crate::routing::operation::authorize;
-use crate::state::AppState;
+use crate::state::{AccessChangeError, AppState};
 use axum::{
     Extension, Json,
     extract::{Path, State},
     http::StatusCode,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -62,6 +64,24 @@ fn bad_request(message: impl Into<String>) -> HttpError {
 pub fn users_lock() -> &'static Mutex<()> {
     static LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
+}
+
+/// Takes [`users_lock`], then the lock shared with `amoeba-admin`; every
+/// change in the gateway takes them in this order. The first is returned even
+/// when the second fails, for a disable, which then still acts in memory.
+///
+/// The time limit counts from the call: requests queued behind a stuck
+/// process give up together, not one after the other.
+pub async fn lock_users(
+    users_file: &str,
+) -> (
+    tokio::sync::MutexGuard<'static, ()>,
+    Result<UsersFileLock, UserStoreError>,
+) {
+    let deadline = std::time::Instant::now() + USERS_LOCK_TIMEOUT;
+    let guard = users_lock().lock().await;
+    let file = UsersFileLock::acquire_until(users_file, deadline).await;
+    (guard, file)
 }
 
 /// Users live in `users.json` only in local JWT mode; with an outside
@@ -129,11 +149,17 @@ fn validate_org(org: &str) -> Result<String, HttpError> {
     Ok(org.to_string())
 }
 
-fn admin_count(store: &UserStore) -> usize {
+pub fn is_admin(user: &User) -> bool {
+    user.roles.iter().any(|r| r == ADMIN_ROLE)
+}
+
+/// Admins who can still sign in: a disabled admin does not keep the
+/// gateway manageable, so it does not count toward the last-admin rule.
+pub fn enabled_admin_count(store: &UserStore) -> usize {
     store
         .users
         .values()
-        .filter(|u| u.roles.iter().any(|r| r == ADMIN_ROLE))
+        .filter(|u| is_admin(u) && !u.is_disabled())
         .count()
 }
 
@@ -147,7 +173,8 @@ pub async fn create_user(
     let roles = normalize_roles(payload.roles)?;
     let org = validate_org(&payload.org_id)?;
 
-    let _guard = users_lock().lock().await;
+    let (_guard, file_lock) = lock_users(&state.users_file).await;
+    let _file_lock = file_lock.map_err(to_http_error)?;
     let mut store = UserStore::load(&state.users_file).map_err(to_http_error)?;
     store
         .add_user(&payload.username, &payload.password, roles, org)
@@ -175,15 +202,14 @@ pub async fn update_user(
     let roles = payload.roles.map(normalize_roles).transpose()?;
     let org = payload.org_id.as_deref().map(validate_org).transpose()?;
 
-    let _guard = users_lock().lock().await;
+    let (_guard, file_lock) = lock_users(&state.users_file).await;
+    let _file_lock = file_lock.map_err(to_http_error)?;
     let mut store = UserStore::load(&state.users_file).map_err(to_http_error)?;
     let was_admin = store
         .users
         .get(&username)
-        .ok_or_else(|| to_http_error(UserStoreError::NotFound(username.clone())))?
-        .roles
-        .iter()
-        .any(|r| r == ADMIN_ROLE);
+        .map(|u| is_admin(u) && !u.is_disabled())
+        .ok_or_else(|| to_http_error(UserStoreError::NotFound(username.clone())))?;
     let roles_changed = roles
         .as_ref()
         .is_some_and(|r| store.users.get(&username).is_some_and(|u| u.roles != *r));
@@ -197,7 +223,7 @@ pub async fn update_user(
                 "you cannot remove your own admin role; ask another admin".to_string(),
             ));
         }
-        if admin_count(&store) <= 1 {
+        if enabled_admin_count(&store) <= 1 {
             return Err((
                 StatusCode::CONFLICT,
                 format!("'{username}' is the last admin; make someone else admin first"),
@@ -209,7 +235,7 @@ pub async fn update_user(
         .update_user(&username, payload.password.as_deref(), roles, org)
         .map_err(to_http_error)?;
     store.save(&state.users_file).map_err(to_http_error)?;
-    drop(_guard);
+    drop((_file_lock, _guard));
 
     // A new password ends every connected AI app; new roles end their
     // current access tokens, so the next refresh carries the new roles.
@@ -237,13 +263,14 @@ pub async fn delete_user(
             "you cannot delete yourself; ask another admin".to_string(),
         ));
     }
-    let _guard = users_lock().lock().await;
+    let (_guard, file_lock) = lock_users(&state.users_file).await;
+    let _file_lock = file_lock.map_err(to_http_error)?;
     let mut store = UserStore::load(&state.users_file).map_err(to_http_error)?;
-    let is_admin = store
+    let last_admin = store
         .users
         .get(&username)
-        .is_some_and(|u| u.roles.iter().any(|r| r == ADMIN_ROLE));
-    if is_admin && admin_count(&store) <= 1 {
+        .is_some_and(|u| is_admin(u) && !u.is_disabled());
+    if last_admin && enabled_admin_count(&store) <= 1 {
         return Err((
             StatusCode::CONFLICT,
             format!("'{username}' is the last admin and cannot be deleted"),
@@ -251,7 +278,10 @@ pub async fn delete_user(
     }
     store.delete_user(&username).map_err(to_http_error)?;
     store.save(&state.users_file).map_err(to_http_error)?;
-    drop(_guard);
+    drop((_file_lock, _guard));
+    // Tokens of the deleted user stay refused; a new user of that name,
+    // who would otherwise inherit a disable, gets tokens from now on.
+    state.cut_off_user(&username, false, crate::auth::issued::now_secs());
     // Their connected AI apps stop working now, not when tokens expire.
     state.revoke_oauth_for_user(&username).await;
     state.revoke_personal_tokens_for_user(&username).await;
@@ -288,6 +318,9 @@ pub struct UserView {
     /// absent for password users.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// Disabled, by an admin or because their identity provider refused
+    /// them: holds no working token.
+    pub disabled: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -403,6 +436,7 @@ pub async fn list_users(
                 can_reach: reach(&catalog, &claims),
                 connected_apps: connections.iter().filter(|c| c.user == *username).count(),
                 provider: user.idp.as_ref().map(|l| l.provider.clone()),
+                disabled: user.is_disabled(),
             }
         })
         .collect();
@@ -413,6 +447,87 @@ pub async fn list_users(
         users,
         min_password_length: MIN_PASSWORD_LEN,
     }))
+}
+
+fn access_change_error(e: AccessChangeError) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let (status, body) = match e {
+        AccessChangeError::NotFound => (StatusCode::NOT_FOUND, json!({"error": "no such user"})),
+        AccessChangeError::LastAdmin => (
+            StatusCode::CONFLICT,
+            json!({"error": "this is the last enabled admin; make someone else admin first"}),
+        ),
+        AccessChangeError::Unavailable(error) => {
+            tracing::error!("users file: {error}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": "the users file could not be read or written; nothing changed"}),
+            )
+        }
+        AccessChangeError::NotSaved {
+            change,
+            error,
+            user_found,
+        } => {
+            tracing::error!(user = %change.user, "disable not saved: {error}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({
+                    "error": "the user is disabled and their tokens revoked until the gateway restarts, but the users file was not written; retry",
+                    "saved": false,
+                    "user_found": user_found,
+                    "change": change,
+                }),
+            )
+        }
+    };
+    (status, Json(body)).into_response()
+}
+
+/// `POST /admin/users/<name>/disable`: the user can no longer sign in, and
+/// every token they hold stops working now ([`AppState::disable_user`]).
+pub async fn disable_user(
+    State(state): State<Arc<AppState>>,
+    caller: Option<Extension<Claims>>,
+    Path(username): Path<String>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    // The name is not validated: an account from before the rules, such as
+    // one with a colon, must stay possible to stop.
+    if let Err(e) = require_local_users(&state) {
+        return e.into_response();
+    }
+    let by = caller.as_ref().map(|c| c.sub.clone()).unwrap_or_default();
+    if by == username {
+        return (
+            StatusCode::CONFLICT,
+            "you cannot disable yourself; ask another admin".to_string(),
+        )
+            .into_response();
+    }
+    match state.disable_user(&username, &by).await {
+        Ok(change) => Json(change).into_response(),
+        Err(e) => access_change_error(e),
+    }
+}
+
+/// `POST /admin/users/<name>/enable`: the user can sign in again; tokens
+/// from before the disable stay refused ([`AppState::enable_user`]).
+pub async fn enable_user(
+    State(state): State<Arc<AppState>>,
+    caller: Option<Extension<Claims>>,
+    Path(username): Path<String>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    // The name is not validated: what could be disabled can be enabled.
+    if let Err(e) = require_local_users(&state) {
+        return e.into_response();
+    }
+    let by = caller.as_ref().map(|c| c.sub.clone()).unwrap_or_default();
+    match state.enable_user(&username, &by).await {
+        Ok(change) => Json(change).into_response(),
+        Err(e) => access_change_error(e),
+    }
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct User {
@@ -16,6 +17,49 @@ pub struct User {
     /// Set for users created by signing in with an identity provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idp: Option<IdpLink>,
+    /// Set while the user is disabled. A disabled user cannot sign in or get
+    /// tokens, and every token naming them is refused
+    /// ([`crate::auth::revocation::RevocationStore`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<Disabled>,
+    /// Tokens for this user issued at or before this second are refused,
+    /// even after the user is enabled again. Set on every disable and enable;
+    /// absent on users never disabled, whose tokens all count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_valid_after: Option<u64>,
+}
+
+impl User {
+    pub fn is_disabled(&self) -> bool {
+        self.disabled.is_some()
+    }
+
+    /// Disabled because their identity provider refused them: signing in
+    /// with it again ends that. An admin's disable is ended only by an admin.
+    pub fn may_return_by_sign_in(&self) -> bool {
+        self.disabled
+            .as_ref()
+            .is_some_and(|d| d.reason == DisableReason::IdpRefused)
+    }
+}
+
+/// When, why and by whom a user was disabled.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct Disabled {
+    /// Unix seconds.
+    pub at: u64,
+    pub reason: DisableReason,
+    /// The admin; absent when Amoeba did it itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DisableReason {
+    Admin,
+    /// The identity provider refused the user's refresh token.
+    IdpRefused,
 }
 
 /// Which identity provider account a user is.
@@ -72,6 +116,87 @@ pub fn verify_password(password: &str, password_hash: &str) -> bool {
         .is_ok()
 }
 
+/// How long a writer waits for another process to finish with `users.json`.
+pub const USERS_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+const USERS_LOCK_POLL: Duration = Duration::from_millis(20);
+
+/// The right to change `users.json`, shared by the gateway and `amoeba-admin`. Hold it from
+/// `load` to `save`: a writer that loaded before another saved would undo that save. The system
+/// releases it when the holder drops it or dies.
+///
+/// It locks the directory, not the file: every save replaces the file, and a lock file made by a
+/// root `amoeba-admin` could not be opened by a gateway running as another user. Reading needs no
+/// lock, since a save is a rename. Does nothing on systems other than Unix.
+#[derive(Debug)]
+#[must_use = "the lock is released when this is dropped"]
+pub struct UsersFileLock {
+    #[cfg(unix)]
+    _dir: std::fs::File,
+}
+
+impl UsersFileLock {
+    /// Takes the lock if it is free; `None` while someone else holds it.
+    #[cfg(unix)]
+    pub fn try_acquire(users_file: &str) -> Result<Option<Self>, UserStoreError> {
+        let dir = match std::path::Path::new(users_file).parent() {
+            Some(dir) if !dir.as_os_str().is_empty() => dir,
+            _ => std::path::Path::new("."),
+        };
+        let failed = |e: std::io::Error| {
+            UserStoreError::Io(format!("cannot lock {} for a change: {e}", dir.display()))
+        };
+        // As `save` does: the first user may come before the directory.
+        std::fs::create_dir_all(dir).map_err(failed)?;
+        let file = std::fs::File::open(dir).map_err(failed)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { _dir: file })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => Err(failed(e)),
+        }
+    }
+
+    #[cfg(not(unix))]
+    pub fn try_acquire(_users_file: &str) -> Result<Option<Self>, UserStoreError> {
+        Ok(Some(Self {}))
+    }
+
+    /// Waits up to [`USERS_LOCK_TIMEOUT`], blocking the thread: for `amoeba-admin` and startup.
+    pub fn acquire(users_file: &str) -> Result<Self, UserStoreError> {
+        let deadline = Instant::now() + USERS_LOCK_TIMEOUT;
+        loop {
+            if let Some(lock) = Self::try_acquire(users_file)? {
+                return Ok(lock);
+            }
+            if Instant::now() >= deadline {
+                return Err(Self::timed_out(users_file));
+            }
+            std::thread::sleep(USERS_LOCK_POLL);
+        }
+    }
+
+    /// Waits until `deadline` without blocking the thread; tries at least once.
+    pub async fn acquire_until(
+        users_file: &str,
+        deadline: Instant,
+    ) -> Result<Self, UserStoreError> {
+        loop {
+            if let Some(lock) = Self::try_acquire(users_file)? {
+                return Ok(lock);
+            }
+            if Instant::now() >= deadline {
+                return Err(Self::timed_out(users_file));
+            }
+            tokio::time::sleep(USERS_LOCK_POLL).await;
+        }
+    }
+
+    fn timed_out(users_file: &str) -> UserStoreError {
+        UserStoreError::Io(format!(
+            "{users_file} is being changed by another process; nothing was written, try again"
+        ))
+    }
+}
+
 impl UserStore {
     /// Loads the store from disk, returning an empty store if the file doesn't exist yet.
     pub fn load(path: &str) -> Result<Self, UserStoreError> {
@@ -86,15 +211,25 @@ impl UserStore {
 
     /// Writes the store to disk as pretty-printed JSON, creating parent directories as needed.
     /// The file is written with `0600` permissions (owner read/write only) since it holds
-    /// password hashes.
+    /// password hashes. It is written beside the old one and renamed over it, so a write that
+    /// fails halfway leaves the last saved users in place.
     pub fn save(&self, path: &str) -> Result<(), UserStoreError> {
         let content =
             serde_json::to_string_pretty(self).map_err(|e| UserStoreError::Io(e.to_string()))?;
         if let Some(parent) = std::path::Path::new(path).parent() {
             std::fs::create_dir_all(parent).map_err(|e| UserStoreError::Io(e.to_string()))?;
         }
-        std::fs::write(path, content).map_err(|e| UserStoreError::Io(e.to_string()))?;
-        restrict_to_owner(path)
+        // Named per process: `amoeba-admin` may save while the gateway does.
+        let tmp = format!("{path}.{}.tmp", std::process::id());
+        write_private(&tmp, &content)
+            .map_err(|e| UserStoreError::Io(e.to_string()))
+            .and_then(|()| keep_owner(path, &tmp))
+            .and_then(|()| {
+                std::fs::rename(&tmp, path).map_err(|e| UserStoreError::Io(e.to_string()))
+            })
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+            })
     }
 
     /// Registers a new user with a freshly hashed password. Fails if the username is taken.
@@ -116,6 +251,8 @@ impl UserStore {
                 roles,
                 org_id,
                 idp: None,
+                disabled: None,
+                tokens_valid_after: None,
             },
         );
         Ok(())
@@ -165,15 +302,46 @@ impl UserStore {
     }
 }
 
+/// Writes a new file only its owner can read, from the moment it exists. One left there by a
+/// save that was killed is replaced, not reused: someone may hold it open.
+pub(super) fn write_private(
+    path: impl AsRef<std::path::Path>,
+    content: &str,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = path.as_ref();
+    if let Err(e) = std::fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(e);
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(content.as_bytes())
+}
+
+/// Gives `tmp` the owner and group of `path`, if that exists: after `amoeba-admin` ran as root,
+/// a gateway running as another user must still be able to read its users.
 #[cfg(unix)]
-fn restrict_to_owner(path: &str) -> Result<(), UserStoreError> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| UserStoreError::Io(e.to_string()))
+fn keep_owner(path: &str, tmp: &str) -> Result<(), UserStoreError> {
+    use std::os::unix::fs::MetadataExt;
+    let owner = |p: &str| std::fs::metadata(p).map(|m| (m.uid(), m.gid()));
+    let io = |e: std::io::Error| UserStoreError::Io(e.to_string());
+    let (uid, gid) = match owner(path) {
+        Ok(old) => old,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io(e)),
+    };
+    if (uid, gid) == owner(tmp).map_err(io)? {
+        return Ok(());
+    }
+    std::os::unix::fs::chown(tmp, Some(uid), Some(gid)).map_err(io)
 }
 
 #[cfg(not(unix))]
-fn restrict_to_owner(_path: &str) -> Result<(), UserStoreError> {
+fn keep_owner(_path: &str, _tmp: &str) -> Result<(), UserStoreError> {
     Ok(())
 }
 

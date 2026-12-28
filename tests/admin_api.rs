@@ -489,6 +489,9 @@ async fn weak_passwords_bad_names_and_comma_roles_are_refused() {
     for body in [
         json!({"username": "siti", "password": "short", "roles": ["analyst"], "org_id": "org"}),
         json!({"username": "../x", "password": "a-long-password", "roles": [], "org_id": "org"}),
+        // A `sub` with a colon is a service token's (`mcp:<app>`), never a user's.
+        json!({"username": "mcp:reports", "password": "a-long-password", "roles": [], "org_id": "org"}),
+        json!({"username": "si:ti", "password": "a-long-password", "roles": [], "org_id": "org"}),
         json!({"username": "siti", "password": "a-long-password", "roles": ["a,admin"], "org_id": "org"}),
         json!({"username": "siti", "password": "a-long-password", "roles": [], "org_id": " "}),
     ] {

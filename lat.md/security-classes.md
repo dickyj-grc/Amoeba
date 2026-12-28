@@ -77,3 +77,13 @@ A permitted tool call whose backend resolves related objects and returns or chan
 **Stopped by:** Amoeba's checks are per service and per tool ([[gateway#MCP tools#Per-tool permissions]]), so it cannot see over-reach either. What it adds is the caller: every request carries the signed identity even when the app uses a shared credential ([[gateway#Signed identity for apps]]), and [[gateway#Calls for the caller]] passes the original caller down a chain, so a backend can scope related objects to the caller and say what it withheld.
 
 **Left open:** an app that resolves objects with a shared credential and ignores the caller still over-reaches (Ux), and agent-scope over-reach (Ua) is open, since Amoeba has no per-object grants. Prefer apps that act as the user and mark what they withheld.
+
+## Credentials that outlive the person
+
+Someone leaves and their account at the company's identity provider is disabled, but the tokens they kept and the AI apps they connected go on working until they expire.
+
+**Seen in:** Cisco, 2018. An engineer who had resigned in April got into its AWS account on 24 September and ran code that deleted 456 virtual machines behind WebEx Teams; over 16,000 accounts were shut down for up to two weeks. He pleaded guilty in 2020.
+
+**Stopped by:** [[users#People who left]] asks the identity provider every `leaver_check_minutes` (15) whether the people who sign in with it are still active. When it refuses someone, their console, personal, delegated and OAuth tokens and AI app connections end at once, without an admin. An admin can do the same by hand ([[users#Disabling a user]]). The nightly e2e replays this with a real Keycloak ([[e2e#Someone who leaves]]).
+
+**Left open:** the time until the next check, plus about a minute, longer with hundreds of people ([[users#People who left]]). A WebSocket already open. Local users, people whose provider gave no refresh token (the log names them) and the last admin are not cut off. A leaver's service tokens and deployed apps keep running, and in JWKS mode the provider's own tokens last until they expire.

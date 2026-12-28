@@ -105,6 +105,11 @@ pub async fn callback(
             return fail(format!("Sign-in failed: {e}"));
         }
     };
+    // Back after the identity provider had refused them.
+    if let Err(e) = state.restore_returned(&username).await {
+        error!(user = %username, "signed in, but the account could not be enabled again: {e:?}");
+        return fail("Sign-in failed: the account could not be enabled again; try again.".into());
+    }
     match pending.purpose {
         Purpose::Console => console_token(&state, &username),
         Purpose::OAuth(params) => {
@@ -124,6 +129,9 @@ fn console_token(state: &AppState, username: &str) -> Response {
     let Some(user) = user else {
         return console_error("Sign-in failed: the user is gone.");
     };
+    if user.is_disabled() {
+        return console_error("Sign-in failed: the account is disabled.");
+    }
     match state.jwt_engine.issue_token_with_claims(
         username,
         Some(&user.org_id),

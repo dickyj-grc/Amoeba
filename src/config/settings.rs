@@ -394,6 +394,12 @@ pub struct AuthSettings {
     /// for ID-JAG assertions when they list `id_jag_clients`.
     #[serde(default)]
     pub providers: Vec<ProviderSettings>,
+    /// How often, in minutes, to ask the identity providers whether the
+    /// people who signed in with them are still active, and end the access
+    /// of those who are not. 0 turns off this timer, not the same question
+    /// asked before an AI app connection is refreshed.
+    #[serde(default = "default_leaver_check_minutes")]
+    pub leaver_check_minutes: u32,
 }
 
 impl Default for AuthSettings {
@@ -410,6 +416,7 @@ impl Default for AuthSettings {
             preset: Preset::default(),
             claims: ClaimSettings::default(),
             providers: Vec::new(),
+            leaver_check_minutes: default_leaver_check_minutes(),
         }
     }
 }
@@ -724,6 +731,10 @@ fn default_revocation_file() -> String {
     DEFAULT_REVOCATION_FILE.to_string()
 }
 
+fn default_leaver_check_minutes() -> u32 {
+    15
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -796,6 +807,20 @@ mod tests {
         config.validate().unwrap();
         assert_eq!(config.auth.preset, Preset::Keycloak);
         assert_eq!(config.auth.claims.role_map["amoeba-admins"], ["admin"]);
+    }
+
+    #[test]
+    fn people_who_left_are_checked_every_15_minutes_unless_set() {
+        let minutes = |toml: &str| {
+            toml::from_str::<AmoebaConfig>(toml)
+                .map(|c| c.auth.leaver_check_minutes)
+                .ok()
+        };
+        assert_eq!(minutes(""), Some(15));
+        assert_eq!(minutes("[auth]\nmode = \"local_jwt\"\n"), Some(15));
+        assert_eq!(minutes("[auth]\nleaver_check_minutes = 5\n"), Some(5));
+        assert_eq!(minutes("[auth]\nleaver_check_minutes = 0\n"), Some(0));
+        assert_eq!(minutes("[auth]\nleaver_check_minutes = -1\n"), None);
     }
 
     // @lat: [[users#Identity providers#Provider settings are checked]]

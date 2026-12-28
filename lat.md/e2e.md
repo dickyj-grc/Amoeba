@@ -56,6 +56,12 @@ Stdin stays open through a FIFO until every reply has arrived, then closes so th
 
 It checks that a missing or wrong token gets 401, and that three `tools/list` calls to `/mcp/hub` raise `amoeba_requests_total{outcome="success"}` and `mcp_server_operation_duration_seconds_count{mcp_method_name="tools/list"}` by at least three; the app gauges are present.
 
+## Someone who leaves
+
+`test_leaver.py` checks [[users#People who left]] with a real Keycloak: once disabled there, a person's console, use and admin tokens and their Claude connection must be refused within two minutes (`leaver_check_minutes` is 1 there), a colleague's not.
+
+It starts the `keycloak` service of `docker-compose.e2e.yml` and runs [[scripts/e2e/keycloak_leaver.py#main]] on the droplet over SSH. The service has a profile of its own, so the other tests neither pull nor start it, and a problem with it fails only this test. It shares the orchestrator's network because the gateway and the person's browser must reach it at one address, and the gateway accepts plain http only for localhost.
+
 ## Not covered
 
 Running sandboxed scripts needs the gateway's per-run container, which does not exist yet ([[skills#Sandboxed scripts]]); the e2e checks only that a sandbox publish is refused.

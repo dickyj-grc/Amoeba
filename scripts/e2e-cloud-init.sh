@@ -49,6 +49,19 @@ mode = "local_jwt"
 jwt_secret = "env:AMOEBA_LOCAL_JWT_SECRET"
 users_file = "/etc/amoeba/users.json"
 revocation_file = "/etc/amoeba/revoked_tokens.json"
+leaver_check_minutes = 1
+
+# For test_leaver.py, which starts this Keycloak and creates its realm.
+[[auth.providers]]
+id = "keycloak"
+preset = "keycloak"
+issuer = "http://localhost:8081/realms/amoeba"
+client_id = "amoeba"
+client_secret = "only-for-this-test"
+
+[oauth]
+enabled = true
+public_url = "http://localhost"
 
 # /metrics on its own listener, reachable only inside the container's
 # networks (the port is not published); scripts/e2e/test_metrics.py scrapes it.

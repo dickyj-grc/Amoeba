@@ -339,10 +339,11 @@ pub async fn authorize_submit(
             return error_page(StatusCode::INTERNAL_SERVER_ERROR, "Sign-in is unavailable.");
         }
     };
+    // A disabled user's password is treated as wrong: no connection starts.
     let valid = store
         .users
         .get(&form.username)
-        .is_some_and(|u| verify_password(&form.password, &u.password_hash));
+        .is_some_and(|u| verify_password(&form.password, &u.password_hash) && !u.is_disabled());
     if !valid {
         let mut failed = vec![account_key.as_str()];
         failed.extend(address_key.as_deref());
@@ -546,9 +547,13 @@ async fn refresh_grant(
             Some(p) => p.check_active(&state.users_file, &grant.user, &link).await,
             None => Activity::Inactive("identity providers are no longer configured".into()),
         };
+        // The refusal the sweep looks for: the person's other access ends too.
+        if let Activity::Left { reason, refused } = &activity {
+            crate::lifecycle::leaver::end_access(state, &grant.user, reason, refused).await;
+        }
         match activity {
             Activity::Active => {}
-            Activity::Inactive(reason) => {
+            Activity::Left { reason, .. } | Activity::Inactive(reason) => {
                 warn!(user = %grant.user, client = %grant.client_id, "ending an AI app connection: {reason}");
                 if let Some(gone) = oauth.grants.revoke(&grant.id) {
                     state.revoke_access_tokens(&gone.live_access_tokens()).await;
@@ -721,12 +726,20 @@ async fn id_jag_grant(
     )
 }
 
+/// The user, unless gone or disabled: either way no token is issued, and a
+/// refresh revokes the connection.
 fn load_user(state: &AppState, username: &str) -> Option<crate::auth::users::User> {
     UserStore::load(&state.users_file)
         .inspect_err(|e| error!("failed to load users file: {e}"))
         .ok()?
         .users
         .get(username)
+        .filter(|u| {
+            if u.is_disabled() {
+                warn!(user = %username, "refusing a token for a disabled user");
+            }
+            !u.is_disabled()
+        })
         .cloned()
 }
 

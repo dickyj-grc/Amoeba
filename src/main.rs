@@ -11,7 +11,9 @@ use amoeba::config::settings::{
     DEFAULT_CONFIG_PATH, DEFAULT_REVOCATION_FILE, DEFAULT_SERVICES_FILE, DEFAULT_USERS_FILE,
     ServerSettings, TlsSettings,
 };
-use amoeba::routing::admin::{create_user, delete_user, list_users, server_info, update_user};
+use amoeba::routing::admin::{
+    create_user, delete_user, disable_user, enable_user, list_users, server_info, update_user,
+};
 use amoeba::routing::apps_admin::{
     app_file_history, approve_app_tools, build_app_image, build_status, cancel_build,
     delete_app_file, get_app_file, get_app_status, get_app_tools, get_library_entry, install_app,
@@ -263,6 +265,8 @@ async fn main() {
             "/users/:username",
             axum::routing::patch(update_user).delete(delete_user),
         )
+        .route("/users/:username/disable", post(disable_user))
+        .route("/users/:username/enable", post(enable_user))
         .route("/apps/:name/tools", get(get_app_tools))
         .route("/apps/:name/tools/approve", post(approve_app_tools))
         .route(
@@ -384,6 +388,12 @@ async fn main() {
                     );
                 }
                 let _ = app_state.providers.set(Arc::new(providers));
+                amoeba::lifecycle::leaver::spawn(
+                    app_state.clone(),
+                    std::time::Duration::from_secs(
+                        60 * u64::from(config.auth.leaver_check_minutes),
+                    ),
+                );
             }
             Err(e) => {
                 error!("configuration error: {e}");

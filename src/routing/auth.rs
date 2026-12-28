@@ -73,6 +73,10 @@ pub async fn login(
         if !crate::auth::users::verify_password(&payload.password, &user.password_hash) {
             return Err(StatusCode::UNAUTHORIZED);
         }
+        // After the password check, so it tells nothing to a guesser.
+        if user.is_disabled() {
+            return Err(StatusCode::FORBIDDEN);
+        }
 
         let ttl = token_ttl();
         let token = state
