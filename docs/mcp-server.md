@@ -137,7 +137,7 @@ Claude Desktop starts local servers only as commands, so it reaches a local or p
 
 `mcp-remote` allows plain HTTP only for `localhost`; for another host use HTTPS or add `--allow-http` on a trusted network.
 
-A gateway on a public HTTPS domain can instead be added as a custom connector (Claude → **Customize → Connectors → Add custom connector**). Claude connects to it from Anthropic's cloud, so the URL must be public and on port 443. Use `https://<your domain>/mcp/hub`: it signs each person in with OAuth, so no token is pasted ([README](../README.md#on-a-public-domain-with-https)).
+A gateway on a public HTTPS domain can instead be added as a custom connector (Claude → **Customize → Connectors → Add custom connector**). Claude connects to it from Anthropic's cloud, so the URL must be public and on port 443. Use `https://<your domain>/mcp/hub`: it signs each person in with OAuth, so no token is pasted ([README](install.md#on-a-public-domain-with-https)).
 
 ### Confirm before write
 

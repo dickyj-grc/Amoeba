@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Docs
+
+- **A short README.** It now leads with what Amoeba gives a company (a safe skill library, one controlled door for SaaS and internal APIs, keys in one place, scale to zero, AI deploys, safe database access, protection against agent attacks, one sign-in, audit, easy installs), then the quick start. The reference sections moved unchanged to pages in `docs/`: install, why Amoeba, status, architecture, sign-in and users, app packages, database, skills and end-to-end tests. `docs/skills.md` adds why the library is safe and how Git imports work.
+
 ### Contributing
 
 - **CI checks every pull request**, into any branch: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` for the gateway, `services/amoeba-db` and `services/amoeba-skills`, with a Rust build cache.
