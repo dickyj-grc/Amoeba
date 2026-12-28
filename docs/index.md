@@ -10,4 +10,13 @@ description: Amoeba is a gateway that exposes internal systems to AI agents with
 - [amoeba-mcp](mcp-server.md): an MCP server that lets AI agents deploy and manage services on Amoeba.
 - [Malicious AI skills and what stops them](malicious-agent-skills.md): the LeaderboardCoup campaign, what does and doesn't protect a team, a checklist, and how Amoeba's skill library handles it.
 - [MCP compatibility](compatibility.md): which MCP spec revisions each endpoint speaks, conformance results, and supported AI clients.
-- [Project README](https://github.com/dickyj-grc/Amoeba#readme): what Amoeba does, running it locally, and the roadmap.
+- [Install and run](install.md): quick start, public HTTPS, VMs, 1-click images, releases, private mode, Docker Compose, backups, running from a checkout.
+- [Why Amoeba](why-amoeba.md): highlights, how it compares, who it is for.
+- [Skill library](skills.md): hosting skills safely for the whole company, and importing them from Git.
+- [Database service](database.md): approved queries and per-role column masking for PostgreSQL.
+- [Architecture](architecture.md): request flow, routing, workload types, capacity, operation rules.
+- [Sign-in and users](auth.md): local JWT and JWKS, the built-in OAuth server, users and tokens.
+- [App packages](app-packages.md): package layout, install, encrypted secrets, lifecycle.
+- [Status and roadmap](status.md): what is shipped and what is next.
+- [End-to-end tests](testing.md): the nightly test on DigitalOcean.
+- [Project README](https://github.com/dickyj-grc/Amoeba#readme): what Amoeba gives you, in one page.

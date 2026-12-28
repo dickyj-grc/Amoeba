@@ -7,6 +7,11 @@
 - [amoeba.yaml manifest reference](https://github.com/dickyj-grc/Amoeba/blob/main/docs/manifest.md): every field, validation rule and example for describing an app to Amoeba.
 - [Adding a library app](https://github.com/dickyj-grc/Amoeba/blob/main/docs/library-apps.md): add a ready-made app to the App library and check it with `amoeba-admin check-app`.
 - [amoeba.yaml JSON Schema](https://raw.githubusercontent.com/dickyj-grc/Amoeba/main/docs/amoeba.schema.json): the same rules, machine-readable.
+- [Install and run](https://github.com/dickyj-grc/Amoeba/blob/main/docs/install.md): every way to run Amoeba, from the quick start to Docker Compose with Caddy.
+- [Architecture](https://github.com/dickyj-grc/Amoeba/blob/main/docs/architecture.md): request flow, services.json, workload types, routing and operation rules.
+- [Sign-in and users](https://github.com/dickyj-grc/Amoeba/blob/main/docs/auth.md): local JWT, JWKS, the built-in OAuth server, users and tokens.
+- [Skill library](https://github.com/dickyj-grc/Amoeba/blob/main/docs/skills.md): hosting reviewed skills per role, and importing them from Git.
+- [Database service](https://github.com/dickyj-grc/Amoeba/blob/main/docs/database.md): approved PostgreSQL queries with per-role column masking.
 - [amoeba-mcp](https://github.com/dickyj-grc/Amoeba/blob/main/docs/mcp-server.md): MCP server for deploying and managing services on Amoeba.
 - [MCP compatibility](https://github.com/dickyj-grc/Amoeba/blob/main/docs/compatibility.md): which MCP spec revisions each endpoint speaks, conformance results, and supported AI clients.
 

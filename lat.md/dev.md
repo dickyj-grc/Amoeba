@@ -92,6 +92,12 @@ Cargo and npm minor and patch updates come grouped, one pull request per directo
 
 The docs build runs on pull requests that change `docs/` and publishes only from `main`. Publishing needs Pages set to "GitHub Actions" in the repository settings; until then the deploy job fails and nothing is published. Every file in `docs/` is published, images included.
 
+### README and docs pages
+
+`README.md` stays short: the ten things Amoeba gives a company, each linking to a page, then the quick start and a table of the docs pages. Reference material lives in `docs/`, which `docs.yml` publishes.
+
+The quick-start one-liner must stay in the README, because [[release#Quick start smoke test#Same command as the README]] reads it from there. Docs pages link to each other relatively and to repo files by full GitHub URL, so they work both on GitHub and on the Pages site. A command containing `{{` sits between `<!-- {% raw %} -->` comments so Jekyll leaves it alone.
+
 ### Agent instructions
 
 `AGENTS.md` at the root points agents that read it (Codex, Cursor, Copilot) to `CLAUDE.md`, `lat.md/` and `CONTRIBUTING.md`, so every agent follows one set of rules.
