@@ -30,6 +30,7 @@ git checkout "$AMOEBA_REF"
 # Inject secrets from environment (set by the orchestrator via write_files)
 JWT_SECRET="${AMOEBA_LOCAL_JWT_SECRET:-change-me-in-production}"
 AGE_SECRET="${AMOEBA_AGE_SECRET_KEY:-}"
+METRICS_TOKEN="${AMOEBA_E2E_METRICS_TOKEN:-change-me-metrics-token}"
 
 mkdir -p /etc/amoeba/secrets
 chmod 700 /etc/amoeba/secrets
@@ -48,6 +49,12 @@ mode = "local_jwt"
 jwt_secret = "env:AMOEBA_LOCAL_JWT_SECRET"
 users_file = "/etc/amoeba/users.json"
 revocation_file = "/etc/amoeba/revoked_tokens.json"
+
+# /metrics on its own listener, reachable only inside the container's
+# networks (the port is not published); scripts/e2e/test_metrics.py scrapes it.
+[metrics]
+bind_addr = "0.0.0.0:9464"
+bearer_token = "$METRICS_TOKEN"
 EOF
 cp config/users.example.json /opt/amoeba/config/users.json
 

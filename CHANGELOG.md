@@ -27,6 +27,7 @@
 - Import skills from other Git repos (AMOEBA-19): preview a repo, pick skills and confirm each type, then sync and publish updates when you choose. Copies are exact and pinned to a commit; third-party updates are never published automatically, and a rolled-back skill stays held. HTTPS only, no internal hosts, tokens only as app secrets.
 - Sandbox skills, service side (AMOEBA-20): admins approve each script's runtime, input schema and limits; each script is its own hub tool; runs take JSON input only and every run gets one record with its outcome, never its input or output. Running needs the gateway's per-run container, not built yet, so sandbox skills are still refused.
 - **Fixed:** the `amoeba-skills` package now declares its access catalog (`catalog: {source: endpoint, path: /access-catalog}`). Without it, an installed library never turned skills into hub tools or `skills/list` entries. `catalog` is now in `docs/amoeba.schema.json`, so `amoeba-admin check-app` accepts it. A nightly e2e test covers the library end to end.
+- **Fixed:** `deploy-to-amoeba` can be imported into Amoeba's own skill library. Its `metadata.requires` listed amoeba-mcp's local tools, which the library rejects as not `service:operation`; they are now `metadata.tools`.
 
 ### Hub
 

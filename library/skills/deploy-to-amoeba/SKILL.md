@@ -5,7 +5,9 @@ license: MIT
 metadata:
   author: Amoeba Project
   version: "1.0.0"
-  requires: amoeba-mcp (deploy_service, get_build_logs, get_runtime_logs, get_service_status)
+  # Tools of the local amoeba-mcp server, not gateway operations: Amoeba's
+  # skill library reads `requires` as service:operation grants.
+  tools: amoeba-mcp (deploy_service, get_build_logs, get_runtime_logs, get_service_status)
 ---
 
 # Deploy to Amoeba
