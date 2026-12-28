@@ -33,3 +33,30 @@ The image comes from `docker-release.yml` (`ghcr.io/dickyj-grc/amoeba-skills:lat
 `scripts/e2e/test_database.py` installs `finance-db` against a real PostgreSQL that the test starts on the droplet, on a Docker network only the app joins (`sandbox.networks`, not egress).
 
 The demo data plus two rows for the e2e org are loaded over SSH. Checked through the gateway: `cs_agent` gets `nik` masked and no `balance`, `compliance` gets both; other orgs' rows never come back; roles without the table or query operation get 403 from the gateway; the named query masks `nik` for `analyst` and stays in the org; unknown params and filters on a masked column are 400; only `compliance` writes. An admin `PUT` of `definitions.json` takes effect without a reinstall and shows in the file history.
+
+## Skill imports from Git
+
+`scripts/e2e/test_skills_import.py` installs a second copy of the skill library, `skills-import`, with egress on, as the package suggests for imports, and imports `deploy-to-amoeba` from this repository on GitHub.
+
+The ref is the commit under test (`AMOEBA_E2E_REF`), so a change to the repo's own skills is checked on its branch. Checked: a preview publishes nothing; only admins import; `http://`, internal and `file://` sources are refused; the import is pinned to the previewed commit and becomes its own catalog resource; nobody reads it before a grant, then the granted role reads it and a supporting file at the same version; a link out of the repo is refused (422); a sync never publishes by itself.
+
+Writing it found that `deploy-to-amoeba` could not be imported: its `metadata.requires` named amoeba-mcp's local tools, which the library reads as `service:operation` grants. They are now `metadata.tools`.
+
+## Deploys with amoeba-mcp
+
+`scripts/e2e/test_deploy_mcp.py` deploys the way an agent does: amoeba-mcp runs `deploy_service` over stdio on the droplet with a `deployer` user's token.
+
+The app is scaffolded by `amoeba-admin new-app` (Python, HTTP) in the gateway's container; amoeba-mcp is `ghcr.io/dickyj-grc/amoeba-mcp:latest`.
+
+Stdin stays open through a FIFO until every reply has arrived, then closes so the server exits. The app answers through the gateway and follows the permissions it was deployed with; the deployer lists only its own app, cannot delete an admin's app or reach user admin, and removes its own app. amoeba-mcp is the last image built from `main`, not the branch under test.
+
+## Metrics
+
+`scripts/e2e-cloud-init.sh` turns on `[metrics]` at `0.0.0.0:9464` with a bearer token that `conftest.py` makes new for every run; the port is not published, so `scripts/e2e/test_metrics.py` scrapes from inside the gateway's container.
+
+It checks that a missing or wrong token gets 401, and that three `tools/list` calls to `/mcp/hub` raise `amoeba_requests_total{outcome="success"}` and `mcp_server_operation_duration_seconds_count{mcp_method_name="tools/list"}` by at least three; the app gauges are present.
+
+## Not covered
+
+Running sandboxed scripts needs the gateway's per-run container, which does not exist yet ([[skills#Sandboxed scripts]]); the e2e checks only that a sandbox publish is refused.
+

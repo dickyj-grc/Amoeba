@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import time
 from pathlib import Path
 
@@ -35,6 +36,15 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 # --------------------------------------------------------------------------- #
 # Fixtures
 # --------------------------------------------------------------------------- #
+
+# The droplet's /metrics bearer token, new for every run.
+METRICS_TOKEN = secrets.token_hex(24)
+
+
+@pytest.fixture(scope="session")
+def metrics_token() -> str:
+    return METRICS_TOKEN
+
 
 @pytest.fixture(scope="session")
 def droplet_name(pytestconfig: pytest.Config) -> str:
@@ -78,6 +88,10 @@ def cloud_init_user_data(age_secret_key: str | None) -> str:
     data = data.replace(
         'AGE_SECRET="${AMOEBA_AGE_SECRET_KEY:-}"',
         f'AGE_SECRET="{age_secret_key or ""}"',
+    )
+    data = data.replace(
+        'METRICS_TOKEN="${AMOEBA_E2E_METRICS_TOKEN:-change-me-metrics-token}"',
+        f'METRICS_TOKEN="{METRICS_TOKEN}"',
     )
     data = data.replace(
         'AMOEBA_REF="${AMOEBA_E2E_REF:-main}"',
