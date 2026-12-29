@@ -465,7 +465,10 @@ async fn an_installed_app_on_a_taken_network_is_stopped() {
     // Nor does a request start it again.
     for (app, ..) in taken {
         let driver = state.drivers.load().get(app).cloned().unwrap();
-        assert!(driver.ensure_started().await.is_err(), "{app}");
+        assert!(
+            driver.ensure_started(&Default::default()).await.is_err(),
+            "{app}"
+        );
         assert!(!world().containers[app].running);
     }
 }
@@ -563,8 +566,9 @@ async fn an_app_without_networks_starts_as_before() {
         .map(String::as_str)
         .filter(|c| c.contains("plain"))
         .collect();
+    let (start, after) = calls.split_at(4);
     assert_eq!(
-        calls,
+        start,
         [
             "GET /containers/plain/json",
             "GET /networks/amoeba-app-plain",
@@ -573,6 +577,8 @@ async fn an_app_without_networks_starts_as_before() {
         ],
         "{error}"
     );
+    // Then the gateway only asks for the app's address.
+    assert!(after.iter().all(|c| *c == "GET /containers/plain/json"));
 }
 
 // @lat: [[gateway#Gateway is the only way in#Networks an app may join#No stack takes the gateway's project]]

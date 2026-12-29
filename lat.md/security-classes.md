@@ -117,3 +117,13 @@ Someone allowed to deploy apps gives a container the name another part of Amoeba
 **Stopped by:** [[gateway#Gateway is the only way in#Names only Amoeba uses]]. The proxy is reached by a fixed address, installs with such a name are refused, and only the app's own container is ever stopped or removed.
 
 **Left open:** an app installed before the check keeps its name until it is installed again. Unsandboxed ones on `amoeba-net` can still answer to `orchestrator` or `amoeba` there, which Caddy and the tunnels look up. An app that only an admin's edit of `services.json` adds while the gateway runs is not looked at before the next start.
+
+## An app that answers under another's name
+
+An installed app gives one of its containers the service name, alias or container name of another app, and the gateway sends it that app's requests, with the caller's data, signed identity and injected credentials.
+
+**Seen in:** a report on Amoeba itself, GHSA-9m98-rfmp-2527: with two compose apps whose service had the same name, one answered every request of both. Docker's DNS tries the gateway's networks in the order of their names, so the app's own name decided who won.
+
+**Stopped by:** [[gateway#Gateway is the only way in#Apps are reached by address]]. The gateway takes the address from the app's own container on the app's own network, checks it before sending, and answers 503 rather than try the name.
+
+**Left open:** Docker's answer counts for one second for HTTP. When an app on the shared network dies and another container gets its address within that second, requests can reach it. Unsandboxed apps on the shared network with network privileges can also take each other's address there. A gateway outside a container uses the configured names.

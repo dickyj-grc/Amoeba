@@ -14,7 +14,8 @@ use crate::config::schema::{
     AppOverrides, AppSource, ContainerResources, ContainerSpec, FileMount, MachineConfig,
     Placement, ResourceQuantities, ServiceCatalog, ServiceConfig, StackSpec, UpstreamAuth,
 };
-use crate::lifecycle::container::{readiness_budget, wait_until_ready};
+use crate::lifecycle::container::readiness_budget;
+use crate::lifecycle::driver::wait_until_ready;
 use crate::lifecycle::names::{self, Reserved};
 use crate::lifecycle::sandbox::Named;
 use crate::state::AppState;
@@ -1827,7 +1828,9 @@ pub fn spawn_readiness_probe(state: Arc<AppState>, app_name: String, cause: &'st
 
         note(event("app.start", "requested"));
         let starting = Instant::now();
-        let resolved_host = match driver.ensure_started().await {
+        let runtimes = state.runtime_states.load_full();
+        let runtime = runtimes.get(&app_name).cloned().unwrap_or_default();
+        let resolved_host = match driver.ensure_started(&runtime).await {
             Ok(host) => {
                 note(event("app.start", "completed").took(starting.elapsed()));
                 host
@@ -1852,26 +1855,21 @@ pub fn spawn_readiness_probe(state: Arc<AppState>, app_name: String, cause: &'st
         // actually started, or the reaper's next sweep (every 10s) can see a
         // long-idle timestamp and scale this brand-new container back to zero
         // before anyone ever gets to use it.
-        if let Some(runtime) = state.runtime_states.load().get(&app_name) {
-            runtime.touch();
-            runtime.mark_running();
-            if let Some(host) = &resolved_host {
-                runtime.set_resolved_host(host.clone());
-            }
+        runtime.touch();
+        runtime.mark_running();
+        if let Some(host) = resolved_host {
+            runtime.set_resolved_host(host);
         }
 
-        // Apple containers have no static host; the driver returns the IP it
-        // just resolved.
-        let host = resolved_host
-            .as_deref()
-            .unwrap_or_else(|| service_cfg.upstream_host());
         let waiting = Instant::now();
-        if !wait_until_ready(
-            host,
-            service_cfg.placement.port,
+        if wait_until_ready(
+            Some(&driver),
+            &runtime,
+            &service_cfg,
             readiness_budget(service_cfg.placement.startup_timeout_seconds),
         )
         .await
+        .is_none()
         {
             let hint = match &service_cfg.container {
                 Some(c) => image_ports(&c.image, apple).await,

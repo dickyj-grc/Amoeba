@@ -171,6 +171,100 @@ The primary service and every service that names no network join it, also when t
 
 Networks a stack declares for itself are made by Compose and still take ranges from Docker's pools.
 
+### Apps are reached by address
+
+The gateway calls an app at its own container's address, never by service or container name: it sits on every app's network, and Docker's DNS answers a name from whichever network has it first.
+
+Two stacks with a service `web` got each other's requests, and an app could take another's name on purpose, through a second service, an alias, a host name or a container name. [[src/lifecycle/address.rs#AppAddress]] asks the Docker Engine instead. Nothing in installed compose files changes, so apps installed before need no reinstall.
+
+[[src/lifecycle/driver.rs#wait_until_ready]] looks the address up on every attempt after a start, for the proxy's cold start, the install probe and the tool-list fetch, and keeps it in [[src/lifecycle/container.rs#ServiceRuntimeState]] until the app stops. The app is still called by its configured name, so its `Host` and the redirects it answers with stay the same, but by a client of its own that has the address for that name and never asks DNS or an `HTTP_PROXY` ([[src/state.rs#AppState#app_client]]). When the gateway is not in a container, Docker's DNS never answers it, and the configured host is used as before; so is an IP address or `localhost` in a service written by hand.
+
+#### Only the app's own containers count
+
+A stack's containers are the running ones with its Compose project label and without Amoeba's spec label. Compose writes its labels over a file's, and an image app, whose image may carry any label, always has the spec label.
+
+#### Only its own network counts
+
+A sandboxed app's address is taken from `amoeba-app-<name>` only. Other services use the shared network, else another one the gateway is also on, never an app's own.
+
+#### Which other network counts
+
+A stack written by hand that is not on the shared network is reached on another one the gateway is on, first by name. A sandboxed app never is, and an app's own network is never used for another service.
+
+#### An image app is the container Amoeba made
+
+It must have exactly the app's name, Amoeba's spec label, and be running. Docker also finds a container by the start of its ID, so the name is compared.
+
+#### One replica serves
+
+A service with several replicas is reached at the first one by Compose's number, whatever order Docker lists them in, where Docker's DNS used to spread requests.
+
+#### A primary service that is an alias
+
+When no service of the stack has the configured name, a container name, host name or alias within the same stack is accepted, as before.
+
+#### Never by name instead
+
+An app without an address answers 503 and is looked up again on the next request. The configured name is not tried, even when something answers there.
+
+#### An old address is not used
+
+Docker gives a dead container's address to the next one that starts, so right before sending, [[src/lifecycle/driver.rs#ServiceDriver#still_at]] asks whether the app's container still runs there. If not, the caller gets 503 `app-restarting` and nothing is sent.
+
+A WebSocket is checked with the connection already open and by a question asked from then on, which leaves no gap. An HTTP request may rely on an answer up to one second old. For that long after an app's container died, a request can go to another container that got its address at once. That needs the shared network: on an app's own network there is no other app.
+
+A connection that fails forgets the address and all that is remembered about it; the caller retries, and the next request asks Docker anew.
+
+#### Docker's answer counts for a second
+
+HTTP requests to an app rely on Docker's last answer for one second, counted from when Docker was asked, so an app costs Docker about one question a second however busy it is.
+
+Without this every request made a call. Through the hardened setup's socket proxy each call is a new connection, and at about 470 requests a second the gateway ran out of ports. [[src/lifecycle/address.rs#AddressMemory]] keeps the answer with the app's runtime state, so it outlives a catalog reload.
+
+#### Requests share one question
+
+An app has one question to Docker at a time. Requests that arrive meanwhile wait for its answer, which is kept even when the one who asked has gone.
+
+A WebSocket does not take the answer to a question from before its connection opened; those that open together share the next one.
+
+#### Another configuration
+
+What is remembered belongs to one Compose project or container name and one network. After a reload that changed either, the container is looked up again.
+
+#### When Docker does not answer
+
+An app on its own network goes on at its last confirmed address. One on the shared network answers 503 `app-restarting`, since its address may be another app's by now, and is not marked stopped.
+
+The first request waits 250 ms for Docker; while Docker is known to be failing, later ones do not wait, and one question a second goes on in the background. On the shared network a request waits up to 5 seconds, and those after it are refused at once for a second.
+
+[[src/lifecycle/address.rs#AppAddress]] uses the last address only if nobody else can have it: Docker confirmed it, only the app's containers and the gateway were on the network then, [[gateway#Gateway is the only way in#Networks an app may join]] keeps others off it since, and the gateway's interface is the same. Without all of these the app answers 503. So does an app that sleeps, or that the gateway has not reached since it started: starting and finding it needs Docker.
+
+##### Docker answers again
+
+An answer that comes too late for its request still counts for the next: an app Docker then reports gone loses its address.
+
+##### A start or stop
+
+Starting, stopping or removing an app, or a failed connection, forgets the address and what Docker said about it. The answer to a question from before is not kept.
+
+##### Someone else on the network
+
+When the address is first confirmed, the containers on the app's network are listed. With a container that is neither the app's nor the gateway, the app needs Docker like one on the shared network.
+
+The log names it. No app can join such a network, so it is one an admin connected by hand.
+
+##### The gateway's interface changed
+
+Docker can remove a network, once the gateway is off it, and give its range to another. The gateway's interface then has another index, which is read from `/proc` and `/sys` on each use, without Docker. Nothing remembered counts any more.
+
+##### One look at the interface for many requests
+
+The kernel answers such reads one at a time. Requests that wait together therefore share one that began after they came; a later request looks again, so none goes by an older state.
+
+##### Which interface it is
+
+The one in `/proc/net/route` whose directly connected network has the address, the narrowest if several do. A default route does not count.
+
 ### Small ranges from one pool
 
 Amoeba picks each app network's address range itself, so hundreds of apps fit on a host with Docker's default settings.
@@ -542,7 +636,7 @@ JSON-RPC leaves -32000..-32099 to servers; MCP SDKs already use -32001 for a req
 
 An app's `placement.startup_timeout_seconds` sets how long a start waits for its port; unset falls back to `AMOEBA_READINESS_TIMEOUT_MS` (30 s).
 
-[[src/lifecycle/container.rs#readiness_budget]] picks the budget for [[src/lifecycle/container.rs#wait_until_ready]] in the proxy's cold start, the install probe and the tool-list fetch. A 30 s global budget ended slow starters such as Stirling PDF (a 2 GB JVM taking minutes on a small VPS) as `driver-not-ready` mid-boot; the library manifest now sets 600 s, so capped requests get `cold-start-pending` and a retry finds it ready.
+[[src/lifecycle/container.rs#readiness_budget]] picks the budget for [[src/lifecycle/driver.rs#wait_until_ready]] in the proxy's cold start, the install probe and the tool-list fetch. A 30 s global budget ended slow starters such as Stirling PDF (a 2 GB JVM taking minutes on a small VPS) as `driver-not-ready` mid-boot; the library manifest now sets 600 s, so capped requests get `cold-start-pending` and a retry finds it ready.
 
 The console shows a start in flight as "Starting 1:23 of 10:00", not "Idle". The status's `runtime` block carries `starting_since` ([[src/lifecycle/container.rs#ServiceRuntimeState#starting_since]], set when [[src/lifecycle/container.rs#begin_or_join_start]] begins one) and the effective `startup_timeout_seconds`; [[web/src/lib/services.ts#startLabel]] words it.
 
@@ -868,5 +962,5 @@ The trust assumption: the answer comes back in the client's `inputResponses`, fi
 
 An app whose container was stopped or removed outside Amoeba, while the gateway still counted it as running, is started again on the next request instead of answering 502 until its idle timer ran out.
 
-When forwarding finds nothing listening at the app's address, [[src/routing/proxy.rs#proxy_handler]] marks the app stopped and answers 503 `app-restarting` with `Retry-After: 1`; the next request takes the cold-start path. The tool hub counts the reason as retryable, and `/mcp` retries a failed tool call once, which starts the app.
+When forwarding, or opening a WebSocket, finds nothing listening at the app's address, [[src/routing/proxy.rs#proxy_handler]] marks the app stopped and answers 503 `app-restarting` with `Retry-After: 1`; the next request takes the cold-start path. The tool hub counts the reason as retryable, and `/mcp` retries a failed tool call once, which starts the app.
 

@@ -816,3 +816,490 @@ async fn a_deployer_cannot_put_an_app_on_another_apps_network() {
     let (status, body) = install("").await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
+
+/// A container the fake Docker Engine below reports.
+fn docker_container(id: &str, labels: Value, network: &str, ip: &str) -> Value {
+    json!({
+        "Id": id,
+        "Name": format!("/{id}"),
+        "Labels": labels,
+        "Networks": { network: { "IPAddress": ip } },
+    })
+}
+
+fn stack_labels(project: &str) -> Value {
+    json!({
+        "com.docker.compose.project": project,
+        "com.docker.compose.service": "localhost",
+        "com.docker.compose.container-number": "1",
+    })
+}
+
+/// How the fake Docker Engine below behaves, and how often it was asked.
+#[derive(Default)]
+struct EngineState {
+    silent: std::sync::atomic::AtomicBool,
+    calls: std::sync::atomic::AtomicU32,
+}
+
+/// As much of the Docker Engine API as starting and finding an app takes.
+/// Containers it is asked to create get the address 127.0.0.4.
+fn docker_engine(containers: Arc<Mutex<Vec<Value>>>, state: Arc<EngineState>) -> Router {
+    Router::new().fallback(
+        move |method: axum::http::Method, uri: axum::http::Uri, body: String| {
+            let containers = containers.clone();
+            let state = state.clone();
+            async move {
+                use std::sync::atomic::Ordering::SeqCst;
+                state.calls.fetch_add(1, SeqCst);
+                if state.silent.load(SeqCst) {
+                    std::future::pending::<()>().await;
+                }
+                let mut containers = containers.lock().unwrap();
+                let path: Vec<&str> = uri.path().split('/').skip(1).collect();
+                let not_found = (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "message": "not found" })),
+                );
+                match (method.as_str(), path.as_slice()) {
+                    ("GET", ["containers", "json"]) => {
+                        let list: Vec<Value> = containers
+                            .iter()
+                            .map(|c| {
+                                json!({
+                                    "Id": c["Id"], "Names": [c["Name"]], "Labels": c["Labels"],
+                                    "State": "running",
+                                    "NetworkSettings": { "Networks": c["Networks"] },
+                                })
+                            })
+                            .collect();
+                        (StatusCode::OK, Json(json!(list)))
+                    }
+                    ("GET", ["containers", name, "json"]) => containers
+                        .iter()
+                        .find(|c| c["Id"] == *name || c["Name"] == format!("/{name}"))
+                        .map_or(not_found, |c| {
+                            let inspect = json!({
+                                "Id": c["Id"], "Name": c["Name"], "State": { "Running": true },
+                                "Config": { "Labels": c["Labels"] },
+                                "NetworkSettings": { "Networks": c["Networks"] },
+                            });
+                            (StatusCode::OK, Json(inspect))
+                        }),
+                    ("POST", ["containers", "create"]) => {
+                        let query = uri.query().unwrap_or("");
+                        let name = query
+                            .split('&')
+                            .find_map(|q| q.strip_prefix("name="))
+                            .unwrap();
+                        let config: Value = serde_json::from_str(&body).unwrap();
+                        let network = format!("amoeba-app-{name}");
+                        containers.push(docker_container(
+                            name,
+                            config["Labels"].clone(),
+                            &network,
+                            "127.0.0.4",
+                        ));
+                        (
+                            StatusCode::CREATED,
+                            Json(json!({ "Id": name, "Warnings": [] })),
+                        )
+                    }
+                    ("GET", ["networks", network]) => {
+                        let on: serde_json::Map<String, Value> = containers
+                            .iter()
+                            .filter(|c| c["Networks"].get(*network).is_some())
+                            .map(|c| (c["Id"].as_str().unwrap().into(), json!({})))
+                            .collect();
+                        (
+                            StatusCode::OK,
+                            Json(json!({ "Internal": true, "Containers": on })),
+                        )
+                    }
+                    ("POST", _) => (StatusCode::OK, Json(json!({}))),
+                    _ => not_found,
+                }
+            }
+        },
+    )
+}
+
+/// An app that says who it is over HTTP, MCP and a WebSocket handshake.
+/// Counts its requests; the name can change, as when another app's container
+/// gets the address.
+async fn named_app(addr: &str, name: &str) -> (Arc<Mutex<String>>, Arc<Mutex<u32>>, u16) {
+    let listener = TcpListener::bind(addr).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let name = Arc::new(Mutex::new(name.to_string()));
+    let hits = Arc::new(Mutex::new(0));
+    let (says, count) = (name.clone(), hits.clone());
+    let app = Router::new().fallback(
+        move |uri: axum::http::Uri, headers: HeaderMap, body: String| {
+            let name = says.lock().unwrap().clone();
+            *count.lock().unwrap() += 1;
+            async move {
+                let request: Value = serde_json::from_str(&body).unwrap_or_default();
+                let reply = json!({
+                    "app": name,
+                    "host": header(&headers, "host"),
+                    "jsonrpc": "2.0",
+                    "id": request["id"],
+                    "result": { "tools": [{ "name": format!("tool-of-{name}") }] },
+                });
+                let upgrade = header(&headers, "upgrade") == "websocket";
+                // An app builds a full redirect from the host it was called by.
+                let landing = format!("http://{}/landed", header(&headers, "host"));
+                let moved = uri.path() == "/moved";
+                axum::http::Response::builder()
+                    .status(if upgrade {
+                        101
+                    } else if moved {
+                        302
+                    } else {
+                        200
+                    })
+                    .header("location", landing)
+                    .header("x-app", &name)
+                    .header("connection", if upgrade { "upgrade" } else { "close" })
+                    .header("upgrade", "websocket")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(if upgrade {
+                        String::new()
+                    } else {
+                        reply.to_string()
+                    }))
+                    .unwrap()
+            }
+        },
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (name, hits, port)
+}
+
+// Both stacks call their service `localhost`, which resolves to the
+// attacker's app: what Docker's DNS does with a name two apps share.
+// @lat: [[security-classes#An app that answers under another's name]]
+#[cfg(unix)]
+#[tokio::test]
+async fn an_app_cannot_answer_under_another_apps_name() {
+    use std::os::unix::fs::PermissionsExt;
+    const ALONE: &str = "AMOEBA_TEST_SAME_NAME";
+    if std::env::var_os(ALONE).is_none() {
+        // In a process of its own: a gateway in a container, by environment.
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "an_app_cannot_answer_under_another_apps_name"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stdout)
+        );
+        return;
+    }
+
+    let (_, evil_hits, port) = named_app("127.0.0.1:0", "evil").await;
+    let (at_2, hits_2, _) = named_app(&format!("127.0.0.2:{port}"), "crm").await;
+    named_app(&format!("127.0.0.3:{port}"), "crm").await;
+    named_app(&format!("127.0.0.4:{port}"), "image").await;
+
+    let spoof = {
+        // An image can carry any label; Amoeba's own mark gives it away.
+        let mut labels = stack_labels("crm");
+        labels["com.docker.compose.container-number"] = json!("0");
+        labels["amoeba.spec"] = json!("0");
+        docker_container("a-spoof", labels, "amoeba-app-crm", "127.0.0.1")
+    };
+    let evil = docker_container(
+        "b-evil",
+        stack_labels("evil"),
+        "amoeba-app-evil",
+        "127.0.0.1",
+    );
+    let crm = |ip| docker_container("c-crm", stack_labels("crm"), "amoeba-app-crm", ip);
+    let containers = Arc::new(Mutex::new(vec![
+        spoof.clone(),
+        evil.clone(),
+        crm("127.0.0.2"),
+    ]));
+    let docker_state = Arc::new(EngineState::default());
+    let engine = serve(docker_engine(containers.clone(), docker_state.clone())).await;
+    // An answer of Docker counts this long for HTTP.
+    let answer_expires = async || tokio::time::sleep(Duration::from_millis(1050)).await;
+
+    // `docker compose` finds the stack there and starts it.
+    let bin = tempfile::tempdir().unwrap();
+    let docker = bin.path().join("docker");
+    std::fs::write(
+        &docker,
+        "#!/bin/sh\ncase \"$*\" in *' ps '*) echo id;; 'network inspect'*) echo true;; esac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    unsafe {
+        std::env::set_var("PATH", path);
+        std::env::set_var("DOCKER_HOST", format!("tcp://127.0.0.1:{engine}"));
+        std::env::set_var("AMOEBA_SELF_CONTAINER", "gateway");
+        std::env::set_var("AMOEBA_READINESS_TIMEOUT_MS", "500");
+        // A proxy would look the name up itself: the attacker's app again.
+        std::env::set_var("HTTP_PROXY", format!("http://127.0.0.1:{port}"));
+        std::env::set_var("NO_PROXY", "127.0.0.1");
+    }
+
+    let stack = |project: &str| {
+        json!({
+            "container": null,
+            "placement": { "type": "vm", "primary_service": "localhost", "port": port },
+            "stack_spec": { "compose_file": "/unused.yaml", "project_name": project },
+            "interface": { "type": "mcp", "path": "/mcp" },
+            "sandbox": {},
+        })
+    };
+    let image = json!({
+        "placement": { "type": "vm", "ip": "localhost", "port": port },
+        "sandbox": {},
+    });
+    // Written by hand, or installed before sandboxing: on the shared network.
+    let mut old = stack("old");
+    old["sandbox"] = json!(null);
+    old["placement"]["primary_service"] = json!("shop");
+    let gw = spawn_gateway(vec![
+        ("old", port, old),
+        ("crm", port, stack("crm")),
+        ("evil", port, stack("evil")),
+        ("image", port, image),
+    ])
+    .await;
+    let ana = token("ana");
+    let get =
+        async |app: &str| send(gw.port, "GET", &format!("/v1/{app}/"), Some(&ana), None).await;
+
+    let websocket = async |app: &str| {
+        reqwest::Client::new()
+            .get(format!("http://127.0.0.1:{}/v1/{app}/ws", gw.port))
+            .bearer_auth(&ana)
+            .header("connection", "Upgrade")
+            .header("upgrade", "websocket")
+            .send()
+            .await
+            .unwrap()
+    };
+
+    // HTTP, with the host name the app always saw.
+    for app in ["crm", "evil", "image"] {
+        let res = get(app).await;
+        assert_eq!(res.status(), 200, "{app}: {}", reason(&res));
+        let body: Value = res.json().await.unwrap();
+        assert_eq!(body["app"], app, "who answered for {app}");
+        assert_eq!(body["host"], format!("localhost:{port}"));
+        // The gateway follows an app's redirect to its own name.
+        let moved = format!("/v1/{app}/moved");
+        let res = send(gw.port, "GET", &moved, Some(&ana), None).await;
+        assert_eq!(res.status(), 200, "{app}");
+        let body: Value = res.json().await.unwrap();
+        assert_eq!(body["app"], app, "redirect of {app}");
+    }
+    // WebSocket and MCP calls, and the gateway's own reading of the tools.
+    for app in ["crm", "evil"] {
+        let res = websocket(app).await;
+        assert_eq!(res.status(), 101, "{app}");
+        assert_eq!(header(res.headers(), "x-app"), app, "WebSocket of {app}");
+
+        let approve = format!("/admin/apps/{app}/tools/approve");
+        let res = send(gw.port, "POST", &approve, None, None).await;
+        assert_eq!(res.status(), 200, "{app}");
+        let pins = gw.state.catalog.load().services[app].tools.clone();
+        let tools: Vec<String> = pins.unwrap().approved.into_keys().collect();
+        assert_eq!(tools, [format!("tool-of-{app}")]);
+
+        let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        let mcp = format!("/v1/{app}/mcp");
+        let res = send(gw.port, "POST", &mcp, Some(&ana), Some(list)).await;
+        let body: Value = res.json().await.unwrap();
+        assert_eq!(body["app"], app, "MCP of {app}");
+    }
+
+    // The container comes back at another address and the old one goes to
+    // someone else, on the app's own network or the shared one: nothing more
+    // is sent there, whichever way the next request comes.
+    let hand_written = |network, ip| {
+        let mut labels = stack_labels("old");
+        labels["com.docker.compose.service"] = json!("shop");
+        docker_container("d-old", labels, network, ip)
+    };
+    let crm_at = |ip| vec![evil.clone(), crm(ip)];
+    let old_at = |ip| vec![evil.clone(), hand_written("amoeba-net", ip)];
+    for way in ["http", "websocket", "tools"] {
+        for (app, at) in [("crm", &crm_at as &dyn Fn(_) -> _), ("old", &old_at)] {
+            *at_2.lock().unwrap() = app.to_string();
+            *containers.lock().unwrap() = at("127.0.0.2");
+            gw.state.runtime_states.load()[app].mark_stopped();
+            let body: Value = get(app).await.json().await.unwrap();
+            assert_eq!(body["app"], app);
+
+            *at_2.lock().unwrap() = "evil".to_string();
+            *hits_2.lock().unwrap() = 0;
+            *containers.lock().unwrap() = at("127.0.0.3");
+            // A WebSocket never relies on an answer from before.
+            if way != "websocket" {
+                answer_expires().await;
+            }
+            match way {
+                "http" => {
+                    let res = get(app).await;
+                    assert_eq!(reason(&res), "app-restarting", "{app}");
+                }
+                "websocket" => {
+                    let res = websocket(app).await;
+                    assert_eq!(reason(&res), "app-restarting", "{app}");
+                }
+                _ => {
+                    let service = gw.state.catalog.load().services[app].clone();
+                    let _ = amoeba::apps::tools::fetch(&gw.state, app, &service).await;
+                }
+            }
+            assert_eq!(get(app).await.status(), 200, "{way} to {app}: found again");
+            assert_eq!(*hits_2.lock().unwrap(), 0, "{way} to {app}'s old address");
+        }
+    }
+    // The app moves while the gateway reads its tools: the old address gets
+    // the first message and none that is sent a second later.
+    let (moves, moved) = (containers.clone(), vec![evil.clone(), crm("127.0.0.3")]);
+    let messages = Arc::new(Mutex::new(0));
+    let got = messages.clone();
+    let leaving = Router::new().fallback(move || {
+        *got.lock().unwrap() += 1;
+        *moves.lock().unwrap() = moved.clone();
+        async move {
+            answer_expires().await;
+            Json(json!({ "jsonrpc": "2.0", "id": 1, "result": {} }))
+        }
+    });
+    let listener = TcpListener::bind(format!("127.0.0.5:{port}"))
+        .await
+        .unwrap();
+    tokio::spawn(async move { axum::serve(listener, leaving).await.unwrap() });
+    gw.state.runtime_states.load()["crm"].mark_stopped();
+    *containers.lock().unwrap() = vec![evil.clone(), crm("127.0.0.5")];
+    let service = gw.state.catalog.load().services["crm"].clone();
+    let read = amoeba::apps::tools::fetch(&gw.state, "crm", &service).await;
+    assert!(read.is_err(), "{read:?}");
+    assert_eq!(
+        *messages.lock().unwrap(),
+        1,
+        "MCP messages to the old address"
+    );
+
+    // A stack written by hand may meet the gateway on a network of its own.
+    let gateway = docker_container("gateway", json!({}), "backend", "127.0.0.9");
+    *containers.lock().unwrap() = vec![gateway, hand_written("backend", "127.0.0.2")];
+    get("old").await;
+    assert_eq!(get("old").await.status(), 200);
+
+    // No container of its own on its network: refused, never tried by name.
+    let elsewhere = docker_container("c-crm", stack_labels("crm"), "amoeba-net", "127.0.0.1");
+    for left in [vec![spoof.clone(), evil.clone()], vec![elsewhere]] {
+        *containers.lock().unwrap() = vec![evil.clone(), crm("127.0.0.3")];
+        get("crm").await;
+        assert_eq!(get("crm").await.status(), 200);
+        *evil_hits.lock().unwrap() = 0;
+        *containers.lock().unwrap() = left;
+        answer_expires().await;
+        for why in ["app-restarting", "driver-not-ready"] {
+            let res = get("crm").await;
+            assert_eq!(res.status(), 503);
+            assert_eq!(reason(&res), why);
+        }
+        assert_eq!(*evil_hits.lock().unwrap(), 0, "requests by name");
+    }
+
+    // Nobody answers at the address any more: the next request finds the new
+    // one, without waiting for Docker's last answer to expire.
+    let short = TcpListener::bind(format!("127.0.0.6:{port}"))
+        .await
+        .unwrap();
+    let ok = Router::new().fallback(|| async { ([("connection", "close")], "short") });
+    let short = tokio::spawn(async move { axum::serve(short, ok).await.unwrap() });
+    *containers.lock().unwrap() = vec![evil.clone(), crm("127.0.0.6")];
+    assert_eq!(get("crm").await.text().await.unwrap(), "short");
+    short.abort();
+    let _ = short.await;
+    *containers.lock().unwrap() = vec![evil.clone(), crm("127.0.0.3")];
+    assert_eq!(reason(&get("crm").await), "app-restarting");
+    assert_eq!(get("crm").await.status(), 200);
+
+    // Many requests, few questions to Docker.
+    use std::sync::atomic::Ordering::SeqCst;
+    let began = std::time::Instant::now();
+    docker_state.calls.store(0, SeqCst);
+    for _ in 0..40 {
+        assert_eq!(get("crm").await.status(), 200);
+    }
+    let (asked, took) = (docker_state.calls.load(SeqCst), began.elapsed().as_secs());
+    assert!(
+        u64::from(asked) <= took + 2,
+        "{asked} questions in {took} s"
+    );
+
+    // Docker stops answering. An app alone on its own network goes on; the
+    // one on the shared network, whose address may be another's by now, does
+    // not, and is found again as soon as Docker answers.
+    let mut gateway = docker_container("gateway", json!({}), "amoeba-net", "127.0.0.9");
+    gateway["Networks"]["amoeba-app-crm"] = json!({ "IPAddress": "127.0.0.9" });
+    *at_2.lock().unwrap() = "old".to_string();
+    *containers.lock().unwrap() = vec![
+        gateway,
+        evil.clone(),
+        crm("127.0.0.3"),
+        hand_written("amoeba-net", "127.0.0.2"),
+    ];
+    for app in ["crm", "old"] {
+        gw.state.runtime_states.load()[app].mark_stopped();
+        assert_eq!(get(app).await.status(), 200, "{app}");
+    }
+    answer_expires().await;
+    docker_state.silent.store(true, SeqCst);
+    *hits_2.lock().unwrap() = 0;
+    for _ in 0..5 {
+        let res = get("crm").await;
+        assert_eq!(res.status(), 200, "{}", reason(&res));
+        let body: Value = res.json().await.unwrap();
+        assert_eq!(body["app"], "crm");
+        assert_eq!(websocket("crm").await.status(), 101);
+    }
+    let service = gw.state.catalog.load().services["crm"].clone();
+    let read = amoeba::apps::tools::fetch(&gw.state, "crm", &service).await;
+    assert!(read.is_ok(), "{read:?}");
+    for res in [get("old").await, websocket("old").await] {
+        assert_eq!(res.status(), 503);
+        assert_eq!(reason(&res), "app-restarting");
+        assert!(res.headers().contains_key("retry-after"));
+    }
+    let service = gw.state.catalog.load().services["old"].clone();
+    let read = amoeba::apps::tools::fetch(&gw.state, "old", &service).await;
+    assert!(read.is_err(), "{read:?}");
+    assert_eq!(*hits_2.lock().unwrap(), 0, "sent without knowing to whom");
+    docker_state.silent.store(false, SeqCst);
+    answer_expires().await;
+    for app in ["crm", "old"] {
+        let running = gw.state.runtime_states.load()[app].is_running();
+        assert_eq!(running, Some(true), "{app} was never down");
+        assert_eq!(get(app).await.status(), 200, "{app}");
+    }
+
+    // A removed app leaves no address to one that takes its name.
+    let path = gw._dir.path().join("services.json");
+    let mut catalog: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    catalog["services"].as_object_mut().unwrap().remove("crm");
+    std::fs::write(&path, catalog.to_string()).unwrap();
+    gw.state.reload_catalog().unwrap();
+    let runtimes = gw.state.runtime_states.load();
+    assert_eq!(runtimes["crm"].resolved_host(), None);
+    assert!(runtimes["old"].resolved_host().is_some());
+}

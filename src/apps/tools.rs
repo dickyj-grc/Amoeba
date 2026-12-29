@@ -13,10 +13,14 @@
 
 use crate::auth::{Claims, identity};
 use crate::config::schema::{InterfaceType, ServiceConfig, ToolPins};
+use crate::lifecycle::address::{Held, Since};
+use crate::lifecycle::container::{ServiceRuntimeState, port_answers};
+use crate::lifecycle::driver;
 use crate::state::AppState;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
@@ -159,19 +163,23 @@ async fn running_host(
     name: &str,
     service: &ServiceConfig,
 ) -> Result<String, String> {
-    let runtime = state.runtime_states.load().get(name).cloned();
+    let runtime = runtime_of(state, name);
+    let driver = state.drivers.load().get(name).cloned();
     // As in the proxy: a running app, or an always-on one the gateway has
-    // not stopped, needs no start.
-    let running = runtime.as_ref().map(|r| r.is_running());
-    let needs_start = match running {
-        Some(Some(true)) => false,
-        Some(Some(false)) => true,
-        _ => service.placement.cooldown_seconds.is_some(),
-    };
-    let driver = needs_start
-        .then(|| state.drivers.load().get(name).cloned())
-        .flatten();
-    if let Some(driver) = driver {
+    // not stopped, needs no start, unless its address is not known.
+    let host = driver::current_host(driver.as_deref(), &runtime, service);
+    let needs_start = host.is_none()
+        || match runtime.is_running() {
+            Some(running) => !running,
+            None => service.placement.cooldown_seconds.is_some(),
+        };
+    // Not looked up again while it is known: Docker may be away.
+    if let Some(host) = host.filter(|_| !needs_start)
+        && port_answers(&host, service.placement.port).await
+    {
+        return Ok(host);
+    }
+    if let Some(driver) = driver.as_ref().filter(|_| needs_start) {
         let orgs = crate::apps::manager::orgs_of(service);
         let op = crate::ledger::new_operation_id();
         let event = |phase| {
@@ -181,7 +189,7 @@ async fn running_host(
         };
         crate::ledger::note_lifecycle(state.ledger.get(), event("requested"));
         let starting = std::time::Instant::now();
-        let started = driver.ensure_started().await;
+        let started = driver.ensure_started(&runtime).await;
         crate::ledger::note_lifecycle(
             state.ledger.get(),
             match &started {
@@ -193,29 +201,25 @@ async fn running_host(
         );
         match started {
             Ok(host) => {
-                if let Some(runtime) = &runtime {
-                    if let Some(host) = &host {
-                        runtime.set_resolved_host(host.clone());
-                    }
-                    runtime.mark_running();
-                    runtime.touch();
+                if let Some(host) = host {
+                    runtime.set_resolved_host(host);
                 }
+                runtime.mark_running();
+                runtime.touch();
             }
             Err(e) => return Err(format!("cannot start '{name}': {e}")),
         }
     }
-    let host = runtime
-        .and_then(|r| r.resolved_host())
-        .unwrap_or_else(|| service.upstream_host().to_string());
     let budget =
         crate::lifecycle::container::readiness_budget(service.placement.startup_timeout_seconds);
-    if !crate::lifecycle::container::wait_until_ready(&host, service.placement.port, budget).await {
-        return Err(format!(
-            "'{name}' did not answer on port {}",
-            service.placement.port
-        ));
-    }
-    Ok(host)
+    driver::wait_until_ready(driver.as_deref(), &runtime, service, budget)
+        .await
+        .ok_or_else(|| format!("'{name}' did not answer on port {}", service.placement.port))
+}
+
+fn runtime_of(state: &AppState, name: &str) -> Arc<ServiceRuntimeState> {
+    let runtimes = state.runtime_states.load();
+    runtimes.get(name).cloned().unwrap_or_default()
 }
 
 /// One JSON-RPC exchange with an MCP server over Streamable HTTP. Returns the
@@ -224,12 +228,18 @@ async fn rpc(
     state: &AppState,
     name: &str,
     service: &ServiceConfig,
-    url: &str,
+    host: &str,
     session: Option<&str>,
     body: Value,
 ) -> Result<(Option<Value>, Option<String>), String> {
-    let mut req = state
-        .http_client
+    let runtime = runtime_of(state, name);
+    let (client, url_host) = state.app_client(&runtime, service, host, false)?;
+    let url = crate::routing::proxy::build_target_url(
+        &url_host,
+        service.placement.port,
+        mcp_path(service).trim_start_matches('/'),
+    );
+    let mut req = client
         .post(url)
         .header("content-type", "application/json")
         .header("accept", "application/json, text/event-stream")
@@ -250,6 +260,20 @@ async fn rpc(
     req = crate::routing::proxy::apply_upstream_auth(req, service)
         .and_then(|r| crate::routing::proxy::apply_proxy_secrets(r, service))?;
 
+    // As in the proxy: right before sending, the address must be the app's.
+    let driver = state.drivers.load().get(name).cloned();
+    if let Some(driver) = driver {
+        match driver.still_at(&runtime, host, Since::Recently).await {
+            Held::Yes => {}
+            Held::No => {
+                runtime.mark_stopped();
+                return Err(format!("'{name}' is not at its address any more; retry"));
+            }
+            Held::Unknown => {
+                return Err(format!("Docker did not say where '{name}' is; retry"));
+            }
+        }
+    }
     let res = req
         .send()
         .await
@@ -296,17 +320,11 @@ pub async fn fetch(
     service: &ServiceConfig,
 ) -> Result<BTreeMap<String, String>, String> {
     let host = running_host(state, name, service).await?;
-    let path = mcp_path(service);
-    let url = format!(
-        "http://{host}:{}/{}",
-        service.placement.port,
-        path.trim_start_matches('/')
-    );
     let (_, session) = rpc(
         state,
         name,
         service,
-        &url,
+        &host,
         None,
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": PROTOCOL_VERSION,
@@ -320,7 +338,7 @@ pub async fn fetch(
         state,
         name,
         service,
-        &url,
+        &host,
         session,
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
     )
@@ -338,7 +356,7 @@ pub async fn fetch(
             state,
             name,
             service,
-            &url,
+            &host,
             session,
             json!({"jsonrpc": "2.0", "id": 2 + page, "method": "tools/list", "params": params}),
         )

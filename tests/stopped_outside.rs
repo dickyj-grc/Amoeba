@@ -88,4 +88,19 @@ async fn an_app_that_vanished_is_marked_stopped_and_the_answer_is_retryable() {
     assert!(res.headers().contains_key("retry-after"));
     // The next request takes the start path.
     assert_eq!(runtime.is_running(), Some(false));
+
+    // A WebSocket client finds out the same way.
+    runtime.touch();
+    runtime.mark_running();
+    let res = reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{port}/v1/web/ws"))
+        .bearer_auth(&token)
+        .header("connection", "Upgrade")
+        .header("upgrade", "websocket")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 503);
+    assert!(res.headers().contains_key("retry-after"));
+    assert_eq!(runtime.is_running(), Some(false));
 }

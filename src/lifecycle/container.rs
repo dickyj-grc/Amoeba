@@ -1,7 +1,9 @@
 //! Container start/stop, active connection counting, cooldown timers.
 
+use super::address::AddressMemory;
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -18,12 +20,15 @@ pub struct ServiceRuntimeState {
     /// `should_scale_to_zero`/`is_occupying_capacity` for a full cooldown
     /// window after startup or hot-reload.
     pub has_activated: AtomicBool,
-    /// The upstream host a driver dynamically resolved at last cold-boot
-    /// (e.g. `AppleContainerDriver`, whose containers get a fresh IP on every
-    /// start with no stable DNS name). `None` for drivers that never call
-    /// `set_resolved_host` (Docker/Compose), in which case the proxy falls
-    /// back to the static `placement.ip`/`primary_service` config value.
+    /// The address found at the last cold start: Apple containers get a fresh
+    /// IP on every start, and Docker's are reached by address because a name
+    /// may be another app's. `None` before that and while stopped;
+    /// `driver::current_host` says when the configured name may be used.
     resolved_host: RwLock<Option<String>>,
+    /// What Docker last said about that address.
+    address_memory: Arc<AddressMemory>,
+    /// HTTP clients made for that address (see [`Self::client_for`]).
+    clients: Mutex<Vec<AppClient>>,
     /// Whether the gateway last started or stopped the workload, as
     /// `RUN_UNKNOWN`/`RUN_RUNNING`/`RUN_STOPPED`. Unknown until the first
     /// start or stop, e.g. after a gateway restart with containers still up.
@@ -39,6 +44,14 @@ pub struct ServiceRuntimeState {
     /// request that sees the service as just used also sees a start coming,
     /// even before it is in `starting` (see [`Self::announce_start`]).
     starts_pending: AtomicU64,
+}
+
+/// An HTTP client that reaches `name` at `ip` without DNS.
+struct AppClient {
+    name: String,
+    ip: IpAddr,
+    catalog: bool,
+    client: reqwest::Client,
 }
 
 /// A request's announced cold start; withdrawn when dropped.
@@ -74,6 +87,8 @@ impl ServiceRuntimeState {
             active_connections: AtomicU64::new(0),
             has_activated: AtomicBool::new(false),
             resolved_host: RwLock::new(None),
+            address_memory: Arc::default(),
+            clients: Mutex::new(Vec::new()),
             run_state: AtomicU8::new(RUN_UNKNOWN),
             starting: Mutex::new(None),
             start_began_unix: AtomicU64::new(0),
@@ -114,7 +129,9 @@ impl ServiceRuntimeState {
         self.run_state.store(RUN_RUNNING, Ordering::Relaxed);
     }
 
+    /// Also forgets the address: a stopped container's may go to another.
     pub fn mark_stopped(&self) {
+        self.clear_resolved_host();
         self.run_state.store(RUN_STOPPED, Ordering::Relaxed);
     }
 
@@ -139,6 +156,41 @@ impl ServiceRuntimeState {
 
     pub fn set_resolved_host(&self, host: String) {
         *self.resolved_host.write().unwrap() = Some(host);
+    }
+
+    /// Also forgets what Docker said about it.
+    pub fn clear_resolved_host(&self) {
+        *self.resolved_host.write().unwrap() = None;
+        self.address_memory.forget();
+        self.clients.lock().unwrap().clear();
+    }
+
+    pub fn address_memory(&self) -> &Arc<AddressMemory> {
+        &self.address_memory
+    }
+
+    /// The client kept for `name` at `ip`, else the one `build` makes, which
+    /// replaces those for another address.
+    pub fn client_for(
+        &self,
+        name: &str,
+        ip: IpAddr,
+        catalog: bool,
+        build: impl FnOnce() -> Result<reqwest::Client, String>,
+    ) -> Result<reqwest::Client, String> {
+        let mut clients = self.clients.lock().unwrap();
+        clients.retain(|c| c.name == name && c.ip == ip);
+        if let Some(kept) = clients.iter().find(|c| c.catalog == catalog) {
+            return Ok(kept.client.clone());
+        }
+        let client = build()?;
+        clients.push(AppClient {
+            name: name.to_string(),
+            ip,
+            catalog,
+            client: client.clone(),
+        });
+        Ok(client)
     }
 }
 
@@ -177,10 +229,9 @@ pub fn readiness_budget(startup_timeout_seconds: Option<u64>) -> Duration {
 /// from [`readiness_budget`].
 pub async fn wait_until_ready(host: &str, port: u16, budget: Duration) -> bool {
     let deadline = Instant::now() + budget;
-    let per_attempt = Duration::from_millis(250);
 
     loop {
-        if let Ok(Ok(_)) = timeout(per_attempt, TcpStream::connect((host, port))).await {
+        if port_answers(host, port).await {
             return true;
         }
         if Instant::now() >= deadline {
@@ -188,6 +239,12 @@ pub async fn wait_until_ready(host: &str, port: u16, budget: Duration) -> bool {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+}
+
+/// One quick connection attempt; nothing is sent.
+pub async fn port_answers(host: &str, port: u16) -> bool {
+    let attempt = timeout(Duration::from_millis(250), TcpStream::connect((host, port)));
+    matches!(attempt.await, Ok(Ok(_)))
 }
 
 /// The longest a request waits for a cold start before it gets a retryable
@@ -449,6 +506,8 @@ mod tests {
         let state = ServiceRuntimeState::new();
         state.set_resolved_host("192.168.64.3".to_string());
         assert_eq!(state.resolved_host(), Some("192.168.64.3".to_string()));
+        state.mark_stopped();
+        assert_eq!(state.resolved_host(), None, "a stopped app has no address");
     }
 
     #[test]

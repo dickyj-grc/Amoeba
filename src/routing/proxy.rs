@@ -9,11 +9,12 @@ use crate::auth::middleware::verify_request_token;
 use crate::auth::{delegation, identity};
 use crate::capacity::limiter::{fits_within_budget, sum_resource_usage};
 use crate::config::schema::ServiceConfig;
+use crate::lifecycle::address::{Held, Since};
 use crate::lifecycle::container::{
     COLD_START_RETRY_AFTER_SECS, ColdStart, ServiceRuntimeState, begin_or_join_wake,
     cold_start_max_wait, is_occupying_capacity, now_unix, readiness_budget, wait_for_start,
-    wait_until_ready,
 };
+use crate::lifecycle::driver::{self, configured_host, current_host};
 use crate::metering::request_log::{self, WakeResult};
 use crate::metering::telemetry::emit_usage_telemetry;
 use crate::routing::{ratelimit, resource_metadata, websocket};
@@ -754,6 +755,10 @@ async fn proxy_request(
             .unwrap_or_else(|| Arc::new(ServiceRuntimeState::new()))
     };
 
+    let driver = state.drivers.load().get(&service_name).cloned();
+    // An app whose address is not known is started, never called by name.
+    let has_host = current_host(driver.as_deref(), &runtime, service_cfg).is_some();
+
     let now = now_unix();
     let previous_active = runtime.active_connections.load(Ordering::Relaxed);
     let previous_last_accessed = runtime.last_accessed_unix.load(Ordering::Relaxed);
@@ -773,6 +778,7 @@ async fn proxy_request(
     // may not be up yet.
     let needs_start = service_cfg.external.is_none()
         && (!was_already_occupying
+            || !has_host
             || runtime.is_running() == Some(false)
             || runtime.start_in_flight()
             || runtime.start_pending());
@@ -864,11 +870,10 @@ async fn proxy_request(
             .map(str::to_string)
             .collect();
         let (start, wake) = begin_or_join_wake(&runtime, |op| {
-            let driver = state.drivers.load().get(&service_name).cloned();
+            let driver = driver.clone();
             let runtime = runtime.clone();
             let service = service_name.clone();
-            let static_host = service_cfg.upstream_host().to_string();
-            let port = service_cfg.placement.port;
+            let cfg = service_cfg.clone();
             let budget = readiness_budget(service_cfg.placement.startup_timeout_seconds);
             let ledger = state.ledger.get().cloned();
             let op = op.to_string();
@@ -888,10 +893,10 @@ async fn proxy_request(
             let service = service_name.clone();
             async move {
                 let began = Instant::now();
-                if let Some(driver) = driver {
+                if let Some(driver) = &driver {
                     note(event("app.start", "requested"));
                     let starting = Instant::now();
-                    let started = driver.ensure_started().await;
+                    let started = driver.ensure_started(&runtime).await;
                     note(match &started {
                         Ok(_) => event("app.start", "completed").took(starting.elapsed()),
                         Err(_) => event("app.start", "failed")
@@ -901,9 +906,8 @@ async fn proxy_request(
                     match started {
                         // Only apple-container reports a host here (a fresh IP
                         // on every start, no stable DNS name) -- cache it for
-                        // this and future (warm) requests. Docker/Compose
-                        // return `None`: their static `placement.ip`/
-                        // `primary_service` is already correct.
+                        // this and future (warm) requests. Docker's address is
+                        // found by the readiness wait below.
                         Ok(Some(host)) => {
                             runtime.set_resolved_host(host);
                             runtime.mark_running();
@@ -920,9 +924,10 @@ async fn proxy_request(
                         }
                     }
                 }
-                let host = runtime.resolved_host().unwrap_or(static_host);
                 let waiting = Instant::now();
-                if wait_until_ready(&host, port, budget).await {
+                let ready =
+                    driver::wait_until_ready(driver.as_deref(), &runtime, &cfg, budget).await;
+                if ready.is_some() {
                     note(event("app.ready", "completed").took(waiting.elapsed()));
                     note(event("app.wake", "completed").took(began.elapsed()));
                     ColdStart::Ready
@@ -1008,19 +1013,24 @@ async fn proxy_request(
         }
     }
 
-    // 6. Build Upstream Request URL. `resolved_host` is populated whenever a
-    // prior cold-boot (this request's or an earlier one, for an
-    // already-warm service) resolved a dynamic host; otherwise falls back to
-    // the static `placement.ip`/`primary_service` config value.
-    let host = service_cfg.external.is_none().then(|| {
-        runtime
-            .resolved_host()
-            .unwrap_or_else(|| service_cfg.upstream_host().to_string())
-    });
-    let client = if req.extensions().get::<CatalogFetch>().is_some() {
-        &state.catalog_http_client
+    // 6. Build Upstream Request URL, from the address the last start found or,
+    // where names cannot be confused, the configured name. No address means
+    // the app stopped meanwhile.
+    let host = if service_cfg.external.is_some() {
+        None
     } else {
-        &state.http_client
+        match current_host(driver.as_deref(), &runtime, service_cfg) {
+            Some(host) => Some(host),
+            None => {
+                return Ok(restart_on_retry(
+                    &state,
+                    &service_name,
+                    service_cfg,
+                    &runtime,
+                    "its address is not known",
+                ));
+            }
+        }
     };
     let mut outbound_req = if let Some(external) = &service_cfg.external {
         if websocket::is_websocket_upgrade(req.headers()) {
@@ -1045,8 +1055,15 @@ async fn proxy_request(
         }
     } else {
         let host = host.as_deref().ok_or(StatusCode::BAD_GATEWAY)?;
+        let catalog = req.extensions().get::<CatalogFetch>().is_some();
+        let (client, url_host) = state
+            .app_client(&runtime, service_cfg, host, catalog)
+            .map_err(|message| {
+                error!(service = %service_name, "{message}");
+                StatusCode::BAD_GATEWAY
+            })?;
         let target_url = with_query(
-            build_target_url(host, service_cfg.placement.port, &subpath),
+            build_target_url(&url_host, service_cfg.placement.port, &subpath),
             req.uri().query(),
         );
         client.request(req.method().clone(), &target_url)
@@ -1118,16 +1135,23 @@ async fn proxy_request(
         let host_header = if service_cfg.local_upstream {
             format!("localhost:{port}")
         } else {
-            format!("{host}:{port}")
+            let name = configured_host(service_cfg);
+            format!("{}:{port}", name.as_deref().unwrap_or(host))
+        };
+        let still_there = async {
+            match &driver {
+                Some(driver) => driver.still_at(&runtime, host, Since::Now).await,
+                None => Held::Yes,
+            }
         };
         let session = WsSession(guard);
         let handshake = Instant::now();
         let result = websocket::tunnel(
-            host,
-            port,
+            (host, port),
             &path_and_query,
             &host_header,
             upstream_req.headers(),
+            still_there,
             client,
             session,
         )
@@ -1149,7 +1173,15 @@ async fn proxy_request(
                 );
                 Ok(response)
             }
-            Err(message) => {
+            Err(websocket::TunnelError::NotThere(why)) => Ok(restart_on_retry(
+                &state,
+                &service_name,
+                service_cfg,
+                &runtime,
+                &why,
+            )),
+            Err(websocket::TunnelError::Unknown) => Ok(docker_is_silent(&service_name)),
+            Err(websocket::TunnelError::Handshake(message)) => {
                 error!(service = %service_name, "WebSocket handshake failed: {message}");
                 Err(StatusCode::BAD_GATEWAY)
             }
@@ -1165,6 +1197,24 @@ async fn proxy_request(
     };
 
     outbound_req = outbound_req.body(body_bytes);
+
+    // 7.9. The address may have gone to another app's container since the
+    // start, or while the body came in, so ask right before sending.
+    if let (Some(host), Some(driver)) = (&host, &driver) {
+        match driver.still_at(&runtime, host, Since::Recently).await {
+            Held::Yes => {}
+            Held::No => {
+                return Ok(restart_on_retry(
+                    &state,
+                    &service_name,
+                    service_cfg,
+                    &runtime,
+                    "its container left its address",
+                ));
+            }
+            Held::Unknown => return Ok(docker_is_silent(&service_name)),
+        }
+    }
 
     // 8. Execute Forward Proxy Request
     let sending = Instant::now();
@@ -1283,29 +1333,53 @@ async fn proxy_request(
             if e.is_connect()
                 && (service_cfg.container.is_some() || service_cfg.stack_spec.is_some()) =>
         {
-            warn!(service = %service_name, "app did not answer ({e}); starting it again on the next request");
-            runtime.mark_stopped();
-            let orgs = crate::apps::manager::orgs_of(service_cfg);
-            crate::ledger::note_lifecycle(
-                state.ledger.get(),
-                crate::ledger::LifecycleEvent::new(
-                    &service_name,
-                    &orgs,
-                    "app.observed_down",
-                    "observed",
-                )
-                .reason("connect_failed"),
-            );
-            Ok(retry_later(
-                APP_RESTARTING,
-                format!(
-                    "app '{service_name}' was not running; it starts again on the next request, retry shortly"
-                ),
-                1,
+            Ok(restart_on_retry(
+                &state,
+                &service_name,
+                service_cfg,
+                &runtime,
+                &e.to_string(),
             ))
         }
         Err(_) => Err(StatusCode::BAD_GATEWAY),
     }
+}
+
+/// Docker does not say whether the app still has its address, which on the
+/// shared network may be another's by now. The app itself may be fine, so it
+/// is not marked stopped.
+fn docker_is_silent(service_name: &str) -> Response {
+    retry_later(
+        APP_RESTARTING,
+        format!("Docker did not say where app '{service_name}' is; retry shortly"),
+        1,
+    )
+}
+
+/// The app is not where the gateway last found it: marks it stopped, so the
+/// next request starts it and finds its address again, and answers 503.
+fn restart_on_retry(
+    state: &AppState,
+    service_name: &str,
+    service_cfg: &ServiceConfig,
+    runtime: &ServiceRuntimeState,
+    why: &str,
+) -> Response {
+    warn!(service = %service_name, "app did not answer ({why}); starting it again on the next request");
+    runtime.mark_stopped();
+    let orgs = crate::apps::manager::orgs_of(service_cfg);
+    crate::ledger::note_lifecycle(
+        state.ledger.get(),
+        crate::ledger::LifecycleEvent::new(service_name, &orgs, "app.observed_down", "observed")
+            .reason("connect_failed"),
+    );
+    retry_later(
+        APP_RESTARTING,
+        format!(
+            "app '{service_name}' was not running; it starts again on the next request, retry shortly"
+        ),
+        1,
+    )
 }
 
 #[cfg(test)]

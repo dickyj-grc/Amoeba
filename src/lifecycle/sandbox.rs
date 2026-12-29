@@ -1215,7 +1215,7 @@ async fn find_network(
 /// On the networks Amoeba makes for an app.
 pub const APP_LABEL: &str = "amoeba.app";
 /// On all `docker compose` makes.
-const COMPOSE_PROJECT_LABEL: &str = "com.docker.compose.project";
+pub(super) const COMPOSE_PROJECT_LABEL: &str = "com.docker.compose.project";
 
 /// The refusal for a compose app whose name, which is also its compose
 /// project, would make its networks and containers those of the gateway's own

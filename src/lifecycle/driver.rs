@@ -8,8 +8,10 @@
 //! Not to be confused with `lifecycle::container`, which is unrelated runtime
 //! bookkeeping (cooldown timers, connection counts) — no Docker calls there.
 
+use super::address::{AppAddress, Held, Owner, Since};
 use super::apple_container::AppleContainerDriver;
 use super::compose::ComposeDriver;
+use super::container::{ServiceRuntimeState, port_answers};
 use super::docker_container::DockerContainerDriver;
 use super::sandbox;
 use crate::config::schema::{ContainerSpec, ServiceCatalog, ServiceConfig, StackMode};
@@ -18,6 +20,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Directory secret references (`env_from_secret`) are resolved relative to.
 /// Overridable via `AMOEBA_SECRETS_DIR` for tests/non-default deployments.
@@ -135,11 +138,13 @@ impl From<std::io::Error> for DriverError {
     }
 }
 
-/// Drives a single service's container lifecycle.
+/// Drives a single service's container lifecycle. Docker workloads carry an
+/// [`AppAddress`] when the gateway reaches them by address; `None` means by
+/// name, as when the gateway is not in a container.
 pub enum ServiceDriver {
-    Container(DockerContainerDriver),
+    Container(DockerContainerDriver, Option<Arc<AppAddress>>),
     AppleContainer(AppleContainerDriver),
-    Compose(ComposeDriver),
+    Compose(ComposeDriver, Option<Arc<AppAddress>>),
 }
 
 impl ServiceDriver {
@@ -149,9 +154,9 @@ impl ServiceDriver {
     /// start, and one that fails must not leave such an app running.
     pub async fn refuse_unsafe(&self) -> Result<(), DriverError> {
         match self {
-            ServiceDriver::Container(d) => d.allowed_networks().await.map(|_| ()),
+            ServiceDriver::Container(d, _) => d.allowed_networks().await.map(|_| ()),
             ServiceDriver::AppleContainer(d) => d.refuse_networks().await,
-            ServiceDriver::Compose(d) => d.refuse_reserved_name().await,
+            ServiceDriver::Compose(d, _) => d.refuse_reserved_name().await,
         }
     }
 
@@ -160,13 +165,20 @@ impl ServiceDriver {
     /// which always re-resolves its IP). Returns `Some(host)` only when the
     /// driver dynamically resolved a fresh upstream host (apple-container,
     /// whose containers get a new IP on every start with no stable DNS name)
-    /// — the caller caches it in `ServiceRuntimeState`. `None` means "use the
-    /// static `placement.ip`/`primary_service` config value, unchanged."
-    pub async fn ensure_started(&self) -> Result<Option<String>, DriverError> {
+    /// — the caller caches it in `ServiceRuntimeState`. Docker's address is
+    /// not known yet at this point (a container may restart while it boots),
+    /// so it is `None` here and [`wait_until_ready`] finds it.
+    ///
+    /// Forgets the address `runtime` has: a start may bring another.
+    pub async fn ensure_started(
+        &self,
+        runtime: &ServiceRuntimeState,
+    ) -> Result<Option<String>, DriverError> {
+        runtime.clear_resolved_host();
         match self {
-            ServiceDriver::Container(d) => d.ensure_started().await.map(|_| None),
+            ServiceDriver::Container(d, _) => d.ensure_started().await.map(|_| None),
             ServiceDriver::AppleContainer(d) => d.ensure_started().await.map(Some),
-            ServiceDriver::Compose(d) => d.ensure_started().await.map(|_| None),
+            ServiceDriver::Compose(d, _) => d.ensure_started().await.map(|_| None),
         }
     }
 
@@ -176,10 +188,103 @@ impl ServiceDriver {
     /// (and likewise for the apple-container driver's `container stop`).
     pub async fn stop(&self) -> Result<(), DriverError> {
         match self {
-            ServiceDriver::Container(d) => d.stop().await,
+            ServiceDriver::Container(d, _) => d.stop().await,
             ServiceDriver::AppleContainer(d) => d.stop().await,
-            ServiceDriver::Compose(d) => d.stop().await,
+            ServiceDriver::Compose(d, _) => d.stop().await,
         }
+    }
+
+    fn address(&self) -> Option<&Arc<AppAddress>> {
+        match self {
+            ServiceDriver::Container(_, address) | ServiceDriver::Compose(_, address) => {
+                address.as_ref()
+            }
+            ServiceDriver::AppleContainer(_) => None,
+        }
+    }
+
+    /// Whether the service is reached by its configured host name. Not so
+    /// for a container with an address: its name is never a fallback.
+    fn reached_by_name(&self) -> bool {
+        !matches!(self, ServiceDriver::AppleContainer(_)) && self.address().is_none()
+    }
+
+    /// Whether `host` is still the address of this app's own container.
+    /// Asked right before anything is sent there: Docker gives the address of
+    /// a container that died to the next one that starts.
+    pub async fn still_at(&self, runtime: &ServiceRuntimeState, host: &str, since: Since) -> Held {
+        match self.address() {
+            Some(address) => address.holds(runtime.address_memory(), host, since).await,
+            None => Held::Yes,
+        }
+    }
+}
+
+/// The host to reach `service` on now, or `None` when its address is not
+/// known: it must then be started or looked up first, never called by name.
+pub fn current_host(
+    driver: Option<&ServiceDriver>,
+    runtime: &ServiceRuntimeState,
+    service: &ServiceConfig,
+) -> Option<String> {
+    let by_name = || match driver {
+        Some(driver) => driver.reached_by_name(),
+        None => sandbox::gateway_container().is_none(),
+    };
+    runtime
+        .resolved_host()
+        .or_else(|| by_name().then(|| configured_host(service)).flatten())
+}
+
+/// The name in the config: `placement.ip` or `primary_service`. Apple
+/// containers have neither.
+pub fn configured_host(service: &ServiceConfig) -> Option<String> {
+    let placement = &service.placement;
+    placement.ip.clone().or(placement.primary_service.clone())
+}
+
+/// Waits up to `budget` for a started service to accept connections and
+/// returns the host it answers on. An app reached by address is looked up on
+/// every attempt, since a container that restarts while it boots comes back
+/// with another address, and the address is kept in `runtime` only once the
+/// app itself answered there.
+pub async fn wait_until_ready(
+    driver: Option<&ServiceDriver>,
+    runtime: &ServiceRuntimeState,
+    service: &ServiceConfig,
+    budget: Duration,
+) -> Option<String> {
+    let port = service.placement.port;
+    let Some(address) = driver.and_then(ServiceDriver::address) else {
+        let host = current_host(driver, runtime, service)?;
+        return super::container::wait_until_ready(&host, port, budget)
+            .await
+            .then_some(host);
+    };
+    let deadline = Instant::now() + budget;
+    loop {
+        let why = match address.look_up().await {
+            Ok(Some(host)) => {
+                let memory = runtime.address_memory();
+                if port_answers(&host, port).await
+                    && address.holds(memory, &host, Since::Now).await == Held::Yes
+                {
+                    runtime.set_resolved_host(host.clone());
+                    return Some(host);
+                }
+                None
+            }
+            Ok(None) => Some("none of its containers runs on a network it shares".to_string()),
+            Err(e) => Some(e.to_string()),
+        };
+        if Instant::now() >= deadline {
+            runtime.clear_resolved_host();
+            if let Some(why) = why {
+                tracing::error!(app = %address.owner, "no address for the app: {why}");
+            }
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
 
@@ -243,6 +348,22 @@ fn build_one(
         .as_ref()
         .expect("validated at load time: exactly one of container/stack_spec is set");
 
+    let project = match stack.mode() {
+        StackMode::ComposeFile { project_name, .. } | StackMode::Inline { project_name } => {
+            project_name.to_string()
+        }
+    };
+    let address = AppAddress::new(
+        docker,
+        Owner::Stack {
+            project,
+            service: svc.upstream_host().to_string(),
+        },
+        svc.upstream_host(),
+        name,
+        svc.sandbox.is_some(),
+        network,
+    );
     let driver = match stack.mode() {
         StackMode::ComposeFile { path, project_name } => {
             let driver = ComposeDriver::for_compose_file(
@@ -278,12 +399,13 @@ fn build_one(
         .sandbox
         .as_ref()
         .filter(|_| super::sandbox::gateway_container().is_some());
-    ServiceDriver::Compose(match isolated {
+    let driver = match isolated {
         Some(sandbox) => {
             driver.with_app_network(super::sandbox::network_name(name), sandbox.egress)
         }
         None => driver,
-    })
+    };
+    ServiceDriver::Compose(driver, address)
 }
 
 fn build_container_driver(
@@ -331,6 +453,14 @@ fn build_container_driver(
         );
     }
 
+    let address = AppAddress::new(
+        docker.clone(),
+        Owner::Container(svc.upstream_host().to_string()),
+        svc.upstream_host(),
+        svc.upstream_host(),
+        svc.sandbox.is_some(),
+        network,
+    );
     ServiceDriver::Container(
         DockerContainerDriver::new(
             docker,
@@ -346,6 +476,7 @@ fn build_container_driver(
         )
         .with_network_rules(sandbox::NetworkRules::new(name, catalog))
         .with_files(files),
+        address,
     )
 }
 
@@ -359,6 +490,55 @@ fn generated_compose_path(config_dir: &Path, service_name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    // @lat: [[gateway#Gateway is the only way in#Apps are reached by address#Never by name instead]]
+    #[tokio::test]
+    async fn an_app_without_an_address_is_not_reached_by_its_name() {
+        // Something else answers on the name.
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = other.local_addr().unwrap().port();
+        let service: ServiceConfig = serde_json::from_value(json!({
+            "placement": { "type": "vm", "primary_service": "localhost", "port": port },
+            "stack_spec": { "compose_file": "/unused.yaml", "project_name": "crm" },
+            "permissions": {}
+        }))
+        .unwrap();
+        let driver = |address| {
+            ServiceDriver::Compose(
+                ComposeDriver::for_compose_file("/unused.yaml", "crm", "localhost", HashMap::new()),
+                address,
+            )
+        };
+        let by_address = driver(Some(AppAddress::without_docker("crm", "localhost")));
+        let runtime = ServiceRuntimeState::new();
+        let wait = Duration::from_millis(300);
+
+        assert_eq!(current_host(Some(&by_address), &runtime, &service), None);
+        runtime.set_resolved_host("127.0.0.1".into());
+        assert_eq!(
+            wait_until_ready(Some(&by_address), &runtime, &service, wait).await,
+            None
+        );
+        assert_eq!(runtime.resolved_host(), None, "the old address is dropped");
+        runtime.set_resolved_host("127.0.0.1".into());
+        assert!(by_address.ensure_started(&runtime).await.is_err());
+        assert_eq!(runtime.resolved_host(), None, "a start forgets it too");
+        let now = Since::Now;
+        let held = by_address.still_at(&runtime, "127.0.0.1", now).await;
+        assert_eq!(held, Held::Unknown, "Docker is silent");
+
+        // A gateway outside a container still uses the name.
+        let by_name = driver(None);
+        let host = Some("localhost".to_string());
+        assert_eq!(current_host(Some(&by_name), &runtime, &service), host);
+        assert_eq!(
+            wait_until_ready(Some(&by_name), &runtime, &service, wait).await,
+            host
+        );
+        let held = by_name.still_at(&runtime, "localhost", now).await;
+        assert_eq!(held, Held::Yes);
+    }
 
     #[test]
     fn proxy_secret_is_read_from_the_secrets_directory() {

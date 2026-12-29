@@ -5,6 +5,7 @@
 //! side closes. Frames are not parsed, so any WebSocket subprotocol works,
 //! including the Chrome DevTools Protocol that Playwright and Puppeteer use.
 
+use crate::lifecycle::address::Held;
 use axum::{
     body::Body,
     http::{HeaderMap, HeaderValue, StatusCode, header},
@@ -38,24 +39,52 @@ pub fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
     connection_upgrade && upgrade_websocket
 }
 
+/// Why no session was opened.
+#[derive(Debug)]
+pub enum TunnelError {
+    /// The app is not at that address; nothing was sent.
+    NotThere(String),
+    /// Docker did not say whose address it is; nothing was sent.
+    Unknown,
+    Handshake(String),
+}
+
+impl From<String> for TunnelError {
+    fn from(message: String) -> Self {
+        TunnelError::Handshake(message)
+    }
+}
+
 /// Sends the handshake to `host:port` with `headers` (already filtered and
-/// rewritten by the proxy; `Host`, `Connection` and `Upgrade` are set here),
+/// rewritten by the proxy; `Host`, `Connection` and `Upgrade` are set here)
+/// once `still_there` says the app is still at that address,
 /// and answers the caller with the app's response. On `101` the connections
 /// are joined in a background task that holds `on_close` until both sides are
 /// done; drop that to mark the session over.
 pub async fn tunnel<G: Send + 'static>(
-    host: &str,
-    port: u16,
+    (host, port): (&str, u16),
     path_and_query: &str,
     host_header: &str,
     headers: &HeaderMap,
+    still_there: impl Future<Output = Held>,
     client: OnUpgrade,
     on_close: G,
-) -> Result<Response, String> {
+) -> Result<Response, TunnelError> {
     let mut upstream = tokio::time::timeout(HANDSHAKE_TIMEOUT, TcpStream::connect((host, port)))
         .await
-        .map_err(|_| format!("connecting to {host}:{port} timed out"))?
-        .map_err(|e| format!("cannot connect to {host}:{port}: {e}"))?;
+        .map_err(|_| TunnelError::NotThere(format!("connecting to {host}:{port} timed out")))?
+        .map_err(|e| TunnelError::NotThere(format!("cannot connect to {host}:{port}: {e}")))?;
+    // Asked with the connection open, so whoever holds the address now is
+    // who this connection reached.
+    match still_there.await {
+        Held::Yes => {}
+        Held::No => {
+            return Err(TunnelError::NotThere(
+                "its container left its address".to_string(),
+            ));
+        }
+        Held::Unknown => return Err(TunnelError::Unknown),
+    }
 
     upstream
         .write_all(&handshake_request(path_and_query, host_header, headers))
@@ -77,7 +106,7 @@ pub async fn tunnel<G: Send + 'static>(
         // whatever arrived with the head; the connection is closed after it.
         return builder
             .body(Body::from(leftover))
-            .map_err(|e| format!("invalid response from the app: {e}"));
+            .map_err(|e| format!("invalid response from the app: {e}").into());
     }
 
     tokio::spawn(async move {
@@ -102,7 +131,7 @@ pub async fn tunnel<G: Send + 'static>(
 
     builder
         .body(Body::empty())
-        .map_err(|e| format!("invalid response from the app: {e}"))
+        .map_err(|e| format!("invalid response from the app: {e}").into())
 }
 
 /// The HTTP/1.1 upgrade request for the app.

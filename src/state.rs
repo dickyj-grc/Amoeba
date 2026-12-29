@@ -7,7 +7,7 @@ use crate::auth::idp_sessions::IdpSession;
 use crate::auth::issued::IssuedTokenStore;
 use crate::auth::revocation::RevocationStore;
 use crate::auth::users::{DisableReason, Disabled};
-use crate::config::schema::ServiceCatalog;
+use crate::config::schema::{ServiceCatalog, ServiceConfig};
 use crate::config::watcher::{load_catalog, spawn_file_watcher};
 use crate::lifecycle::container::ServiceRuntimeState;
 use crate::lifecycle::driver::{self, ServiceDriver};
@@ -200,17 +200,10 @@ impl AppState {
         // timeout would guillotine long-lived SSE streams once the deadline is hit,
         // whereas a read timeout only fires when the upstream sends nothing for the
         // configured window — exactly what scale-to-zero needs to know.
-        let upstream_client = || {
-            reqwest::Client::builder()
-                .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
-                .read_timeout(UPSTREAM_READ_TIMEOUT)
-        };
-        let http_client = upstream_client()
+        let http_client = upstream_client(false)
             .build()
             .expect("failed to build upstream HTTP client");
-        let catalog_http_client = upstream_client()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+        let catalog_http_client = upstream_client(true)
             .build()
             .expect("failed to build catalog HTTP client");
 
@@ -294,6 +287,12 @@ impl AppState {
                     .entry(key.clone())
                     .or_insert_with(|| Arc::new(ServiceRuntimeState::new()));
             }
+            // An app that is gone leaves no address to one of the same name.
+            for (key, runtime) in &runtimes {
+                if !new_catalog.services.contains_key(key) {
+                    runtime.clear_resolved_host();
+                }
+            }
             runtimes
         });
         self.app_states.rcu(|current| {
@@ -322,7 +321,55 @@ impl AppState {
     }
 }
 
+/// The settings of the client apps are called with; `catalog`: of the one for
+/// access catalogs, which goes straight to the app and nowhere else.
+fn upstream_client(catalog: bool) -> reqwest::ClientBuilder {
+    let client = reqwest::Client::builder()
+        .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
+        .read_timeout(UPSTREAM_READ_TIMEOUT);
+    if catalog {
+        client
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+    } else {
+        client
+    }
+}
+
 impl AppState {
+    /// The client to call `service` at `host` with, and the host to put in the
+    /// URL. An app reached by address is still called by its configured name,
+    /// for the `Host` it sees and the redirects it answers with, but by a
+    /// client of its own that has the address for that name and never asks
+    /// DNS for it. The client is kept in `runtime` while the address holds.
+    pub fn app_client(
+        &self,
+        runtime: &ServiceRuntimeState,
+        service: &ServiceConfig,
+        host: &str,
+        catalog: bool,
+    ) -> Result<(reqwest::Client, String), String> {
+        let shared = if catalog {
+            &self.catalog_http_client
+        } else {
+            &self.http_client
+        };
+        let name = driver::configured_host(service).filter(|name| name != host);
+        let (Some(name), Ok(ip)) = (name, host.parse::<std::net::IpAddr>()) else {
+            return Ok((shared.clone(), host.to_string()));
+        };
+        let client = runtime.client_for(&name, ip, catalog, || {
+            upstream_client(catalog)
+                // A proxy would be given the name, not the address.
+                .no_proxy()
+                // Port 0: the URL's.
+                .resolve(&name, std::net::SocketAddr::new(ip, 0))
+                .build()
+                .map_err(|e| format!("cannot build a client for '{name}': {e}"))
+        })?;
+        Ok((client, name))
+    }
+
     /// Whether `name`'s tool list was read within `within`.
     pub fn tool_check_is_recent(&self, name: &str, within: Duration) -> bool {
         self.tool_checks

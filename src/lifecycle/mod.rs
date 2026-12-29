@@ -1,5 +1,6 @@
 //! Container lifecycle management: cold-boot, cooldown, scale-to-zero.
 
+pub mod address;
 pub mod apple_container;
 pub mod compose;
 pub mod container;
