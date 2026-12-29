@@ -61,15 +61,18 @@ This is a summary. `lat.md/` has the design notes and the tests that cover each 
 - **Pinned MCP tools.** A tool that changes after an admin approved it is blocked.
 - **One SSRF guard** (`src/net/url_guard.rs`) for every URL someone else chooses, such as OAuth client metadata and Git build sources. It allows only HTTPS to public addresses, pins the connection to the address it checked, and follows no redirects.
 - **Apps join only networks an admin registered** in `AMOEBA_APP_NETWORKS` (`sandbox.networks`, for a database in Docker). Amoeba's own networks and other apps' are refused even when listed, and an installed app on one is stopped. An installed app on another unregistered network keeps running with a warning in the log: look for `AMOEBA_APP_NETWORKS` there after an upgrade.
+- **Apps cannot take the names of Amoeba's own containers**, as an app, a compose service, `container_name`, `hostname` or network alias, and the gateway never stops or removes a container that is not the app's, its own least of all.
 - **Rate limits** on failed sign-ins (per account and per address) and on requests per caller per service.
 
 ## Least-privilege Docker access
 
-Amoeba starts and stops your apps as sibling containers, so the gateway needs the Docker API. The quick start mounts the Docker socket, which is root on the host for anyone who takes over the gateway. `docker-compose.hardened.yml` puts [`tecnativa/docker-socket-proxy`](https://github.com/Tecnativa/docker-socket-proxy) in between: the gateway gets `DOCKER_HOST=tcp://socket-proxy:2375` and no socket, the proxy mounts the socket read-only, and the two share an `internal` network that nothing else is on.
+Amoeba starts and stops your apps as sibling containers, so the gateway needs the Docker API. The quick start mounts the Docker socket, which is root on the host for anyone who takes over the gateway. `docker-compose.hardened.yml` puts [`tecnativa/docker-socket-proxy`](https://github.com/Tecnativa/docker-socket-proxy) in between: the gateway gets `DOCKER_HOST=tcp://10.214.213.2:2375` and no socket, the proxy mounts the socket read-only at that fixed address, and the two share an `internal` network that nothing else is on. If `10.214.213.0/29` is in use on your network, set `AMOEBA_SOCKET_PROXY_PREFIX`, for example `10.99.7`.
 
 ```bash
 docker compose -p amoeba -f docker-compose.quickstart.yml -f docker-compose.hardened.yml up -d
 ```
+
+**Upgrading from a file with `tcp://socket-proxy:2375`:** fetch the new `docker-compose.hardened.yml` and run the command above again; [docs/install.md](docs/install.md#least-privilege-docker-access) has the steps. By name, an app whose container also answers to `socket-proxy` could receive the gateway's Docker calls. With the old file the gateway warns at each start, and when an installed app uses the name it makes no Docker calls at all and says so in the log.
 
 What the proxy allows, and why:
 

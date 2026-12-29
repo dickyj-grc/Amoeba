@@ -28,6 +28,8 @@ check "+ e2e" -f docker-compose.yml -f docker-compose.e2e.yml
 check "+ observability" -f docker-compose.yml -f examples/observability/docker-compose.observability.yml
 check "quickstart" -f docker-compose.quickstart.yml
 check "quickstart + hardened" -f docker-compose.quickstart.yml -f docker-compose.hardened.yml
+AMOEBA_SOCKET_PROXY_PREFIX=10.99.7 \
+  check "public + hardened (another range)" -f docker-compose.public.yml -f docker-compose.hardened.yml
 check "quickstart + tunnel (cloudflare)" -f docker-compose.quickstart.yml -f docker-compose.tunnel.yml --profile cloudflare
 check "quickstart + tunnel (openai)" -f docker-compose.quickstart.yml -f docker-compose.tunnel.yml --profile openai
 check "public" -f docker-compose.public.yml

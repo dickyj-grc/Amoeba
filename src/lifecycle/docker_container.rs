@@ -6,15 +6,15 @@
 
 use super::driver::{DriverError, SPEC_LABEL, resolve_env_from_secret, spec_fingerprint};
 use super::sandbox::{
-    self, DEFAULT_MEMORY_MB, EGRESS_NETWORK, FilesSource, Moment, NO_ICC_OPTION, NetworkError,
-    NetworkRules, SCRATCH_PATHS, gateway_container,
+    self, DEFAULT_MEMORY_MB, EGRESS_NETWORK, FilesSource, Moment, NO_ICC_OPTION, Named,
+    NetworkError, NetworkRules, SCRATCH_PATHS, gateway_container,
 };
 use super::subnet;
 use crate::config::schema::{DataMount, FileMount, Sandbox};
 use bollard::Docker;
 use bollard::container::{
-    Config, CreateContainerOptions, InspectContainerOptions, RemoveContainerOptions,
-    StartContainerOptions, StopContainerOptions,
+    Config, CreateContainerOptions, RemoveContainerOptions, StartContainerOptions,
+    StopContainerOptions,
 };
 use bollard::errors::Error as BollardError;
 use bollard::models::{HostConfig, Ipam, IpamConfig};
@@ -387,32 +387,18 @@ impl DockerContainerDriver {
             .and_then(|l| l.get(SPEC_LABEL))
             .cloned();
 
-        match docker
-            .inspect_container(&self.container_name, None::<InspectContainerOptions>)
-            .await
-        {
-            Ok(inspect) => {
+        match sandbox::find_container(docker, &self.container_name).await? {
+            // Someone else's container with this name: leave it alone.
+            Named::Other(why) => {
+                tracing::warn!(app = %self.container_name, "not starting the app: {why}");
+                Err(DriverError::Unavailable(why))
+            }
+            Named::App(inspect) => {
                 let found = inspect
                     .config
                     .as_ref()
                     .and_then(|c| c.labels.as_ref())
                     .and_then(|l| l.get(SPEC_LABEL));
-                // Someone else's container with this name: leave it alone.
-                let joined = inspect
-                    .network_settings
-                    .as_ref()
-                    .and_then(|n| n.networks.as_ref());
-                if !sandbox::made_by_amoeba(
-                    &self.container_name,
-                    found.is_some(),
-                    joined
-                        .into_iter()
-                        .flat_map(|n| n.keys().map(String::as_str)),
-                ) {
-                    return Err(DriverError::Unavailable(
-                        sandbox::foreign_container_message(&self.container_name),
-                    ));
-                }
                 if found != spec.as_ref() {
                     // Made from an older spec (or before specs were labelled):
                     // starting it would run the old image, command or env.
@@ -448,13 +434,10 @@ impl DockerContainerDriver {
                     .await?;
                 Ok(())
             }
-            Err(BollardError::DockerResponseServerError {
-                status_code: 404, ..
-            }) => {
+            Named::None => {
                 self.prepare_network().await?;
                 self.create_and_start(config, networks).await
             }
-            Err(e) => Err(e.into()),
         }
     }
 
@@ -610,31 +593,11 @@ impl DockerContainerDriver {
     pub async fn stop(&self) -> Result<(), DriverError> {
         let docker = self.docker()?;
         // Never stop a container someone else made with this name.
-        if let Ok(inspect) = docker
-            .inspect_container(&self.container_name, None::<InspectContainerOptions>)
-            .await
-        {
-            let labelled = inspect
-                .config
-                .as_ref()
-                .and_then(|c| c.labels.as_ref())
-                .is_some_and(|l| l.contains_key(SPEC_LABEL));
-            let networks = inspect
-                .network_settings
-                .as_ref()
-                .and_then(|n| n.networks.as_ref());
-            if !sandbox::made_by_amoeba(
-                &self.container_name,
-                labelled,
-                networks
-                    .into_iter()
-                    .flat_map(|n| n.keys().map(String::as_str)),
-            ) {
-                tracing::warn!(
-                    app = %self.container_name,
-                    "{}; not stopping it",
-                    sandbox::foreign_container_message(&self.container_name)
-                );
+        match sandbox::find_container(docker, &self.container_name).await? {
+            Named::App(_) => {}
+            Named::None => return Ok(()),
+            Named::Other(why) => {
+                tracing::warn!(app = %self.container_name, "{why}; not stopping it");
                 return Ok(());
             }
         }

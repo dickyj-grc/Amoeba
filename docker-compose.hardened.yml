@@ -8,20 +8,28 @@
 # Source builds and compose apps are off; turn them on with
 #   AMOEBA_SOCKET_PROXY_BUILD=1 AMOEBA_SOCKET_PROXY_VOLUMES=1 docker compose ... up -d
 #
+# The proxy has a fixed address, because any container on a network of the
+# gateway could answer to a name. If 10.214.213.0/29 is in use on your network,
+# set AMOEBA_SOCKET_PROXY_PREFIX to the first three numbers of a free range,
+# e.g. AMOEBA_SOCKET_PROXY_PREFIX=10.99.7
+#
 # Needs Docker Compose 2.24 or later (for `!override`). What each section is
 # for, and what this does not protect against: SECURITY.md.
 services:
   amoeba:
     environment:
-      - DOCKER_HOST=tcp://socket-proxy:2375
+      - DOCKER_HOST=tcp://${AMOEBA_SOCKET_PROXY_PREFIX:-10.214.213}.2:2375
     # Replaces the base file's volumes: the Docker socket is not mounted.
     volumes: !override
       - amoeba-data:/etc/amoeba
     depends_on:
       - socket-proxy
     networks:
-      - amoeba-net
-      - docker-api
+      amoeba-net:
+      docker-engine:
+        # Fixed as well, so that Docker never gives the gateway the proxy's
+        # address when both start again after a reboot.
+        ipv4_address: ${AMOEBA_SOCKET_PROXY_PREFIX:-10.214.213}.3
 
   socket-proxy:
     image: tecnativa/docker-socket-proxy:v0.4.2
@@ -51,9 +59,15 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     networks:
-      - docker-api
+      docker-engine:
+        ipv4_address: ${AMOEBA_SOCKET_PROXY_PREFIX:-10.214.213}.2
 
 networks:
-  # Only the gateway and the proxy are on it, and it has no route out.
-  docker-api:
+  # Only the gateway and the proxy are on it, and it has no route out. It was
+  # `docker-api` before the fixed address: a network keeps the range it was
+  # made with, so an upgrade needs a new one.
+  docker-engine:
     internal: true
+    ipam:
+      config:
+        - subnet: ${AMOEBA_SOCKET_PROXY_PREFIX:-10.214.213}.0/29

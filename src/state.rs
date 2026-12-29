@@ -184,7 +184,7 @@ impl AppState {
         // simply fail closed on first use when this is `None`.
         // `connect_with_defaults` honours `DOCKER_HOST` (`unix://`, `tcp://`,
         // `http://`), as the `docker` CLI the other drivers run does, so a
-        // socket proxy such as `tcp://socket-proxy:2375` works; unset, it is
+        // socket proxy such as `tcp://10.214.213.2:2375` works; unset, it is
         // the local socket. `connect_with_local_defaults` ignored `tcp://`.
         let docker = Docker::connect_with_defaults()
             .inspect_err(|e| warn!("failed to connect to local Docker Engine: {e}; container/compose drivers will be unavailable until this is fixed"))

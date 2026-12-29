@@ -15,6 +15,8 @@ use crate::config::schema::{
     Placement, ResourceQuantities, ServiceCatalog, ServiceConfig, StackSpec, UpstreamAuth,
 };
 use crate::lifecycle::container::{readiness_budget, wait_until_ready};
+use crate::lifecycle::names::{self, Reserved};
+use crate::lifecycle::sandbox::Named;
 use crate::state::AppState;
 use serde_json;
 use std::collections::HashMap;
@@ -157,6 +159,9 @@ impl AppManager {
         package_zip: &[u8],
         values: InstallValues,
     ) -> Result<AppManifest, AppManagerError> {
+        if names::docker_is_off() {
+            return Err(AppManagerError::Conflict(names::DOCKER_IS_OFF.into()));
+        }
         let temp_dir = tempfile::tempdir()?;
         extract_zip(package_zip, temp_dir.path())?;
 
@@ -195,21 +200,24 @@ impl AppManager {
         check_name_free(&app_name, current.services.get(&app_name), values.replace)?;
         // A container someone made by hand with this name would be replaced
         // when the app starts; refuse instead.
-        if matches!(manifest.app, AppSpec::Image { .. }) && foreign_container(&app_name).await {
-            return Err(AppManagerError::Conflict(
-                crate::lifecycle::sandbox::foreign_container_message(&app_name),
-            ));
+        // Without Docker the app cannot start, and every start looks again.
+        if matches!(manifest.app, AppSpec::Image { .. })
+            && let Ok(Named::Other(why)) = find_container(&app_name).await
+        {
+            return Err(AppManagerError::Conflict(why));
         }
         check_owner(&app_name, current.services.get(&app_name), &values)?;
         if let Some(sandbox) = &manifest.sandbox {
             check_app_networks(&app_name, &sandbox.networks, &current).await?;
         }
+        let gateway = match manifest.is_compose() {
+            true => crate::lifecycle::sandbox::gateway_names().await,
+            false => Default::default(),
+        };
         if manifest.is_compose()
             && let Some(refusal) = crate::lifecycle::sandbox::reserved_stack_name(
                 &app_name,
-                crate::lifecycle::sandbox::gateway_project()
-                    .await
-                    .as_deref(),
+                gateway.project.as_deref(),
             )
         {
             return Err(AppManagerError::Validation(refusal));
@@ -241,6 +249,9 @@ impl AppManager {
             let mut compose =
                 crate::lifecycle::sandbox::check_compose(&fs::read_to_string(&src)?, &app_name)
                     .map_err(AppManagerError::Validation)?;
+            Reserved::new(gateway.container)
+                .check_compose(&compose)
+                .map_err(AppManagerError::Validation)?;
             self.check_stack_names(&app_name, &compose, &current)?;
             let env = resolved_env(&manifest, &values);
             check_dotenv(&env)?;
@@ -383,6 +394,9 @@ impl AppManager {
         let service = catalog.services.remove(app_name).ok_or_else(|| {
             AppManagerError::Validation(format!("app '{app_name}' is not installed"))
         })?;
+        if service.external.is_none() && names::docker_is_off() {
+            return Err(AppManagerError::Conflict(names::DOCKER_IS_OFF.into()));
+        }
         save_catalog(&self.catalog_path, &catalog)?;
 
         // Best-effort container teardown outside the critical section is fine
@@ -944,41 +958,10 @@ fn read_seeds(entries: &[AppFiles], package_dir: &Path) -> Result<Vec<Seed>, App
         .collect()
 }
 
-/// Whether a Docker container named `name` exists that Amoeba did not make.
-/// False when there is none, or Docker cannot be asked.
-async fn foreign_container(name: &str) -> bool {
-    let Ok(output) = Command::new("docker")
-        .args([
-            "inspect",
-            "--type",
-            "container",
-            "--format",
-            "{{json .Config.Labels}}\n{{json .NetworkSettings.Networks}}",
-            name,
-        ])
-        .stderr(Stdio::null())
-        .output()
-        .await
-    else {
-        return false;
-    };
-    if !output.status.success() {
-        return false;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut lines = text.lines();
-    let labels: serde_json::Value =
-        serde_json::from_str(lines.next().unwrap_or("null")).unwrap_or_default();
-    let networks: serde_json::Value =
-        serde_json::from_str(lines.next().unwrap_or("null")).unwrap_or_default();
-    let has_label = labels
-        .get(crate::lifecycle::driver::SPEC_LABEL_NAME)
-        .is_some();
-    let names = networks
-        .as_object()
-        .map(|m| m.keys().map(String::as_str).collect::<Vec<_>>())
-        .unwrap_or_default();
-    !crate::lifecycle::sandbox::made_by_amoeba(name, has_label, names.into_iter())
+/// The Docker container named after an app, or why Docker cannot say.
+async fn find_container(app: &str) -> Result<Named, bollard::errors::Error> {
+    let docker = bollard::Docker::connect_with_defaults()?;
+    crate::lifecycle::sandbox::find_container(&docker, app).await
 }
 
 /// Refuses an install that asks for a network the app may not join.
@@ -1053,6 +1036,9 @@ pub(crate) fn validate_manifest(manifest: &AppManifest) -> Result<(), AppManager
             "app name must be non-empty and not contain path separators".to_string(),
         ));
     }
+    Reserved::new(None)
+        .check_app(manifest.service_name())
+        .map_err(AppManagerError::Validation)?;
 
     if let Some(catalog) = &manifest.catalog {
         catalog
@@ -1635,7 +1621,7 @@ async fn stop_service_containers(
         .as_ref()
         .and_then(|s| s.compose_file.as_deref());
     let project = match stack_file {
-        Some(_) => crate::lifecycle::sandbox::gateway_project().await,
+        Some(_) => crate::lifecycle::sandbox::gateway_names().await.project,
         None => None,
     };
     if let Some(file) = stack_file
@@ -1666,20 +1652,23 @@ async fn stop_service_containers(
             }
         }
     } else if service.container.is_some() && !apple {
-        if foreign_container(app_name).await {
-            warn!(app = %app_name, "{}", crate::lifecycle::sandbox::foreign_container_message(app_name));
-        } else {
-            // `-v`: the image's anonymous volumes go with the container.
-            let output = Command::new("docker")
-                .args(["rm", "-f", "-v", app_name])
-                .output()
-                .await?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                if !stderr.contains("No such container") {
-                    warn!(app = %app_name, "docker rm failed: {stderr}");
+        match find_container(app_name).await {
+            Ok(Named::App(_)) => {
+                // `-v`: the image's anonymous volumes go with the container.
+                let output = Command::new("docker")
+                    .args(["rm", "-f", "-v", app_name])
+                    .output()
+                    .await?;
+                if !output.status.success() {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    if !stderr.contains("No such container") {
+                        warn!(app = %app_name, "docker rm failed: {stderr}");
+                    }
                 }
             }
+            Ok(Named::None) => {}
+            Ok(Named::Other(why)) => warn!(app = %app_name, "{why}; not removing it"),
+            Err(e) => warn!(app = %app_name, "the app's container was not removed: {e}"),
         }
     }
     // Apple containers (macOS native mode): the container and its network.

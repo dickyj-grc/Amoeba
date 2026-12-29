@@ -7,6 +7,7 @@ use crate::auth::identity;
 use crate::config::schema::ServiceCatalog;
 use bollard::Docker;
 use bollard::container::InspectContainerOptions;
+use bollard::models::ContainerInspectResponse;
 use bollard::network::InspectNetworkOptions;
 use serde_json::Value as Json;
 use std::collections::{BTreeSet, HashMap};
@@ -35,24 +36,76 @@ pub fn gateway_container() -> Option<String> {
         })
 }
 
-/// Whether a container named after app `app` was made by Amoeba: it carries
-/// the spec label, or sits on a network Amoeba gives its apps (containers
-/// from before the label). Amoeba never removes or replaces a container
-/// that fails this, such as one a person made by hand with the same name.
-pub fn made_by_amoeba<'a>(
-    app: &str,
-    has_spec_label: bool,
-    mut networks: impl Iterator<Item = &'a str>,
-) -> bool {
-    let own = network_name(app);
-    has_spec_label || networks.any(|n| n == own || n == "amoeba-net" || n == EGRESS_NETWORK)
+/// The container that has an app's name.
+#[derive(Debug)]
+pub enum Named {
+    /// There is none.
+    None,
+    /// Amoeba made it for the app.
+    App(Box<ContainerInspectResponse>),
+    /// It is not the app's, with the refusal: Amoeba never stops, removes or
+    /// replaces it.
+    Other(String),
 }
 
-/// The refusal for a container Amoeba did not make.
-pub fn foreign_container_message(name: &str) -> String {
-    format!(
-        "a Docker container named '{name}' already exists and was not made by Amoeba; remove or rename it, or install the app under another name"
-    )
+/// Looks up the container named after `app`.
+pub async fn find_container(docker: &Docker, app: &str) -> Result<Named, bollard::errors::Error> {
+    match docker
+        .inspect_container(app, None::<InspectContainerOptions>)
+        .await
+    {
+        Ok(found) => Ok(judge_container(app, found, gateway_container().as_deref())),
+        Err(bollard::errors::Error::DockerResponseServerError {
+            status_code: 404, ..
+        }) => Ok(Named::None),
+        Err(e) => Err(e),
+    }
+}
+
+/// An app's container carries the spec label, or, from before the label, sits
+/// on a network Amoeba gives its apps. The gateway's own is on one of those
+/// too, and so are the others of Amoeba's Compose files.
+fn judge_container(app: &str, found: ContainerInspectResponse, gateway: Option<&str>) -> Named {
+    let name = found.name.as_deref().map(|n| n.trim_start_matches('/'));
+    // Docker also takes the start of an id for a name: `cafe` finds any
+    // container whose id starts so.
+    if name.is_some_and(|n| n != app) {
+        return Named::None;
+    }
+    let hostname = found.config.as_ref().and_then(|c| c.hostname.as_deref());
+    let id = found.id.as_deref().unwrap_or_default();
+    if gateway.is_some_and(|g| name == Some(g) || hostname == Some(g) || id.starts_with(g)) {
+        return Named::Other(format!(
+            "the Docker container '{app}' is the Amoeba gateway itself; install the app under \
+             another name"
+        ));
+    }
+    let labels = found.config.as_ref().and_then(|c| c.labels.as_ref());
+    let has = |label: &str| labels.is_some_and(|l| l.contains_key(label));
+    if has(super::driver::SPEC_LABEL) {
+        return Named::App(Box::new(found));
+    }
+    if has(COMPOSE_PROJECT_LABEL) {
+        return Named::Other(format!(
+            "a Docker container named '{app}' already exists and was made by Docker Compose, \
+             not for this app; install the app under another name"
+        ));
+    }
+    let own = network_name(app);
+    let networks = found
+        .network_settings
+        .as_ref()
+        .and_then(|n| n.networks.as_ref());
+    if networks.is_some_and(|n| {
+        n.keys()
+            .any(|n| *n == own || n == GATEWAY_NETWORK || n == EGRESS_NETWORK)
+    }) {
+        return Named::App(Box::new(found));
+    }
+    Named::Other(format!(
+        "a Docker container named '{app}' already exists and was not made by Amoeba; remove or \
+         rename it, or install the app under another name"
+    ))
 }
 
 /// Where Docker finds the gateway's app files root (`<config dir>/files`).
@@ -369,17 +422,7 @@ fn private_gateway_variable(name: &str) -> Option<&'static str> {
 /// original text: Docker's YAML reader may see duplicate keys, tags or merges
 /// differently.
 pub fn check_compose(text: &str, app: &str) -> Result<Json, String> {
-    let mut yaml: serde_yaml::Value =
-        serde_yaml::from_str(text).map_err(|e| format!("invalid compose file: {e}"))?;
-    // One pass leaves a merge that came in through another merge.
-    for _ in 0..16 {
-        yaml.apply_merge()
-            .map_err(|e| format!("invalid compose file: {e}"))?;
-        if !has_merge(&yaml) {
-            break;
-        }
-    }
-    let doc = plain_json(yaml)?;
+    let doc = compose_doc(text)?;
     let top = doc
         .as_object()
         .ok_or("invalid compose file: it must be a mapping with services")?;
@@ -416,6 +459,7 @@ pub fn check_compose(text: &str, app: &str) -> Result<Json, String> {
         check_compose_service(service, &doc)
             .map_err(|problem| format!("compose service '{name}': {problem}"))?;
     }
+    super::names::Reserved::new(None).check_compose(&doc)?;
     if let Some(name) = find_gateway_variable(&doc) {
         return Err(format!(
             "compose file: ${name} is not allowed, it is a variable of the gateway; declare a \
@@ -423,6 +467,21 @@ pub fn check_compose(text: &str, app: &str) -> Result<Json, String> {
         ));
     }
     Ok(doc)
+}
+
+/// A compose file as JSON, with its merges applied.
+pub fn compose_doc(text: &str) -> Result<Json, String> {
+    let mut yaml: serde_yaml::Value =
+        serde_yaml::from_str(text).map_err(|e| format!("invalid compose file: {e}"))?;
+    // One pass leaves a merge that came in through another merge.
+    for _ in 0..16 {
+        yaml.apply_merge()
+            .map_err(|e| format!("invalid compose file: {e}"))?;
+        if !has_merge(&yaml) {
+            break;
+        }
+    }
+    plain_json(yaml)
 }
 
 /// The checked compose file as text. JSON is YAML too, with every string
@@ -1160,8 +1219,8 @@ const COMPOSE_PROJECT_LABEL: &str = "com.docker.compose.project";
 
 /// The refusal for a compose app whose name, which is also its compose
 /// project, would make its networks and containers those of the gateway's own
-/// project or of another app: `docker-api` of an app named `amoeba` is the
-/// gateway's `amoeba_docker-api`, and `amoeba-app-a` with `b` is the network
+/// project or of another app: `docker-engine` of an app named `amoeba` is the
+/// gateway's `amoeba_docker-engine`, and `amoeba-app-a` with `b` is the network
 /// of app `a_b`. `project` is the gateway's, when known.
 pub fn reserved_stack_name(app: &str, project: Option<&str>) -> Option<String> {
     let taken = app.eq_ignore_ascii_case("amoeba")
@@ -1175,10 +1234,21 @@ pub fn reserved_stack_name(app: &str, project: Option<&str>) -> Option<String> {
     })
 }
 
-/// The compose project the gateway itself runs in, if any.
-pub async fn gateway_project() -> Option<String> {
+/// The gateway's container as Docker knows it.
+#[derive(Debug, Default)]
+pub struct GatewayNames {
+    pub container: Option<String>,
+    /// The compose project it runs in, if any.
+    pub project: Option<String>,
+}
+
+pub async fn gateway_names() -> GatewayNames {
+    inspect_gateway().await.unwrap_or_default()
+}
+
+async fn inspect_gateway() -> Option<GatewayNames> {
     let gateway = gateway_container()?;
-    let format = format!("{{{{index .Config.Labels \"{COMPOSE_PROJECT_LABEL}\"}}}}");
+    let format = format!("{{{{.Name}}}} {{{{index .Config.Labels \"{COMPOSE_PROJECT_LABEL}\"}}}}");
     let args = [
         "inspect",
         "--type",
@@ -1193,8 +1263,16 @@ pub async fn gateway_project() -> Option<String> {
         .output()
         .await
         .ok()?;
-    let project = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (output.status.success() && !project.is_empty()).then_some(project)
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (name, project) = text.trim_end_matches('\n').split_once(' ')?;
+    let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    Some(GatewayNames {
+        container: some(name.trim_start_matches('/')),
+        project: some(project),
+    })
 }
 
 /// Runs `docker <action>` on the containers made from `compose_file` and on no
@@ -1345,15 +1423,43 @@ mod tests {
     // @lat: [[gateway#Sandbox#Only its own containers]]
     #[test]
     fn only_containers_amoeba_made_count_as_its_own() {
-        assert!(made_by_amoeba("web", true, std::iter::empty()));
+        let found = |name: &str, id: &str, label: &str, network: &str| {
+            serde_json::from_value::<ContainerInspectResponse>(serde_json::json!({
+                "Id": id,
+                "Name": format!("/{name}"),
+                "Config": {"Hostname": "host-of-it", "Labels": {label: "x"}},
+                "NetworkSettings": {"Networks": {network: {}}}
+            }))
+            .unwrap()
+        };
+        let gateway = "9a7e0c4d5e6f";
+        let judge = |label, network| {
+            judge_container("web", found("web", "77", label, network), Some(gateway))
+        };
+        assert!(matches!(judge("amoeba.spec", "none"), Named::App(_)));
         // From before the spec label: on an Amoeba network.
-        assert!(made_by_amoeba("web", false, ["amoeba-net"].into_iter()));
-        assert!(made_by_amoeba("web", false, ["amoeba-app-web"].into_iter()));
-        // Made by hand, on the default bridge or none.
-        assert!(!made_by_amoeba("web", false, ["bridge"].into_iter()));
-        assert!(!made_by_amoeba("web", false, std::iter::empty()));
-        // Another app's network does not make it this app's.
-        assert!(!made_by_amoeba("web", false, ["amoeba-app-db"].into_iter()));
+        for network in ["amoeba-net", "amoeba-app-web", "amoeba-egress"] {
+            assert!(matches!(judge("a", network), Named::App(_)), "{network}");
+        }
+        // Made by hand, on the default bridge or none. Another app's network
+        // does not make it this app's.
+        for network in ["bridge", "none", "amoeba-app-db"] {
+            assert!(matches!(judge("a", network), Named::Other(_)), "{network}");
+        }
+        // Caddy and the others beside the gateway are on `amoeba-net`.
+        let composed = judge(COMPOSE_PROJECT_LABEL, "amoeba-net");
+        assert!(matches!(composed, Named::Other(_)));
+
+        // The gateway, known by its name, its id or its hostname, also when
+        // `docker run` started it and even with an app's label.
+        let itself = || found("web", "9a7e0c4d5e6f77", "amoeba.spec", "amoeba-net");
+        for known_as in ["web", gateway, "host-of-it"] {
+            let judged = judge_container("web", itself(), Some(known_as));
+            assert!(matches!(judged, Named::Other(_)), "{known_as}");
+        }
+        // Found by the start of its id, it is not the app's container.
+        let by_id = judge_container("9a7e", itself(), None);
+        assert!(matches!(by_id, Named::None));
     }
 
     #[test]
@@ -1712,6 +1818,20 @@ configs:
         };
         let unknown = lost.check("a", &asked, Some(&docker), Moment::Start).await;
         assert!(matches!(unknown, Err(NetworkError::Unknown(_))));
+    }
+
+    #[test]
+    fn compose_files_take_no_name_of_amoebas() {
+        for (setting, problem) in [
+            ("container_name: amoeba-caddy", "container_name"),
+            ("container_name: \"${WHO}\"", "container_name"),
+            ("hostname: 7", "hostname"),
+        ] {
+            let error = compose_error(&stack(setting, ""));
+            let expected = format!("compose service 'web': {problem}");
+            assert!(error.starts_with(&expected), "{error}");
+        }
+        assert!(check_compose(&stack("hostname: caddy", ""), "shop").is_ok());
     }
 
     #[test]

@@ -127,6 +127,7 @@ Whoever may deploy an app must not get the Docker host with it, so an install is
 | Networks with `external`, `name`, `ipam`, `driver_opts` or a driver other than `bridge` | `amoeba-net` (`external: true`), and plain networks between the app's own services. |
 | `build`, `env_file`, `label_file`, `extends`, `include`, `secrets`, `configs` other than `content` | A published image, `environment`, `schema.secrets`, and one complete file. |
 | `post_start`, `pre_start`, `pre_stop`, a `logging` driver other than `json-file`, `local` or `none` | The image's own command. |
+| `container_name`, `hostname`, a network alias or a service named like one of Amoeba's own containers (`amoeba`, `orchestrator`, `socket-proxy`, `amoeba-caddy` and the like) | Another name, written without a variable. |
 | `${VAR}` in any setting above | The value itself. Variables are fine in `image`, `command`, `environment` and the like. |
 | YAML tags (`!reset`, `!override`), duplicate keys, more than one document | Plain YAML. Anchors and `<<` work. |
 
@@ -307,6 +308,12 @@ An install that asks for another network is refused, and the error names it. An 
 Networks of Amoeba and of other apps are refused even when they are listed: `amoeba-net`, `amoeba-egress`, `amoeba-app-*`, those of other compose apps and stacks, and every network the gateway's own container is on. An installed app that uses one is stopped. To share a database, give it a Docker network of its own that the gateway is not on, and register that one. Apps on the same network can reach each other there.
 
 A compose app cannot be named `amoeba`, like the Compose project the gateway itself runs in, or `amoeba-app-...`: Docker would give it Amoeba's own networks. One installed before this is stopped; uninstall it and install it under another name.
+
+### Names an app may not use
+
+An app cannot be named like one of Amoeba's own containers, and a compose app cannot give that name to a service, `container_name`, `hostname` or network alias: Docker would let its container answer in their place. These are `amoeba`, `orchestrator`, `socket-proxy`, the `container_name`s in this repository's Compose files (`amoeba-caddy`, `amoeba-orchestrator`, `amoeba-socket-proxy`, `amoeba-cloudflared`, `amoeba-openai-tunnel`, `amoeba-prometheus`, `amoeba-grafana`, `amoeba-jaeger`), and the name of the gateway's container if you gave it another one. Other names that start with `amoeba-` are free.
+
+An app installed before this keeps running, with a warning in the gateway's log at each start: uninstall it and install it under another name. An image app named like an existing container of Amoeba does not start, and the container is left alone.
 
 ## `files`
 

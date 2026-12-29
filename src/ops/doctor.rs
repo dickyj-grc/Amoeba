@@ -207,6 +207,20 @@ fn permissions_check(dir: &Path) -> Finding {
 // @lat: [[ops#Doctor#Raw socket warning]]
 fn socket_check(setup: &Setup) -> Finding {
     match (setup.env)("DOCKER_HOST").filter(|h| !h.is_empty()) {
+        // By name, a container that takes the name gets the Docker calls.
+        Some(host)
+            if crate::lifecycle::names::docker_host_name(&host)
+                .is_some_and(|name| name != "localhost") =>
+        {
+            finding(
+                Level::Warn,
+                "docker access",
+                format!(
+                    "through {host}, a name a container could answer to; fetch the new \
+                     docker-compose.hardened.yml, or put the address in DOCKER_HOST"
+                ),
+            )
+        }
         Some(host) if host.starts_with("tcp://") || host.starts_with("http") => finding(
             Level::Ok,
             "docker access",
@@ -371,8 +385,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("docker.sock"), "").unwrap();
         assert_eq!(socket_check(&setup(dir.path(), &[])).level, Level::Warn);
-        let proxied = setup(dir.path(), &[("DOCKER_HOST", "tcp://socket-proxy:2375")]);
+        let proxied = setup(dir.path(), &[("DOCKER_HOST", "tcp://10.214.213.2:2375")]);
         assert_eq!(socket_check(&proxied).level, Level::Ok);
+        let by_name = setup(dir.path(), &[("DOCKER_HOST", "tcp://socket-proxy:2375")]);
+        assert_eq!(socket_check(&by_name).level, Level::Warn);
         let none = tempfile::tempdir().unwrap();
         assert_eq!(socket_check(&setup(none.path(), &[])).level, Level::Ok);
     }

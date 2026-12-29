@@ -24,7 +24,9 @@ The backup holds no plaintext, and a wrong passphrase or another age key cannot 
 
 ### Raw socket warning
 
-Doctor warns when the gateway can use the raw Docker socket, which is root on the host, and points to `docker-compose.hardened.yml`. A `DOCKER_HOST` over TCP (a socket proxy) passes.
+Doctor warns when the gateway can use the raw Docker socket, which is root on the host, and points to `docker-compose.hardened.yml`.
+
+A `DOCKER_HOST` over TCP (a socket proxy) passes by address; by name it is a warning, since a container could answer to the name.
 
 ### Docker version skew
 

@@ -6,6 +6,7 @@ pub mod container;
 pub mod docker_container;
 pub mod driver;
 pub mod leaver;
+pub mod names;
 pub mod reaper;
 pub mod sandbox;
 pub mod subnet;

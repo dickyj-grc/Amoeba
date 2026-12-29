@@ -115,6 +115,52 @@ docker compose -p amoeba -f docker-compose.quickstart.yml -f docker-compose.hard
 
 Containers, images, networks, start and stop are allowed; exec, secrets, swarm, system, volumes and the rest are refused with 403. Set `AMOEBA_SOCKET_PROXY_BUILD=1` for source builds and `AMOEBA_SOCKET_PROXY_VOLUMES=1` for compose apps. [SECURITY.md](https://github.com/dickyj-grc/Amoeba/blob/main/SECURITY.md#least-privilege-docker-access) lists which feature needs which API section, and the limit that remains. It also works with `docker-compose.public.yml`.
 
+The proxy has a fixed address in `10.214.213.0/29`. If that range is in use on your network, or Docker says the pool overlaps, set `AMOEBA_SOCKET_PROXY_PREFIX` in `.env` to the first three numbers of a free one, such as `10.99.7`.
+
+**Upgrading an older hardened install** (its file says `tcp://socket-proxy:2375`). Run these in the folder with your Compose files:
+
+1. Fetch the new files. If you changed yours, keep a copy and make the same changes in the new ones. If you start Amoeba with `docker-compose.public.yml`, fetch that one instead of `docker-compose.quickstart.yml`, and name it in the commands below. With the old file, `AMOEBA_APP_NETWORKS` in `.env` has no effect.
+
+   ```bash
+   curl -fsSLO https://raw.githubusercontent.com/dickyj-grc/Amoeba/main/docker-compose.quickstart.yml
+   curl -fsSLO https://raw.githubusercontent.com/dickyj-grc/Amoeba/main/docker-compose.hardened.yml
+   ```
+
+2. Pull the new image, with the same `-f` files you start Amoeba with. Without this, Docker keeps running the version it already has. If `.env` pins `AMOEBA_VERSION` to an exact release, change it first.
+
+   ```bash
+   docker compose -p amoeba -f docker-compose.quickstart.yml -f docker-compose.hardened.yml pull
+   ```
+
+3. Start it, with the same `AMOEBA_SOCKET_PROXY_*` settings as before. The gateway and the proxy are recreated; apps and data stay.
+
+   ```bash
+   docker compose -p amoeba -f docker-compose.quickstart.yml -f docker-compose.hardened.yml up -d
+   ```
+
+4. Check that the gateway is the new version. It must be later than 0.2.3:
+
+   ```bash
+   docker exec amoeba amoeba --version
+   ```
+
+5. Read the warnings in the gateway's log:
+
+   ```bash
+   docker logs amoeba 2>&1 | grep -E '"level":"(WARN|ERROR)"'
+   ```
+
+   - `Amoeba's own containers use`: uninstall that app and install it under another name.
+   - `AMOEBA_APP_NETWORKS`: that app is on a network, such as its database's, that is not registered. Register it before you install the app again; see [Networks an app may join](manifest.md#networks-an-app-may-join).
+
+6. The old network is no longer used:
+
+   ```bash
+   docker network rm amoeba_docker-api
+   ```
+
+If you set `NO_PROXY` for `socket-proxy`, add the address. With the new version but the old file, the gateway warns at each start. If an installed app uses the name `socket-proxy`, it stays away from Docker, so no app starts and `/readyz` fails; the log says which app.
+
 ## Run Locally
 
 Want to contribute? [CONTRIBUTING.md](https://github.com/dickyj-grc/Amoeba/blob/main/CONTRIBUTING.md) covers the dev loop, the tests to run and the PR style. Adding an app to the App library is a good first one: see [docs/library-apps.md](library-apps.md). Questions go to [Discussions](https://github.com/dickyj-grc/Amoeba/discussions).

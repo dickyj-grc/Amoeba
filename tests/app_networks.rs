@@ -1,4 +1,5 @@
-//! Which Docker networks an app may join (`sandbox.networks`), IN-PROCESS.
+//! Which Docker networks an app may join (`sandbox.networks`) and which names
+//! it may take, IN-PROCESS.
 //!
 //! The gateway starts apps against a FAKE Docker: an Engine API on `tcp://`
 //! that keeps containers and networks in memory, and a `docker` CLI first on
@@ -9,13 +10,17 @@
 use amoeba::apps::manager::AppManager;
 use amoeba::apps::schema::InstallValues;
 use amoeba::auth::jwt::local_engine;
+use amoeba::auth::middleware::{require_deploy_access, unified_auth_middleware};
+use amoeba::routing::apps_admin::install_app;
 use amoeba::state::AppState;
 use axum::{
     Json, Router,
     body::to_bytes,
     extract::Request,
     http::StatusCode,
+    middleware::from_fn_with_state,
     response::{IntoResponse, Response},
+    routing::post,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -25,12 +30,14 @@ use std::time::{Duration, Instant};
 
 /// The gateway's container and its compose project.
 const GATEWAY: &str = "gw";
+const GATEWAY_ID: &str = "9a7e0c4d5e6f";
 const GATEWAY_PROJECT: &str = "acme-gw";
 /// Where the gateway meets its socket proxy. No label names Amoeba on it.
 const DOCKER_API: &str = "acme-gw_docker-api";
 
 #[derive(Default)]
 struct Container {
+    id: String,
     labels: Value,
     running: bool,
     networks: BTreeSet<String>,
@@ -54,11 +61,32 @@ impl World {
         self.containers.insert(
             name.into(),
             Container {
+                id: format!("id-of-{name}"),
                 labels: json!({"amoeba.spec": "from-an-earlier-version"}),
                 running: true,
                 networks: networks.iter().map(|n| n.to_string()).collect(),
             },
         );
+    }
+
+    /// One that Docker Compose made, as it does Amoeba's own.
+    fn composed(&mut self, name: &str, id: &str, networks: &[&str]) {
+        self.running(name, networks);
+        let container = self.containers.get_mut(name).unwrap();
+        container.id = id.into();
+        container.labels = json!({"com.docker.compose.project": GATEWAY_PROJECT});
+    }
+
+    /// The container Docker takes `asked` for: a name, or the start of an id.
+    fn container(&self, asked: &str) -> String {
+        if self.containers.contains_key(asked) {
+            return asked.into();
+        }
+        let by_id = self
+            .containers
+            .iter()
+            .find(|(_, c)| c.id.starts_with(asked));
+        by_id.map_or(asked, |(name, _)| name).to_string()
     }
 
     /// As Docker does: the whole id, then the name, then the start of an id.
@@ -113,6 +141,7 @@ impl World {
                 self.containers.insert(
                     name.into(),
                     Container {
+                        id: format!("id-of-{name}"),
                         labels: body["Labels"].clone(),
                         running: false,
                         networks: BTreeSet::from([network.to_string()]),
@@ -124,12 +153,14 @@ impl World {
                 )
                     .into_response()
             }
-            ["GET", "containers", name, "json"] => match self.containers.get(name) {
+            ["GET", "containers", name, "json"] => match self.containers.get(&self.container(name))
+            {
                 Some(c) => {
                     let networks: serde_json::Map<String, Value> =
                         c.networks.iter().map(|n| (n.clone(), json!({}))).collect();
                     ok(json!({
-                        "Id": name,
+                        "Id": c.id,
+                        "Name": format!("/{}", self.container(name)),
                         "Config": {"Labels": c.labels},
                         "State": {"Running": c.running},
                         "NetworkSettings": {"Networks": networks}
@@ -137,15 +168,17 @@ impl World {
                 }
                 None => missing(),
             },
-            ["POST", "containers", name, what] => match self.containers.get_mut(name) {
-                Some(c) => {
-                    c.running = what == "start";
-                    done()
+            ["POST", "containers", name, what] => {
+                match self.containers.get_mut(&self.container(name)) {
+                    Some(c) => {
+                        c.running = what == "start";
+                        done()
+                    }
+                    None => missing(),
                 }
-                None => missing(),
-            },
+            }
             ["DELETE", "containers", name] => {
-                self.containers.remove(name);
+                self.containers.remove(&self.container(name));
                 done()
             }
             _ => ok(json!({})),
@@ -186,7 +219,8 @@ fn fake() -> &'static Fake {
         let mut world = World::default();
         world.network("amoeba-net", "aa01", json!({}));
         world.network(DOCKER_API, "aa02", json!({}));
-        world.running(GATEWAY, &["amoeba-net", DOCKER_API]);
+        world.composed(GATEWAY, GATEWAY_ID, &["amoeba-net", DOCKER_API]);
+        world.composed("amoeba-caddy", "ca11ab1e", &["amoeba-net"]);
         let dir = tempfile::tempdir().unwrap().keep();
         Fake {
             world: Mutex::new(world),
@@ -203,7 +237,7 @@ fn fake() -> &'static Fake {
                 r#"#!/bin/sh
 echo "$*" >> {log}
 case "$*" in
-  inspect*com.docker.compose.project*" {GATEWAY}") echo {GATEWAY_PROJECT} ;;
+  inspect*com.docker.compose.project*" {GATEWAY}") echo /{GATEWAY} {GATEWAY_PROJECT} ;;
   inspect*) exit 1 ;;
   "image inspect gone"*) exit 1 ;;
   "pull gone"*) echo denied >&2; exit 1 ;;
@@ -601,4 +635,165 @@ async fn no_stack_is_named_like_the_gateways_project() {
     install(&manager, &compose_manifest("web-shop"), Some(compose))
         .await
         .unwrap();
+}
+
+/// Still there and running, as it was before the test.
+fn untouched(container: &str) -> bool {
+    let world = world();
+    let found = world.containers.get(container);
+    found.is_some_and(|c| c.running && !c.id.starts_with("id-of-"))
+}
+
+// @lat: [[gateway#Gateway is the only way in#Names only Amoeba uses#An app never removes Amoeba's containers]]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_installed_app_never_removes_amoebas_containers() {
+    let dir = tempfile::tempdir().unwrap();
+    // The last is no container's name, but the start of the gateway's id.
+    let names = [GATEWAY, "amoeba-caddy", &GATEWAY_ID[..4]];
+    let services: HashMap<&str, Value> = names
+        .into_iter()
+        .map(|n| (n, image_app(n, "x", &[])))
+        .collect();
+    let path = catalog(dir.path(), json!(services));
+    let state = start_gateway(&path);
+    let mut wrong = Vec::new();
+    let mut check = |when: String| {
+        for container in [GATEWAY, "amoeba-caddy"] {
+            if !untouched(container) {
+                wrong.push(format!("{container} after {when}"));
+            }
+        }
+    };
+    for name in names {
+        let error = start_error(&state, name).await;
+        check(format!("'{name}' started: {error}"));
+        let driver = state.drivers.load().get(name).cloned().unwrap();
+        let _ = driver.stop().await;
+        check(format!("'{name}' went idle"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // By an id's start another app's container was found; now it has its own.
+    assert!(world().containers.contains_key(&GATEWAY_ID[..4]));
+
+    // Uninstalled without ever having had a container.
+    let path = catalog(
+        dir.path(),
+        json!({GATEWAY: image_app(GATEWAY, "x", &[]), "9a7": image_app("9a7", "x", &[])}),
+    );
+    let docker = bollard::Docker::connect_with_defaults().ok();
+    let services = amoeba::config::watcher::load_catalog(path.to_str().unwrap()).unwrap();
+    let drivers = amoeba::lifecycle::driver::build_all(&services, dir.path(), docker);
+    drivers["9a7"].stop().await.unwrap();
+    assert!(untouched(GATEWAY), "stopped by the start of its id");
+    let manager = AppManager::new(&path);
+    for name in [GATEWAY, "9a7"] {
+        manager.uninstall(name).await.unwrap();
+        let removed = format!("rm -f -v {name}");
+        assert!(!cli_calls().contains(&removed), "{removed}");
+    }
+    assert!(manager.list_installed().unwrap().is_empty());
+}
+
+// @lat: [[security-classes#Taking the name of an Amoeba container]]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deployer_cannot_take_a_name_amoeba_uses() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = start_gateway(&catalog(dir.path(), json!({})));
+    let app = Router::new()
+        .route("/admin/apps", post(install_app))
+        .route_layer(from_fn_with_state(state.clone(), require_deploy_access))
+        .route_layer(from_fn_with_state(state.clone(), unified_auth_middleware))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let deployer = local_engine("app-networks-test")
+        .issue_token(
+            "dana",
+            Some("acme"),
+            &["deployer".to_string()],
+            Duration::from_secs(600),
+        )
+        .unwrap();
+    let send = async |package: Vec<u8>| {
+        let part = reqwest::multipart::Part::bytes(package).file_name("app.zip");
+        let res = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/admin/apps"))
+            .bearer_auth(&deployer)
+            .multipart(reqwest::multipart::Form::new().part("package", part))
+            .send()
+            .await
+            .unwrap();
+        (res.status().as_u16(), res.text().await.unwrap())
+    };
+    let mut wrong = Vec::new();
+
+    // The gateway's container has a name of its own here: only Docker knows it.
+    let image = |name: &str| {
+        package(
+            &format!(
+                "api_version: v1\nname: {name}\napp: {{type: image, image: x}}\nplacement: {{port: 80}}\n"
+            ),
+            None,
+        )
+    };
+    let (status, body) = send(image(GATEWAY)).await;
+    if status == 201 {
+        start_error(&state, GATEWAY).await;
+        wrong.push(format!(
+            "image app '{GATEWAY}' installed; gateway still there: {}",
+            untouched(GATEWAY)
+        ));
+    }
+    assert!(status == 201 || body.contains(GATEWAY), "{body}");
+    for name in [
+        "amoeba",
+        "amoeba-orchestrator",
+        "socket-proxy",
+        "Socket-Proxy",
+    ] {
+        let (status, body) = send(image(name)).await;
+        if status != 400 || !body.contains(&format!("'{name}'")) {
+            wrong.push(format!("image app '{name}': {status} {body:.90}"));
+        }
+    }
+
+    let stack = |name: &str, service: &str, setting: &str| {
+        let compose =
+            format!("services: {{{service}: {{image: x, {setting}}}}}\nnetworks: {{back: {{}}}}\n");
+        let manifest = compose_manifest(name).replace(
+            "primary_service: web",
+            &format!("primary_service: {service}"),
+        );
+        package(&manifest, Some(&compose))
+    };
+    for (i, (service, setting)) in [
+        ("socket-proxy", "init: true"),
+        ("orchestrator", "init: true"),
+        (GATEWAY, "init: true"),
+        ("web", "container_name: amoeba-socket-proxy"),
+        ("web", "hostname: socket-proxy"),
+        ("web", "networks: {back: {aliases: [ok, Socket-Proxy.]}}"),
+        ("web", "networks: {back: {aliases: [gw]}}"),
+        ("web", "container_name: \"${WHO}\""),
+        ("web", "hostname: \"${WHO}\""),
+        ("web", "networks: {back: {aliases: [\"${WHO}\"]}}"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (status, body) = send(stack(&format!("taker-{i}"), service, setting)).await;
+        if status != 400 || !body.contains(&format!("compose service '{service}'")) {
+            wrong.push(format!("compose '{service}', {setting}: {status}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(untouched(GATEWAY));
+
+    // Names that only look alike stay free.
+    let setting = "container_name: amoeba-echo, hostname: proxy, networks: {back: {aliases: [db]}}";
+    let (status, body) = send(stack("alike", "socket", setting)).await;
+    assert_eq!(status, 201, "{body}");
+    let (status, body) = send(image("amoeba-skills")).await;
+    assert_eq!(status, 201, "{body}");
 }

@@ -47,8 +47,7 @@ const JWKS_ALGORITHMS: &[Algorithm] = &[
     Algorithm::EdDSA,
 ];
 
-#[tokio::main]
-async fn main() {
+fn main() {
     match std::env::args().nth(1).as_deref() {
         None => {}
         Some("--version") => {
@@ -68,6 +67,40 @@ async fn main() {
         .json()
         .init();
 
+    keep_docker_calls_from_apps();
+    serve();
+}
+
+/// Before anything asks Docker, and while this is the only thread.
+fn keep_docker_calls_from_apps() {
+    let path = services_file();
+    // On a first run there is no catalog yet, and so no app.
+    let catalog = match std::path::Path::new(&path).exists() {
+        true => amoeba::config::watcher::load_catalog(&path)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+        false => Ok(None),
+    };
+    let docker_host = std::env::var("DOCKER_HOST").unwrap_or_default();
+    let start = amoeba::lifecycle::names::check_start(catalog, &docker_host);
+    for warning in start.warnings {
+        warn!("{warning}");
+    }
+    if let Some((docker_host, why)) = start.refused {
+        error!("{why}");
+        // SAFETY: no other thread runs yet that could read the environment.
+        unsafe { std::env::set_var("DOCKER_HOST", docker_host) };
+    }
+}
+
+/// AMOEBA_SERVICES_FILE lets a native (non-container) run keep its catalog
+/// outside /etc/amoeba.
+fn services_file() -> String {
+    std::env::var("AMOEBA_SERVICES_FILE").unwrap_or_else(|_| DEFAULT_SERVICES_FILE.to_string())
+}
+
+#[tokio::main]
+async fn serve() {
     let config = match load_settings(false) {
         Ok(config) => config,
         Err(e) => {
@@ -157,10 +190,8 @@ async fn main() {
         _ => unreachable!("AmoebaConfig::load rejects unknown auth modes"),
     };
 
-    // Initialize App State & Dynamic File Watchers. AMOEBA_SERVICES_FILE lets a
-    // native (non-container) run keep its catalog outside /etc/amoeba.
-    let services_file =
-        std::env::var("AMOEBA_SERVICES_FILE").unwrap_or_else(|_| DEFAULT_SERVICES_FILE.to_string());
+    // Initialize App State & Dynamic File Watchers.
+    let services_file = services_file();
     if bootstrap::enabled() {
         first_run(&config, &services_file);
     }
@@ -642,8 +673,7 @@ fn first_run(config: &AmoebaConfig, services_file: &str) {
 /// way a start would, prints the result and returns the exit code (0 when it
 /// would start). Writes nothing and opens no ports.
 fn check_config() -> i32 {
-    let services_file =
-        std::env::var("AMOEBA_SERVICES_FILE").unwrap_or_else(|_| DEFAULT_SERVICES_FILE.to_string());
+    let services_file = services_file();
     let result = load_settings(true)
         .and_then(|config| amoeba::ops::check_config::check_loaded(&config, &services_file));
     match result {

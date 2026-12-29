@@ -107,3 +107,13 @@ Someone allowed to deploy apps installs one that joins the private network betwe
 **Stopped by:** [[gateway#Gateway is the only way in#Networks an app may join]]. Only networks an admin registered can be joined, and Amoeba's and other apps' never, by new or installed apps.
 
 **Left open:** apps an admin puts on one registered network reach each other there. An installed app on an unregistered network that is neither Amoeba's nor another app's keeps it, with a warning, until it is installed again. Containers an admin connects by hand.
+
+## Taking the name of an Amoeba container
+
+Someone allowed to deploy apps gives a container the name another part of Amoeba is reached by: the Docker proxy's, to receive the gateway's Docker calls, or the gateway's own.
+
+**Seen in:** a report on Amoeba itself, GHSA-6f2p-4r77-mmjp (versions up to 0.2.3): with `docker-compose.hardened.yml` a compose app with a service `socket-proxy` could answer the gateway's Docker calls, which carry the apps' secrets. An image app named like the gateway's container made the gateway remove itself.
+
+**Stopped by:** [[gateway#Gateway is the only way in#Names only Amoeba uses]]. The proxy is reached by a fixed address, installs with such a name are refused, and only the app's own container is ever stopped or removed.
+
+**Left open:** an app installed before the check keeps its name until it is installed again. Unsandboxed ones on `amoeba-net` can still answer to `orchestrator` or `amoeba` there, which Caddy and the tunnels look up. An app that only an admin's edit of `services.json` adds while the gateway runs is not looked at before the next start.

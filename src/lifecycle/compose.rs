@@ -90,7 +90,7 @@ impl ComposeDriver {
         if !self.installed {
             return Ok(());
         }
-        let project = sandbox::gateway_project().await;
+        let project = sandbox::gateway_names().await.project;
         let Some(mut why) = sandbox::reserved_stack_name(&self.project_name, project.as_deref())
         else {
             return Ok(());
@@ -326,7 +326,7 @@ impl ComposeDriver {
 /// to "must already exist" fails loud (a clear "network not found" from
 /// `docker compose`) rather than silently creating an isolated network that
 /// breaks connectivity to a shared one (e.g. the gateway's own network).
-fn generate_compose_document(
+pub(super) fn generate_compose_document(
     stack: &StackSpec,
     services: &HashMap<String, InlineComposeService>,
 ) -> Value {

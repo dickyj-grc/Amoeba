@@ -22,6 +22,10 @@ pub const COMPOSE_PREFIX: u8 = 26;
 /// How many blocks to try when Docker says one overlaps another network,
 /// e.g. one created at the same moment by another app's start.
 const ATTEMPTS: usize = 5;
+/// Held from listing the ranges in use until the network exists. Apps that
+/// start together would otherwise all choose the same block, and some would
+/// run out of attempts.
+static CHOOSING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// An IPv4 range in CIDR form, its address always the first of the block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +158,7 @@ where
 {
     let pool = pool()?;
     let mut refused = Vec::new();
+    let _turn = CHOOSING.lock().await;
     for _ in 0..ATTEMPTS {
         let mut taken = used().await?;
         taken.extend(refused.iter().copied());
@@ -295,5 +300,43 @@ mod tests {
             *tried.lock().unwrap(),
             vec![Some(net("10.213.0.16/28")), Some(net("10.213.0.32/28"))]
         );
+    }
+
+    // @lat: [[gateway#Gateway is the only way in#Many new apps at once]]
+    #[tokio::test]
+    async fn apps_that_start_together_all_get_a_range() {
+        use std::sync::Mutex;
+        let networks = Mutex::new(Vec::new());
+        let start = || {
+            create_with_free_subnet(
+                28,
+                || async {
+                    let used = networks.lock().unwrap().clone();
+                    tokio::task::yield_now().await;
+                    Ok(used)
+                },
+                |block| {
+                    let networks = &networks;
+                    async move {
+                        tokio::task::yield_now().await;
+                        let block = block.expect("the pool has room");
+                        let mut networks = networks.lock().unwrap();
+                        if networks.iter().any(|n: &Ipv4Net| n.overlaps(&block)) {
+                            return Err(DriverError::CommandFailed {
+                                command: "docker network create".into(),
+                                stderr: "Pool overlaps with other one on this address space".into(),
+                            });
+                        }
+                        networks.push(block);
+                        Ok(())
+                    }
+                },
+            )
+        };
+        let results = futures_util::future::join_all((0..30).map(|_| start())).await;
+        for result in results {
+            result.unwrap();
+        }
+        assert_eq!(networks.lock().unwrap().len(), 30);
     }
 }

@@ -127,6 +127,42 @@ An app's name is its Compose project ([[src/lifecycle/sandbox.rs#reserved_stack_
 
 On a Mac an app that names another app's network does not start.
 
+### Names only Amoeba uses
+
+An app cannot take a name Amoeba's own containers answer to, and the gateway never stops, removes or replaces a container that is not the app's.
+
+Docker lets any container on a network answer to any name. Caddy and the tunnels reach the gateway by name, and until the fixed address below the gateway reached its Docker proxy as `socket-proxy`, so a compose app with a service of that name could receive its Docker calls. An image app's container has the app's name, so one named like the gateway made the gateway remove itself.
+
+[[src/lifecycle/names.rs#Reserved]] holds the names: every `container_name` in the repository's Compose files, the services one of those containers connects to, the host in `DOCKER_HOST`, and the gateway's own container as Docker names it. Checked at install and by `check-app`: the app's name, and a compose file's services, `container_name`, `hostname` and aliases, without case. A variable in one of these is refused, since only Docker Compose would know the name. Service names such as `grafana` or `caddy` stay free, because nothing of Amoeba's connects to them.
+
+An app from before keeps running with a warning at each start ([[src/lifecycle/names.rs#check_start]]).
+
+#### An app never removes Amoeba's containers
+
+An installed image app named like the gateway, like another container of its Compose project, or like the start of the gateway's id leaves them running when it starts, goes idle or is uninstalled.
+
+[[src/lifecycle/sandbox.rs#find_container]] decides whose container it is. Docker takes the start of an id for a name, so an app named `cafe` could find any container; one with another name does not count as the app's.
+
+#### Every name in the Compose files is reserved
+
+A new `container_name` in a Compose file of the repository fails the test until the list has it.
+
+#### The hardened file uses one fixed address
+
+In `docker-compose.hardened.yml` the gateway's `DOCKER_HOST` is the proxy's fixed address, in one range that `AMOEBA_SOCKET_PROXY_PREFIX` moves and that is outside the pool of the apps' networks.
+
+The gateway's address is fixed too, or Docker could give it the proxy's when both start after a reboot. The network has a new name, `docker-engine`: an existing network keeps the range it was made with.
+
+#### No Docker calls to a name an app uses
+
+With `DOCKER_HOST` still a name, as in an older hardened file, a gateway with an app that has or may have that name makes no Docker call, over the API or the CLI, and logs which app and what to do.
+
+[[src/lifecycle/names.rs#check_start]] runs before the gateway has a second thread and points `DOCKER_HOST` at nothing, so every path to Docker is covered at once. A compose file it cannot read, or that reads another file, counts as using the name. Installing and uninstalling are refused (409) meanwhile: either could take the app out of the catalog, where the next start looks, while its container runs on.
+
+#### Docker works by address or a free name
+
+By address, Docker is used even when an app has the proxy's name, with a warning; by a name no app uses, it works as before.
+
 ### Compose apps get their own network
 
 At install, a compose app's external `amoeba-net` network is renamed to the app's own ([[src/lifecycle/sandbox.rs#isolate_compose_network]]); the compose driver creates it and attaches the gateway before `up`.
@@ -141,9 +177,13 @@ Amoeba picks each app network's address range itself, so hundreds of apps fit on
 
 Left to choose, Docker takes a /16 or /20 per network from its default pools, which run out after about 30 networks. [[src/lifecycle/subnet.rs#create_with_free_subnet]] instead takes the first free block of `10.213.0.0/16` (`AMOEBA_APP_SUBNET_POOL` overrides it): a /28 for a single container (13 hosts) and a /26 for a compose app (61 hosts). That gives 4096 single-container apps.
 
-It lists the ranges Docker's networks hold, IPv4 only, and picks the first block that overlaps none ([[src/lifecycle/subnet.rs#next_free]]). If Docker refuses a block as overlapping, as when two apps start at once, it tries the next, up to five times. When the pool is full, Docker picks the range, as before.
+It lists the ranges Docker's networks hold, IPv4 only, and picks the first block that overlaps none ([[src/lifecycle/subnet.rs#next_free]]). If Docker refuses a block as overlapping, as when something else makes a network at the same moment, it tries the next, up to five times. When the pool is full, Docker picks the range, as before.
 
 Existing networks are kept with whatever range they have; only new or recreated ones get a block. `amoeba-egress` is one network for all apps, so it still takes a range from Docker's pools.
+
+### Many new apps at once
+
+The gateway makes one app network at a time, from listing the ranges in use until Docker has the new one. Apps that start together would otherwise choose the same block, and some would fail after five attempts.
 
 ## Sandbox
 
@@ -189,7 +229,7 @@ Amoeba removes or replaces only containers it made: ones with its spec label, or
 
 Starting or uninstalling the app leaves such a container alone.
 
-[[src/lifecycle/sandbox.rs#made_by_amoeba]] decides; the Docker driver checks it before recreating or stopping a container (a settings change or an idle app's stop), and the app manager before installing and when uninstalling. Before this, a container someone made by hand with an app's name was force-removed the first time the app started.
+[[src/lifecycle/sandbox.rs#find_container]] decides; a container Docker Compose made is never an image app's. The Docker driver checks it before recreating or stopping a container (a settings change or an idle app's stop), and the app manager before installing and when uninstalling. Before this, a container someone made by hand with an app's name was force-removed the first time the app started.
 
 ### Volumes go with the container
 

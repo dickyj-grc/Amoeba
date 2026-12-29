@@ -40,7 +40,7 @@ By default it pulls `ghcr.io/dickyj-grc/amoeba:latest`, published for `linux/amd
 
 The gateway reaches Docker the way the `docker` CLI does: `DOCKER_HOST` if set (`unix://`, `tcp://`, `http://`), else the local socket.
 
-[[src/state.rs#AppState#new]] uses bollard's `connect_with_defaults`; `connect_with_local_defaults` ignored `tcp://`, so a socket proxy only worked for the CLI-driven paths (compose, builds, pulls). `docker-compose.hardened.yml` puts `tecnativa/docker-socket-proxy` between the gateway and the socket; SECURITY.md lists the API sections it allows and why.
+[[src/state.rs#AppState#new]] uses bollard's `connect_with_defaults`; `connect_with_local_defaults` ignored `tcp://`, so a socket proxy only worked for the CLI-driven paths (compose, builds, pulls). `docker-compose.hardened.yml` puts `tecnativa/docker-socket-proxy` between the gateway and the socket; SECURITY.md lists the API sections it allows and why. The proxy has a fixed address, since any container could take its name ([[gateway#Gateway is the only way in#Names only Amoeba uses]]).
 
 ## Private mode
 
