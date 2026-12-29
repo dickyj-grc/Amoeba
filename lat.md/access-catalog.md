@@ -168,6 +168,20 @@ The grid keeps role and search controls above the Resource, Action, and Grant co
 
 The admin-only `PATCH /admin/services/<name>/catalog` checks current suggestions and the expected roles before saving. It preserves unrelated rules and grants, rejects ambiguous or overlapping rules, and stores new rules alongside the existing permission settings. Revoking the last grant keeps the rule to prevent a fall-through to a broader default permission. Existing per-org policies continue to use the policy API.
 
+#### Select many and copy a role
+
+**Select all shown** and **Clear all shown** act on the rows that match the search, for the selected role. **Copy from role** adds another role's grants on the open service.
+
+All three only change pending edits; nothing is sent until Save access. [[web/src/lib/catalogEdits.ts#selectShown]] skips refused suggestions and Existing access rows, which can hold admin permissions such as `skills.admin`, so each of those needs its own tick; the grid says so. [[web/src/lib/catalogEdits.ts#clearShown]] includes Existing access, so an admin never believes access is gone while a tick remains. [[web/src/lib/catalogEdits.ts#copyRole]] copies what the grid shows for the source role, saved or pending, on every row whatever the search. It never removes a grant and never copies [[access-catalog#Per-role upstream credentials]].
+
+Above Save, [[web/src/lib/catalogEdits.ts#summarizeEdits]] counts the pending changes by role, direction and kind, such as `staff: grant 12 read, 1 add; remove 2 read`. The kind is what the catalog declares; MCP tools are always `other`.
+
+#### Current grants
+
+The grid opens only after it has read the service's current grants from the gateway, so it never edits or copies what was stored before the last Save.
+
+[[web/src/components/ServiceSettingsModal.tsx#ServiceSettingsModal]] reads them with [[web/src/api/client.ts#AmoebaApiClient#getApp]] each time Settings opens, because the list behind it reloads a moment after a Save. Until they arrive there is no grid, so nothing can be selected, copied or saved. If they cannot be read it says so and offers **Try again**; it never falls back to the older grants.
+
 #### Refused suggestions
 
 A suggestion that cannot be granted as offered is listed in `invalid` with its operation, methods, path and reason, and is shown without a checkbox.

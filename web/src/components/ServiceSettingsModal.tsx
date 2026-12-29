@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Settings, X } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { changedSettings, describeSource, SettingsDraft, toDraft } from '../lib/settings';
-import { CatalogDiagnostic, CatalogResource, ServiceItem } from '../types/amoeba';
+import { AppSettings, CatalogDiagnostic, CatalogResource, ServiceItem } from '../types/amoeba';
 import { SettingsFields } from './SettingsFields';
 import { AccessCatalogGrid } from './AccessCatalogGrid';
 
@@ -18,6 +18,7 @@ export const ServiceSettingsModal: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<CatalogResource[] | null>();
   const [catalogError, setCatalogError] = useState<string>();
+  const [stored, setStored] = useState<AppSettings>({});
   const [invalid, setInvalid] = useState<CatalogDiagnostic[]>([]);
   const [knownRoles, setKnownRoles] = useState<string[]>([]);
   const [mcpReview, setMcpReview] = useState<string>();
@@ -29,7 +30,14 @@ export const ServiceSettingsModal: React.FC<{
     setCatalog(undefined);
     setCatalogError(undefined);
     setMcpReview(undefined);
-    api.accessCatalog(name).then(result => {
+    api.accessCatalog(name).then(async result => {
+      // `service` can still hold the grants from before the last Save, so the
+      // grid waits for the ones the gateway has now and never falls back.
+      if (result.resources) {
+        const settings = await api.getApp(name).then(app => app.settings).catch(() => undefined);
+        if (!settings) throw new Error('Could not load the current grants, so access cannot be edited yet.');
+        if (current) setStored(settings);
+      }
       if (!current) return;
       setCatalog(result.resources);
       setInvalid(result.invalid ?? []);
@@ -100,10 +108,18 @@ export const ServiceSettingsModal: React.FC<{
         <div className="-mr-2 min-h-0 overflow-y-auto pr-2">
           <div className="space-y-3 py-4">
             {catalog && <AccessCatalogGrid name={service.name} resources={catalog} invalid={invalid}
-              permissions={base.permissions ?? {}} knownRoles={knownRoles}
+              permissions={stored.permissions ?? {}} knownRoles={knownRoles}
               mcpReview={mcpReview}
-              disabled={base.public ?? false} onSaved={() => { onSaved(); onClose(); }} />}
-            {catalogError && <p role="alert" className="text-red-400">Access Catalog: {catalogError}</p>}
+              disabled={stored.public ?? false} onSaved={() => { onSaved(); onClose(); }} />}
+            {catalogError && (
+              <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-red-400">
+                <p>Access Catalog: {catalogError}</p>
+                <button type="button" onClick={() => setCatalogAttempt(attempt => attempt + 1)}
+                  className="rounded-md border border-border bg-secondary px-3 py-1.5 font-medium text-secondary-foreground">
+                  Try again
+                </button>
+              </div>
+            )}
             {catalog === undefined && !catalogError && <p className="text-xs">Loading Access Catalog…</p>}
             {service.state.phase === 'External' ? (
               <button type="button" onClick={() => setCatalogAttempt(attempt => attempt + 1)}

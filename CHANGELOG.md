@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Access grid
+
+- **Give a role many grants at once.** *Select all shown* and *Clear all shown* act on the rows that match the search, for the selected role; *Copy from role* adds another role's grants on the open service, without its upstream credentials. Select all skips refused suggestions and "Existing access" rows. Before saving, the grid counts what will change by role and kind, such as `staff: grant 12 read, 1 add; remove 2 read`. The limit of 128 changes per save is unchanged.
+- **Fixed:** opening Settings right after *Save access* could show the grants from before the save. The grid now waits for the current ones, and says so with *Try again* when they cannot be loaded.
+
 ## 0.2.3 — 2026-12-29
 
 A security release: a `deployer` could gain root on the Docker host through a compose app ([GHSA-44wr-g2jj-qf5j](https://github.com/dickyj-grc/Amoeba/security/advisories/GHSA-44wr-g2jj-qf5j), critical, affects 0.2.2 and earlier). Upgrade, then follow "Before upgrading" below. Also: people disabled in the identity provider lose access by themselves, Prometheus metrics, and skills over MCP.

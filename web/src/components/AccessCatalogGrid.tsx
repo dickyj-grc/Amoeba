@@ -3,11 +3,14 @@ import { ChevronDown, Search } from 'lucide-react';
 import { api } from '../api/client';
 import { CatalogDiagnostic, CatalogGrant, CatalogResource } from '../types/amoeba';
 import {
-  CatalogRow as Row, MAX_CATALOG_EDITS, catalogRows, catalogSaveBlock, describeDiagnostic, refusal, toggleGrant,
+  CatalogRow as Row, MAX_CATALOG_EDITS, catalogRows, catalogSaveBlock, clearShown, copyRole, describeDiagnostic,
+  grantedRoles, refusal, selectShown, summarizeEdits, toggleGrant,
 } from '../lib/catalogEdits';
 
 const inputClass =
   'w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-primary disabled:cursor-not-allowed disabled:opacity-60';
+const buttonClass =
+  'rounded-md border border-border bg-secondary px-3 py-1.5 font-medium text-secondary-foreground transition-colors enabled:hover:bg-secondary/70 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:text-muted-foreground';
 
 export function AccessCatalogGrid({ name, resources, invalid = [], permissions, knownRoles, disabled, mcpReview, onSaved }: {
   name: string;
@@ -20,6 +23,7 @@ export function AccessCatalogGrid({ name, resources, invalid = [], permissions, 
   onSaved: () => void;
 }) {
   const [role, setRole] = useState('');
+  const [copyFrom, setCopyFrom] = useState('');
   const [search, setSearch] = useState('');
   const [edits, setEdits] = useState(new Map<string, CatalogGrant>());
   const [custom, setCustom] = useState<Row[]>([]);
@@ -36,7 +40,11 @@ export function AccessCatalogGrid({ name, resources, invalid = [], permissions, 
     [label, action.id, action.operation, action.match?.path].some(value => value?.toLowerCase().includes(search.toLowerCase())));
 
   const saveBlock = catalogSaveBlock(edits.size);
-  const initialRoles = (op: string) => Object.prototype.hasOwnProperty.call(permissions, op) ? permissions[op] : [];
+  const summary = summarizeEdits(edits);
+  // Roles with a grant on this service, saved or pending, that can be copied.
+  const sources = [...new Set(rows.flatMap(row => grantedRoles(edits, permissions, row.action.operation)))]
+    .filter(item => item !== selectedRole).sort();
+  const source = sources.includes(copyFrom) ? copyFrom : '';
   function toggle(row: Row) {
     setEdits(previous => toggleGrant(previous, row, selectedRole, permissions, invalid));
   }
@@ -109,6 +117,40 @@ export function AccessCatalogGrid({ name, resources, invalid = [], permissions, 
           </span>
         </label>
       </div>
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" disabled={!selectedRole || !visible.some(row => !row.existing && !refusal(invalid, row))}
+            onClick={() => setEdits(previous => selectShown(previous, visible, selectedRole, permissions, invalid))}
+            className={buttonClass}>
+            Select all shown
+          </button>
+          <button type="button" disabled={!selectedRole || !visible.length}
+            onClick={() => setEdits(previous => clearShown(previous, visible, selectedRole, permissions, invalid))}
+            className={buttonClass}>
+            Clear all shown
+          </button>
+          <div className="flex min-w-0 items-center gap-2 sm:ml-auto">
+            <select aria-label="Copy from role" value={source} disabled={!selectedRole || !sources.length}
+              onChange={event => setCopyFrom(event.target.value)} className={`${inputClass} scheme-dark sm:w-44`}>
+              <option value="">Copy from role…</option>
+              {sources.map(item => <option key={item} value={item}>{item}</option>)}
+            </select>
+            <button type="button" disabled={!selectedRole || !source}
+              onClick={() => setEdits(previous => copyRole(previous, rows, source, selectedRole, permissions, invalid))}
+              className={buttonClass}>
+              Copy
+            </button>
+          </div>
+        </div>
+        {visible.some(row => row.existing) && (
+          <p className="text-muted-foreground">
+            Select all shown skips “Existing access” rows; tick those one by one. Clear all shown includes them.
+          </p>
+        )}
+        <p className="text-muted-foreground">
+          Copy adds the role’s grants on this service only, also those your search hides. Upstream credentials are not copied. Nothing is saved until you click Save access.
+        </p>
+      </div>
       <div className="max-h-56 overflow-auto rounded-md border border-border bg-background">
         <table className="w-full table-fixed text-left">
           <thead className="sticky top-0 z-10 bg-secondary text-muted-foreground">
@@ -120,7 +162,7 @@ export function AccessCatalogGrid({ name, resources, invalid = [], permissions, 
           </thead>
           <tbody className="divide-y divide-border">
             {visible.map(({resource, label, action}) => {
-              const selected = edits.get(action.operation)?.roles ?? initialRoles(action.operation);
+              const selected = grantedRoles(edits, permissions, action.operation);
               const matcher = action.match;
               // Suggestions the gateway refuses: shown with the reason, never selectable.
               const problem = refusal(invalid, {resource, label, action});
@@ -205,6 +247,11 @@ export function AccessCatalogGrid({ name, resources, invalid = [], permissions, 
           {selectedRole ? <>Editing grants for <span className="font-mono text-foreground">{selectedRole}</span>.</>
             : 'Choose a role to enable grants.'}
         </p>
+        {summary.length > 0 && (
+          <div aria-label="Pending changes" role="status" className="w-full space-y-0.5 font-mono text-foreground">
+            {summary.map(line => <p key={line}>{line}</p>)}
+          </div>
+        )}
         {edits.size > MAX_CATALOG_EDITS && <p role="alert" className="w-full text-amber-400">{saveBlock}</p>}
         <button type="button" disabled={saveBlock !== null} onClick={save}
           className="rounded-md border border-transparent bg-primary px-4 py-2 font-semibold text-primary-foreground transition-colors enabled:hover:bg-primary/90 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:border-border disabled:bg-secondary disabled:text-muted-foreground">
