@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.3 — 2026-12-29
+
+A security release: a `deployer` could gain root on the Docker host through a compose app ([GHSA-44wr-g2jj-qf5j](https://github.com/dickyj-grc/Amoeba/security/advisories/GHSA-44wr-g2jj-qf5j), critical, affects 0.2.2 and earlier). Upgrade, then follow "Before upgrading" below. Also: people disabled in the identity provider lose access by themselves, Prometheus metrics, and skills over MCP.
 
 ### Security
 
