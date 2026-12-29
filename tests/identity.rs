@@ -1715,7 +1715,11 @@ async fn a_held_users_lock_times_out_without_a_write() {
     let admin = local_admin_token(&gw);
     let path = users_file(&gw);
     let before = std::fs::read(&path).unwrap();
-    let held = UsersFileLock::try_acquire(&path).unwrap().expect("free");
+    // Another test spawning a process can share this lock for an instant.
+    let soon = std::time::Instant::now() + Duration::from_secs(1);
+    let held = UsersFileLock::acquire_until(&path, soon)
+        .await
+        .expect("free");
 
     let start = std::time::Instant::now();
     let cli = std::process::Command::new(env!("CARGO_BIN_EXE_amoeba-admin"))
@@ -2405,7 +2409,12 @@ async fn a_silent_provider_does_not_delay_the_check_of_another() {
         let state = with_another_idp(&gw, &issuer, 12);
         let before = gw.idp.lock().unwrap().refreshes;
         leaver::spawn(state.clone(), Duration::from_millis(50));
-        let soon = Duration::from_secs(5);
+        // Coupled to the silent one, the check would wait out its HTTP timeout
+        // (10 s) each time, so Ana would be asked a third time only after 20 s.
+        // The margin is for another test in this binary: a role sync waits on
+        // the process-wide users lock, which a lock test holds for up to
+        // USERS_LOCK_TIMEOUT.
+        let soon = amoeba::auth::users::USERS_LOCK_TIMEOUT + Duration::from_secs(5);
         tokio::time::timeout(soon, async {
             while gw.idp.lock().unwrap().refreshes < before + 3 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
