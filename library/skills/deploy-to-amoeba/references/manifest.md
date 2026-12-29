@@ -278,7 +278,7 @@ An app installed from a package runs confined, so code an AI just wrote can't do
 | `run_as_root` | `false` | An image that runs as root runs as user 65534 (nobody) instead. Images with their own non-root user keep it. |
 | `pids_limit` | `256` | Most processes and threads. |
 | `capabilities` | `[]` | Linux capabilities added back after all are dropped, e.g. `NET_BIND_SERVICE` to listen below port 1024. `ALL` and `SYS_ADMIN` are refused. |
-| `networks` | `[]` | Other Docker networks to join, e.g. the one your PostgreSQL container is on. |
+| `networks` | `[]` | Other Docker networks to join, by name, e.g. the one your PostgreSQL container is on. An admin must have [registered](#networks-an-app-may-join) each one. |
 
 Apps also get `no-new-privileges` and, without `resources.memory`, a 1 GiB memory limit.
 
@@ -293,6 +293,20 @@ sandbox:
 Amoeba gives each network a small address range of its own from `10.213.0.0/16`: a /28 for a single container, a /26 for a compose app. That fits thousands of apps per host, with no change to Docker's settings. If that range is already in use on your network (a VPN, say), set `AMOEBA_APP_SUBNET_POOL` on the gateway to another one, such as `10.250.0.0/16`. Networks made before this keep the range Docker gave them.
 
 Compose apps' `amoeba-net` network is renamed to it at install, and the primary service and every service that names no network join it. Without `egress`, the stack's own networks are internal too, so its services reach each other but not the internet. On a Mac with Apple containers, each app gets a host-only network. Services written by hand into `services.json`, and apps installed before this, keep the shared network and no sandbox until reinstalled.
+
+### Networks an app may join
+
+An app joins only the networks an admin lists in `AMOEBA_APP_NETWORKS` in the gateway's environment, as names separated by commas. With the Compose files of this repository, put it in `.env` and run `docker compose up -d` again:
+
+```bash
+AMOEBA_APP_NETWORKS=crm-db,reports-db
+```
+
+An install that asks for another network is refused, and the error names it. An app installed before this keeps running on its network, with a warning in the gateway's log at each start, but cannot be installed again until the network is registered.
+
+Networks of Amoeba and of other apps are refused even when they are listed: `amoeba-net`, `amoeba-egress`, `amoeba-app-*`, those of other compose apps and stacks, and every network the gateway's own container is on. An installed app that uses one is stopped. To share a database, give it a Docker network of its own that the gateway is not on, and register that one. Apps on the same network can reach each other there.
+
+A compose app cannot be named `amoeba`, like the Compose project the gateway itself runs in, or `amoeba-app-...`: Docker would give it Amoeba's own networks. One installed before this is stopped; uninstall it and install it under another name.
 
 ## `files`
 

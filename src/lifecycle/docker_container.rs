@@ -6,8 +6,8 @@
 
 use super::driver::{DriverError, SPEC_LABEL, resolve_env_from_secret, spec_fingerprint};
 use super::sandbox::{
-    self, DEFAULT_MEMORY_MB, EGRESS_NETWORK, FilesSource, NO_ICC_OPTION, SCRATCH_PATHS,
-    gateway_container,
+    self, DEFAULT_MEMORY_MB, EGRESS_NETWORK, FilesSource, Moment, NO_ICC_OPTION, NetworkError,
+    NetworkRules, SCRATCH_PATHS, gateway_container,
 };
 use super::subnet;
 use crate::config::schema::{DataMount, FileMount, Sandbox};
@@ -61,6 +61,7 @@ pub struct DockerContainerDriver {
     sandbox: Option<Sandbox>,
     /// App files mounted read-only. See [`Self::with_files`].
     files: AppFilesMounts,
+    network_rules: NetworkRules,
 }
 
 /// An app's `files` folders and where they live on the gateway.
@@ -171,6 +172,44 @@ impl DockerContainerDriver {
             command,
             sandbox,
             files: AppFilesMounts::default(),
+            network_rules: NetworkRules::default(),
+        }
+    }
+
+    /// Decides which of `sandbox.networks` the app may join.
+    pub fn with_network_rules(mut self, rules: NetworkRules) -> Self {
+        self.network_rules = rules;
+        self
+    }
+
+    /// The networks of `sandbox.networks` to connect the container to. An app
+    /// that may not join one of them is stopped: it can be running since
+    /// before the rule, and would stay on the network.
+    pub async fn allowed_networks(&self) -> Result<Vec<String>, DriverError> {
+        let asked = match &self.sandbox {
+            Some(sandbox) if !sandbox.networks.is_empty() => &sandbox.networks,
+            _ => return Ok(Vec::new()),
+        };
+        match self
+            .network_rules
+            .check(
+                &self.container_name,
+                asked,
+                Some(self.docker()?),
+                Moment::Start,
+            )
+            .await
+        {
+            Ok(networks) => Ok(networks),
+            Err(NetworkError::Unknown(e)) => Err(e.into()),
+            Err(NetworkError::Refused(why)) => {
+                let why = match self.stop().await {
+                    Ok(()) => why,
+                    Err(e) => format!("{why}. Stopping the app failed: {e}"),
+                };
+                tracing::error!(app = %self.container_name, "app refused and stopped: {why}");
+                Err(DriverError::Unavailable(why))
+            }
         }
     }
 
@@ -320,7 +359,7 @@ impl DockerContainerDriver {
                             ..Default::default()
                         },
                         labels: HashMap::from([(
-                            "amoeba.app".to_string(),
+                            sandbox::APP_LABEL.to_string(),
                             self.container_name.clone(),
                         )]),
                         ..Default::default()
@@ -340,6 +379,7 @@ impl DockerContainerDriver {
 
     pub async fn ensure_started(&self) -> Result<(), DriverError> {
         let docker = self.docker()?;
+        let networks = self.allowed_networks().await?;
         let config = self.config().await?;
         let spec = config
             .labels
@@ -358,14 +398,14 @@ impl DockerContainerDriver {
                     .and_then(|c| c.labels.as_ref())
                     .and_then(|l| l.get(SPEC_LABEL));
                 // Someone else's container with this name: leave it alone.
-                let networks = inspect
+                let joined = inspect
                     .network_settings
                     .as_ref()
                     .and_then(|n| n.networks.as_ref());
                 if !sandbox::made_by_amoeba(
                     &self.container_name,
                     found.is_some(),
-                    networks
+                    joined
                         .into_iter()
                         .flat_map(|n| n.keys().map(String::as_str)),
                 ) {
@@ -389,7 +429,7 @@ impl DockerContainerDriver {
                         )
                         .await?;
                     self.prepare_network().await?;
-                    return self.create_and_start(config).await;
+                    return self.create_and_start(config, networks).await;
                 }
                 // A rebuilt gateway is a new container and has left this
                 // app's network. Reattach before the readiness probe, or a
@@ -412,7 +452,7 @@ impl DockerContainerDriver {
                 status_code: 404, ..
             }) => {
                 self.prepare_network().await?;
-                self.create_and_start(config).await
+                self.create_and_start(config, networks).await
             }
             Err(e) => Err(e.into()),
         }
@@ -524,7 +564,12 @@ impl DockerContainerDriver {
         })
     }
 
-    async fn create_and_start(&self, config: Config<String>) -> Result<(), DriverError> {
+    /// `networks`: from [`Self::allowed_networks`].
+    async fn create_and_start(
+        &self,
+        config: Config<String>,
+        networks: Vec<String>,
+    ) -> Result<(), DriverError> {
         let docker = self.docker()?;
         let options = CreateContainerOptions {
             name: self.container_name.clone(),
@@ -544,9 +589,7 @@ impl DockerContainerDriver {
         if self.sandbox.as_ref().is_some_and(|s| s.egress) && primary != EGRESS_NETWORK {
             extra.push(EGRESS_NETWORK.to_string());
         }
-        if let Some(sandbox) = &self.sandbox {
-            extra.extend(sandbox.networks.iter().cloned());
-        }
+        extra.extend(networks);
         for network in &extra {
             docker
                 .connect_network(

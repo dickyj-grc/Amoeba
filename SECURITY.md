@@ -60,6 +60,7 @@ This is a summary. `lat.md/` has the design notes and the tests that cover each 
 - **Compose apps stay in their own containers.** An install is refused when the compose file asks for the host (privileged, host paths, the Docker socket, host namespaces, devices), another app's volumes or networks, or files and variables of the gateway. Unlike single-image apps they do not get the sandbox's read-only root or non-root user.
 - **Pinned MCP tools.** A tool that changes after an admin approved it is blocked.
 - **One SSRF guard** (`src/net/url_guard.rs`) for every URL someone else chooses, such as OAuth client metadata and Git build sources. It allows only HTTPS to public addresses, pins the connection to the address it checked, and follows no redirects.
+- **Apps join only networks an admin registered** in `AMOEBA_APP_NETWORKS` (`sandbox.networks`, for a database in Docker). Amoeba's own networks and other apps' are refused even when listed, and an installed app on one is stopped. An installed app on another unregistered network keeps running with a warning in the log: look for `AMOEBA_APP_NETWORKS` there after an upgrade.
 - **Rate limits** on failed sign-ins (per account and per address) and on requests per caller per service.
 
 ## Least-privilege Docker access

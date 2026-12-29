@@ -4,8 +4,12 @@
 //! every app container gets.
 
 use crate::auth::identity;
+use crate::config::schema::ServiceCatalog;
+use bollard::Docker;
+use bollard::container::InspectContainerOptions;
+use bollard::network::InspectNetworkOptions;
 use serde_json::Value as Json;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::process::Stdio;
 use tokio::process::Command;
 
@@ -391,15 +395,10 @@ pub fn check_compose(text: &str, app: &str) -> Result<Json, String> {
         };
         return Err(format!("compose file: {key} is not allowed; {fix}"));
     }
-    let volumes = section(&doc, "volumes")?;
-    if app == "amoeba" && volumes.is_some_and(|v| !v.is_empty()) {
-        return Err(
-            "compose file: volumes are not allowed in an app named 'amoeba', whose volumes \
-             would be the gateway's own; rename the app"
-                .into(),
-        );
+    if let Some(refusal) = reserved_stack_name(app, None) {
+        return Err(refusal);
     }
-    for (name, spec) in volumes.into_iter().flatten() {
+    for (name, spec) in section(&doc, "volumes")?.into_iter().flatten() {
         check_compose_volume(name, spec)?;
     }
     for (name, spec) in section(&doc, "networks")?.into_iter().flatten() {
@@ -962,9 +961,11 @@ pub const EGRESS_NETWORK: &str = "amoeba-egress";
 /// Docker bridge option that stops containers on one network talking.
 pub const NO_ICC_OPTION: (&str, &str) = ("com.docker.network.bridge.enable_icc", "false");
 
+const APP_NETWORK_PREFIX: &str = "amoeba-app-";
+
 /// The network only this app and the gateway share. Always internal.
 pub fn network_name(service: &str) -> String {
-    format!("amoeba-app-{service}")
+    format!("{APP_NETWORK_PREFIX}{service}")
 }
 
 /// The network a container is created on, which Docker uses as its default
@@ -977,6 +978,258 @@ pub fn primary_network(app_network: Option<&str>, shared: &str, egress: bool) ->
         (Some(app), false) => app.to_string(),
         (None, _) => shared.to_string(),
     }
+}
+
+/// The Docker networks apps may join through `sandbox.networks`, as a comma
+/// separated list of names. Only an admin can set the gateway's environment.
+pub const APP_NETWORKS_ENV: &str = "AMOEBA_APP_NETWORKS";
+
+/// What becomes of an app that was installed on a network no admin has
+/// registered, typically its database's: `false` keeps it running with a
+/// warning at every start, `true` stops it. New installs always need the
+/// registration, and [`NetworkRules`] refuses Amoeba's networks either way.
+const STOP_APPS_ON_UNREGISTERED_NETWORKS: bool = false;
+
+/// When [`NetworkRules`] are asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moment {
+    Install,
+    /// The app is installed already, perhaps before there were rules.
+    Start,
+}
+
+/// Why an app does not get its networks.
+#[derive(Debug)]
+pub enum NetworkError {
+    /// It may not join one of them; a running container must be stopped.
+    Refused(String),
+    /// Docker did not say enough to decide.
+    Unknown(bollard::errors::Error),
+}
+
+/// Which networks an app may join besides its own. A network of Amoeba or of
+/// another app is refused even when an admin registered it: the gateway
+/// reaches its Docker proxy and every app over those, by name, and any
+/// container on them can answer to that name.
+#[derive(Debug, Clone, Default)]
+pub struct NetworkRules {
+    /// The admin's list.
+    pub registered: BTreeSet<String>,
+    /// The network of apps without one of their own.
+    pub shared: String,
+    /// The gateway's container.
+    pub gateway: Option<String>,
+    /// Compose projects of the other services.
+    pub stacks: BTreeSet<String>,
+}
+
+impl NetworkRules {
+    /// The rules for `app` on this gateway.
+    pub fn new(app: &str, catalog: &ServiceCatalog) -> Self {
+        let registered = std::env::var(APP_NETWORKS_ENV).unwrap_or_default();
+        NetworkRules {
+            registered: registered
+                .split(',')
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+                .collect(),
+            shared: super::driver::docker_network(),
+            gateway: gateway_container(),
+            stacks: catalog
+                .services
+                .iter()
+                .filter(|(name, _)| *name != app)
+                .filter_map(|(name, service)| {
+                    let stack = service.stack_spec.as_ref()?;
+                    Some(stack.project_name.clone().unwrap_or(name.clone()))
+                })
+                .collect(),
+        }
+    }
+
+    /// Decides on every network in `asked` and returns what to connect the
+    /// container to: ids, so the network joined is the one that was checked.
+    /// Without `docker` only the names count.
+    pub async fn check(
+        &self,
+        app: &str,
+        asked: &[String],
+        docker: Option<&Docker>,
+        moment: Moment,
+    ) -> Result<Vec<String>, NetworkError> {
+        if asked.is_empty() {
+            return Ok(Vec::new());
+        }
+        let gateway_on = match docker {
+            Some(docker) => self.gateway_networks(docker).await?,
+            None => BTreeSet::new(),
+        };
+        let mut join = Vec::new();
+        for name in asked {
+            let found = match docker {
+                Some(docker) => find_network(docker, name).await?,
+                None => None,
+            };
+            // Docker also takes an id for a name: the found name counts.
+            let real = found.as_ref().and_then(|n| n.name.as_deref());
+            let real = real.unwrap_or(name);
+            let labels = found.as_ref().and_then(|n| n.labels.as_ref());
+            let another_stack = labels
+                .and_then(|l| l.get(COMPOSE_PROJECT_LABEL))
+                .is_some_and(|project| self.stacks.contains(project));
+            if self.is_reserved(real)
+                || gateway_on.contains(real)
+                || labels.is_some_and(|l| l.contains_key(APP_LABEL))
+                || another_stack
+            {
+                return Err(NetworkError::Refused(format!(
+                    "sandbox.networks: '{name}' belongs to Amoeba or to another app, and no \
+                     app may join it, not even when {APP_NETWORKS_ENV} lists it; remove it. To \
+                     share a database, put it on a Docker network of its own and have an admin \
+                     register that one in {APP_NETWORKS_ENV}"
+                )));
+            }
+            if !self.registered.contains(real) {
+                let problem = format!(
+                    "sandbox.networks: '{name}' is not registered on this gateway; an admin \
+                     adds the network's name to {APP_NETWORKS_ENV} (comma separated) in the \
+                     gateway's environment and restarts it"
+                );
+                if moment == Moment::Install || STOP_APPS_ON_UNREGISTERED_NETWORKS {
+                    return Err(NetworkError::Refused(problem));
+                }
+                tracing::warn!(
+                    app,
+                    "{problem}. The app was installed before and keeps the network, but \
+                     cannot be installed again until then"
+                );
+            }
+            join.push(found.and_then(|n| n.id).unwrap_or_else(|| name.clone()));
+        }
+        Ok(join)
+    }
+
+    /// Whether the name alone says the network is Amoeba's.
+    fn is_reserved(&self, network: &str) -> bool {
+        network == GATEWAY_NETWORK
+            || network == EGRESS_NETWORK
+            || network == self.shared
+            || network.starts_with(APP_NETWORK_PREFIX)
+    }
+
+    /// The networks the gateway's own container is on, whatever they are
+    /// called: a compose project prefixes the one its Docker proxy is on.
+    async fn gateway_networks(&self, docker: &Docker) -> Result<BTreeSet<String>, NetworkError> {
+        let Some(gateway) = &self.gateway else {
+            return Ok(BTreeSet::new());
+        };
+        let found = docker
+            .inspect_container(gateway, None::<InspectContainerOptions>)
+            .await
+            .map_err(NetworkError::Unknown)?;
+        Ok(found
+            .network_settings
+            .and_then(|n| n.networks)
+            .into_iter()
+            .flat_map(|n| n.into_keys())
+            .collect())
+    }
+}
+
+async fn find_network(
+    docker: &Docker,
+    name: &str,
+) -> Result<Option<bollard::models::Network>, NetworkError> {
+    match docker
+        .inspect_network(name, None::<InspectNetworkOptions<String>>)
+        .await
+    {
+        Ok(network) => Ok(Some(network)),
+        Err(bollard::errors::Error::DockerResponseServerError {
+            status_code: 404, ..
+        }) => Ok(None),
+        Err(e) => Err(NetworkError::Unknown(e)),
+    }
+}
+
+/// On the networks Amoeba makes for an app.
+pub const APP_LABEL: &str = "amoeba.app";
+/// On all `docker compose` makes.
+const COMPOSE_PROJECT_LABEL: &str = "com.docker.compose.project";
+
+/// The refusal for a compose app whose name, which is also its compose
+/// project, would make its networks and containers those of the gateway's own
+/// project or of another app: `docker-api` of an app named `amoeba` is the
+/// gateway's `amoeba_docker-api`, and `amoeba-app-a` with `b` is the network
+/// of app `a_b`. `project` is the gateway's, when known.
+pub fn reserved_stack_name(app: &str, project: Option<&str>) -> Option<String> {
+    let taken = app.eq_ignore_ascii_case("amoeba")
+        || project.is_some_and(|p| app.eq_ignore_ascii_case(p))
+        || app.to_ascii_lowercase().starts_with(APP_NETWORK_PREFIX);
+    taken.then(|| {
+        format!(
+            "a compose app cannot be named '{app}': Docker would take its networks and \
+             containers for Amoeba's own; rename the app"
+        )
+    })
+}
+
+/// The compose project the gateway itself runs in, if any.
+pub async fn gateway_project() -> Option<String> {
+    let gateway = gateway_container()?;
+    let format = format!("{{{{index .Config.Labels \"{COMPOSE_PROJECT_LABEL}\"}}}}");
+    let args = [
+        "inspect",
+        "--type",
+        "container",
+        "--format",
+        &format,
+        &gateway,
+    ];
+    let output = Command::new("docker")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    let project = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (output.status.success() && !project.is_empty()).then_some(project)
+}
+
+/// Runs `docker <action>` on the containers made from `compose_file` and on no
+/// others of `project`, which `docker compose` would include.
+pub async fn on_stack_containers(
+    project: &str,
+    compose_file: &std::path::Path,
+    action: &[&str],
+) -> Result<(), String> {
+    let file = std::path::absolute(compose_file).map_err(|e| e.to_string())?;
+    let project = format!("label={COMPOSE_PROJECT_LABEL}={project}");
+    let file = format!(
+        "label={COMPOSE_PROJECT_LABEL}.config_files={}",
+        file.display()
+    );
+    let ids = docker_output(&["ps", "-aq", "--filter", &project, "--filter", &file]).await?;
+    let ids: Vec<&str> = ids.split_whitespace().collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    docker_output(&[action, &ids].concat()).await.map(|_| ())
+}
+
+async fn docker_output(args: &[&str]) -> Result<String, String> {
+    let output = Command::new("docker")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(|e| format!("docker {}: {e}", args[0]))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("docker {}: {}", args[0], stderr.trim()));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Settings every app container gets: the gateway's public key, to verify
@@ -1408,16 +1661,65 @@ configs:
         }
     }
 
-    #[test]
-    fn an_app_named_like_the_gateway_gets_none_of_its_volumes() {
-        let text = stack("init: true", "volumes: {amoeba-data: {}}\n");
-        assert!(
-            check_compose(&text, "amoeba")
-                .unwrap_err()
-                .contains("volumes")
+    #[tokio::test]
+    async fn network_rules_hold_without_docker_and_never_guess() {
+        let rules = NetworkRules {
+            registered: BTreeSet::from(["db".into(), "our-net".into()]),
+            shared: "our-net".into(),
+            ..Default::default()
+        };
+        let check = |name: &str, docker: Option<Docker>, moment| {
+            let (rules, asked) = (rules.clone(), vec![name.to_string()]);
+            async move { rules.check("a", &asked, docker.as_ref(), moment).await }
+        };
+        for name in ["amoeba-net", "our-net", "amoeba-egress", "amoeba-app-b"] {
+            let refused = check(name, None, Moment::Start).await;
+            assert!(matches!(refused, Err(NetworkError::Refused(_))), "{name}");
+        }
+        assert_eq!(check("db", None, Moment::Install).await.unwrap(), ["db"]);
+
+        // A Docker that does not answer is no permission.
+        let nowhere =
+            Docker::connect_with_http("tcp://127.0.0.1:9", 5, bollard::API_DEFAULT_VERSION);
+        let unknown = check("db", nowhere.ok(), Moment::Start).await;
+        assert!(matches!(unknown, Err(NetworkError::Unknown(_))));
+
+        // Nor is one that knows the network but not the gateway's container,
+        // whose networks could then not be compared.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let app = axum::Router::new().fallback(|uri: axum::http::Uri| async move {
+            let known = uri.path().contains("/networks/");
+            let status = if known { 200 } else { 404 };
+            let body = serde_json::json!({"Name": "db", "Id": "1", "message": "?"});
+            let status = axum::http::StatusCode::from_u16(status).unwrap();
+            (status, axum::Json(body))
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let url = format!("tcp://127.0.0.1:{port}");
+        let docker = Docker::connect_with_http(&url, 5, bollard::API_DEFAULT_VERSION).unwrap();
+        let asked = ["db".to_string()];
+        assert_eq!(
+            rules
+                .check("a", &asked, Some(&docker), Moment::Start)
+                .await
+                .unwrap(),
+            ["1"]
         );
+        let lost = NetworkRules {
+            gateway: Some("gone".into()),
+            ..rules.clone()
+        };
+        let unknown = lost.check("a", &asked, Some(&docker), Moment::Start).await;
+        assert!(matches!(unknown, Err(NetworkError::Unknown(_))));
+    }
+
+    #[test]
+    fn an_app_named_like_the_gateway_is_refused() {
+        let text = stack("init: true", "volumes: {amoeba-data: {}}\n");
+        assert!(check_compose(&text, "amoeba").is_err());
         assert!(check_compose(&text, "other").is_ok());
-        assert!(check_compose(&stack("init: true", ""), "amoeba").is_ok());
+        assert!(check_compose(&stack("init: true", ""), "amoeba").is_err());
     }
 
     #[test]

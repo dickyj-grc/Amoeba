@@ -32,6 +32,8 @@ The image comes from `docker-release.yml` (`ghcr.io/dickyj-grc/amoeba-skills:lat
 
 `scripts/e2e/test_database.py` installs `finance-db` against a real PostgreSQL that the test starts on the droplet, on a Docker network only the app joins (`sandbox.networks`, not egress).
 
+`scripts/e2e-cloud-init.sh` registers that network in `AMOEBA_APP_NETWORKS` ([[gateway#Gateway is the only way in#Networks an app may join]]).
+
 The demo data plus two rows for the e2e org are loaded over SSH. Checked through the gateway: `cs_agent` gets `nik` masked and no `balance`, `compliance` gets both; other orgs' rows never come back; roles without the table or query operation get 403 from the gateway; the named query masks `nik` for `analyst` and stays in the org; unknown params and filters on a masked column are 400; only `compliance` writes. An admin `PUT` of `definitions.json` takes effect without a reinstall and shows in the file history.
 
 ## Skill imports from Git

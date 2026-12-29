@@ -33,6 +33,9 @@ services:
       - AMOEBA_BOOTSTRAP=1
       # Each app gets a network shared only with this container, which joins it.
       - AMOEBA_SELF_CONTAINER=amoeba
+      # Docker networks apps may join (`sandbox.networks`), such as a database's:
+      # names, comma separated. Empty: none.
+      - AMOEBA_APP_NETWORKS=${AMOEBA_APP_NETWORKS:-}
       - RUST_LOG=info
       # Requests per caller per app per minute (default 600; 0 turns it off).
       - AMOEBA_RATE_LIMIT_PER_MINUTE=${AMOEBA_RATE_LIMIT_PER_MINUTE:-}

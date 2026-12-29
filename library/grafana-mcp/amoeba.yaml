@@ -31,7 +31,8 @@ schema:
         required: true
 # GRAFANA_URL is usually a Grafana Cloud site or a server elsewhere, outside
 # the app's gateway-only network. Egress lets it reach any host;
-# `sandbox.networks` is tighter for a Grafana in a known Docker network.
+# `sandbox.networks` is tighter for a Grafana in a known Docker network (an
+# admin registers the network first, in AMOEBA_APP_NETWORKS).
 sandbox:
   egress: true
 # Flow guard: what calls to this app can do with data.

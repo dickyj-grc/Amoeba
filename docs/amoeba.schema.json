@@ -160,7 +160,7 @@
         "run_as_root": { "type": "boolean", "default": false, "description": "Keep a root image running as root." },
         "pids_limit": { "type": "integer", "minimum": 16, "maximum": 65536, "default": 256 },
         "capabilities": { "type": "array", "items": { "type": "string", "pattern": "^[A-Z_]+$" }, "description": "Linux capabilities added back, e.g. NET_BIND_SERVICE. Not ALL or SYS_ADMIN." },
-        "networks": { "type": "array", "items": { "type": "string" }, "description": "Other Docker networks to join, e.g. one holding the app's database." }
+        "networks": { "type": "array", "items": { "type": "string" }, "description": "Other Docker networks to join, by name, e.g. one holding the app's database. An admin must have registered each in AMOEBA_APP_NETWORKS on the gateway; Amoeba's own and other apps' networks are refused." }
       }
     },
     "files": {

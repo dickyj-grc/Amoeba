@@ -87,6 +87,46 @@ Before this, every app shared `amoeba-net`, so an AI-built app could call the da
 
 Rebuilding the gateway creates a new container, which is no longer on those networks. [[src/lifecycle/docker_container.rs#DockerContainerDriver#ensure_started]] attaches it again before the port is checked, including when the app container is already running.
 
+### Networks an app may join
+
+With `sandbox.networks` an app joins more Docker networks, such as its database's, but only ones an admin registered and never one of Amoeba or of another app.
+
+The gateway calls its Docker proxy and its apps by name over the networks it is on, and anything on such a network can take the name. So an app on `amoeba-app-crm` could receive the requests meant for `crm`, and one on the Docker proxy's network the gateway's Docker calls. A `deployer` could ask for either.
+
+[[src/lifecycle/sandbox.rs#NetworkRules]] decides, at install and at every start. The admin's list is `AMOEBA_APP_NETWORKS`: the environment, because a `deployer` cannot change it. Refused whatever the list says: `amoeba-net` or its override, `amoeba-egress`, `amoeba-app-*`, networks labelled `amoeba.app`, those of another service's compose project, and every network the gateway's container is on, which finds the Docker proxy's under any project name. Docker takes an id, or the start of one, for a name, so the name Docker answers with is checked, and the container is connected by the id that was checked.
+
+An unregistered network of an app installed earlier is one constant in that file: today a warning at each start, so an upgrade does not cut apps off from their databases. Apple containers are checked by name only.
+
+#### An installed app on a taken network is stopped
+
+At gateway start an app found on a network of Amoeba or of another app is stopped, before any image pull, and no request starts it again; eight ways to name such a network are tried.
+
+#### Installs join registered networks only
+
+An install that names a network of Amoeba or another app, listed or not, or an unregistered one is refused; the error names the network and the setting, not the other registered networks.
+
+#### A registered network works
+
+An app whose network an admin registered runs on it and on its own network, without a warning.
+
+#### An installed app keeps an unregistered network
+
+After an upgrade, an app on an unregistered network of its database keeps the same running container and network, and the log says what an admin has to register.
+
+#### Other apps start as before
+
+An app without `sandbox.networks` costs exactly the Docker calls it did before the rules.
+
+#### No stack takes the gateway's project
+
+A compose app named like the gateway's Compose project, or `amoeba-app-*`, is refused, since its networks would be Amoeba's; one installed earlier is stopped and removed without touching the rest of the project.
+
+An app's name is its Compose project ([[src/lifecycle/sandbox.rs#reserved_stack_name]]). `docker compose -p amoeba down`, the usual uninstall, would remove the gateway itself, so these apps' containers are found by their compose file's label instead ([[src/lifecycle/sandbox.rs#on_stack_containers]]).
+
+#### Apple containers are refused by name
+
+On a Mac an app that names another app's network does not start.
+
 ### Compose apps get their own network
 
 At install, a compose app's external `amoeba-net` network is renamed to the app's own ([[src/lifecycle/sandbox.rs#isolate_compose_network]]); the compose driver creates it and attaches the gateway before `up`.
@@ -129,7 +169,7 @@ A compose app is refused at install, before anything is written, when its file r
 
 [[src/lifecycle/sandbox.rs#check_compose]] works from lists of what is allowed, for service settings, volumes, networks and capabilities (Docker's own 14 defaults), so a setting Compose adds later is refused until someone has looked at it. `${VAR}` never matches such a list. Errors name the service, the setting and the fix, never the value. `check-app` runs the same check, and `docs/manifest.md` lists what is refused.
 
-Volumes and networks Docker would name like another installed app's (`a` with `b_c`, `a_b` with `c`) are refused too. The check runs at install only: apps from before it keep running, and hand-written stacks in `services.json` are the admin's own. Published `ports` are not refused.
+Volumes and networks Docker would name like another installed app's (`a` with `b_c`, `a_b` with `c`) are refused too. The check runs at install only: apps from before it keep running, except ones [[gateway#Gateway is the only way in#Networks an app may join#No stack takes the gateway's project]] stops, and hand-written stacks in `services.json` are the admin's own. Published `ports` are not refused.
 
 ### Only the checked compose file is used
 

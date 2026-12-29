@@ -26,7 +26,8 @@ schema:
         required: true
 # ES_URL points at a cluster outside the app's gateway-only network (Elastic
 # Cloud or a server elsewhere). Egress lets it reach any host;
-# `sandbox.networks` is tighter for a cluster in a known Docker network.
+# `sandbox.networks` is tighter for a cluster in a known Docker network (an
+# admin registers the network first, in AMOEBA_APP_NETWORKS).
 sandbox:
   egress: true
 # Flow guard: what calls to this app can do with data.

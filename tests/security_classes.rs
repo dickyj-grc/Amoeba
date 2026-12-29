@@ -760,3 +760,59 @@ async fn a_compose_app_cannot_take_the_docker_host() {
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert!(gw._dir.path().join("stacks/pwn-test/compose.yaml").exists());
 }
+
+// @lat: [[security-classes#Joining another app's network]]
+#[tokio::test]
+async fn a_deployer_cannot_put_an_app_on_another_apps_network() {
+    // Never a real engine. The names alone must be enough here.
+    unsafe { std::env::set_var("DOCKER_HOST", "tcp://127.0.0.1:9") };
+    let gw = spawn_gateway(vec![]).await;
+    let port = serve(
+        Router::new()
+            .route("/admin/apps", post(install_app))
+            .route_layer(from_fn_with_state(gw.state.clone(), require_deploy_access))
+            .route_layer(from_fn_with_state(
+                gw.state.clone(),
+                unified_auth_middleware,
+            ))
+            .with_state(gw.state.clone()),
+    )
+    .await;
+    let deployer = local_engine(SECRET)
+        .issue_token(
+            "dana",
+            Some("acme"),
+            &["deployer".to_string()],
+            Duration::from_secs(600),
+        )
+        .unwrap();
+    let install = async |sandbox: &str| {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        let options: zip::write::FileOptions<()> = Default::default();
+        let manifest = format!(
+            "api_version: v1\nname: pwn-net\napp: {{type: image, image: x}}\nplacement: {{port: 80}}\n{sandbox}"
+        );
+        zip.start_file("amoeba.yaml", options).unwrap();
+        std::io::Write::write_all(&mut zip, manifest.as_bytes()).unwrap();
+        zip.finish().unwrap();
+        let part = reqwest::multipart::Part::bytes(buf.into_inner()).file_name("app.zip");
+        let res = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/admin/apps"))
+            .bearer_auth(&deployer)
+            .multipart(reqwest::multipart::Form::new().part("package", part))
+            .send()
+            .await
+            .unwrap();
+        (res.status(), res.text().await.unwrap())
+    };
+    // Another app's own network, those of the gateway, and one nobody listed.
+    for network in ["amoeba-app-crm", "amoeba-net", "amoeba-egress", "hr-db"] {
+        let (status, body) = install(&format!("sandbox: {{networks: [{network}]}}\n")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{network}: {body}");
+        assert!(body.contains(network), "{network}: {body}");
+        assert!(body.contains("AMOEBA_APP_NETWORKS"), "{network}: {body}");
+    }
+    let (status, body) = install("").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}

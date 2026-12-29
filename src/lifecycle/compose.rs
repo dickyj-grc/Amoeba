@@ -5,6 +5,7 @@
 //! every `ensure_started`, then drives it through the identical CLI path.
 
 use super::driver::{DriverError, resolve_env_from_secret};
+use super::sandbox;
 use crate::config::schema::{InlineComposeService, StackSpec};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -28,6 +29,8 @@ pub struct ComposeDriver {
     /// The compose file came with an installed app, so `docker compose` runs
     /// without the gateway's own variables.
     confined: bool,
+    /// See [`Self::installed`].
+    installed: bool,
 }
 
 impl ComposeDriver {
@@ -45,6 +48,7 @@ impl ComposeDriver {
             inline: None,
             app_network: None,
             confined: false,
+            installed: false,
         }
     }
 
@@ -63,6 +67,7 @@ impl ComposeDriver {
             inline: Some(stack),
             app_network: None,
             confined: false,
+            installed: false,
         }
     }
 
@@ -70,6 +75,33 @@ impl ComposeDriver {
     pub fn confined(mut self) -> Self {
         self.confined = true;
         self
+    }
+
+    /// The stack came with an app, whose name is then its compose project.
+    pub fn installed(mut self) -> Self {
+        self.installed = true;
+        self
+    }
+
+    /// Refuses an app installed before [`sandbox::reserved_stack_name`] was
+    /// checked, and stops its containers. Not with `docker compose stop`,
+    /// which goes by project and service and could stop the gateway.
+    pub async fn refuse_reserved_name(&self) -> Result<(), DriverError> {
+        if !self.installed {
+            return Ok(());
+        }
+        let project = sandbox::gateway_project().await;
+        let Some(mut why) = sandbox::reserved_stack_name(&self.project_name, project.as_deref())
+        else {
+            return Ok(());
+        };
+        if let Err(e) =
+            sandbox::on_stack_containers(&self.project_name, &self.compose_file, &["stop"]).await
+        {
+            why = format!("{why}. Stopping the app failed: {e}");
+        }
+        tracing::error!(app = %self.project_name, "app refused and stopped: {why}");
+        Err(DriverError::Unavailable(why))
     }
 
     /// Runs the stack on `network`, internal and shared only with the
@@ -173,6 +205,7 @@ impl ComposeDriver {
     }
 
     pub async fn ensure_started(&self) -> Result<(), DriverError> {
+        self.refuse_reserved_name().await?;
         if let Some(stack) = &self.inline {
             self.regenerate(stack)?;
         }

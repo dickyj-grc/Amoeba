@@ -43,6 +43,9 @@ services:
       - AMOEBA_LOCAL_JWT_SECRET=${AMOEBA_LOCAL_JWT_SECRET:?set AMOEBA_LOCAL_JWT_SECRET in your .env file}
       # Each app gets a network shared only with this container, which joins it.
       - AMOEBA_SELF_CONTAINER=amoeba-orchestrator
+      # Docker networks apps may join (`sandbox.networks`), such as a database's:
+      # names, comma separated. Empty: none.
+      - AMOEBA_APP_NETWORKS=${AMOEBA_APP_NETWORKS:-}
       - RUST_LOG=info
     volumes:
       # Mount configuration files (relative to this file, wherever the repo is cloned)

@@ -15,7 +15,7 @@
 
 use super::docker_container::AppFilesMounts;
 use super::driver::{DriverError, SPEC_LABEL, resolve_env_from_secret, spec_fingerprint};
-use super::sandbox::{self, DEFAULT_MEMORY_MB, SCRATCH_PATHS};
+use super::sandbox::{self, DEFAULT_MEMORY_MB, Moment, NetworkError, NetworkRules, SCRATCH_PATHS};
 use crate::config::schema::Sandbox;
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -36,6 +36,7 @@ pub struct AppleContainerDriver {
     sandbox: Option<Sandbox>,
     /// App files bind-mounted read-only (the gateway runs natively here).
     files: AppFilesMounts,
+    network_rules: NetworkRules,
 }
 
 impl AppleContainerDriver {
@@ -60,6 +61,35 @@ impl AppleContainerDriver {
             command,
             sandbox,
             files: AppFilesMounts::default(),
+            network_rules: NetworkRules::default(),
+        }
+    }
+
+    /// Decides which of `sandbox.networks` the app may join.
+    pub fn with_network_rules(mut self, rules: NetworkRules) -> Self {
+        self.network_rules = rules;
+        self
+    }
+
+    /// Stops an app that may not join one of its `sandbox.networks`, as in
+    /// the Docker driver. By name only: nothing else runs on these networks.
+    pub async fn refuse_networks(&self) -> Result<(), DriverError> {
+        let asked = match &self.sandbox {
+            Some(sandbox) => &sandbox.networks,
+            None => return Ok(()),
+        };
+        match self
+            .network_rules
+            .check(&self.container_name, asked, None, Moment::Start)
+            .await
+        {
+            Err(NetworkError::Refused(why)) => {
+                if let Err(e) = self.stop().await {
+                    tracing::warn!(app = %self.container_name, "stopping a refused app: {e}");
+                }
+                Err(DriverError::Unavailable(why))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -74,6 +104,7 @@ impl AppleContainerDriver {
     /// since it's cheap (one more `inspect`) and keeps this function's
     /// contract simple: "the returned string is always current."
     pub async fn ensure_started(&self) -> Result<String, DriverError> {
+        self.refuse_networks().await?;
         self.files.ensure_dirs()?;
         let user = match &self.sandbox {
             Some(sandbox) => sandbox::run_as_user(&self.image, true, sandbox.run_as_root).await,
@@ -344,6 +375,27 @@ fn parse_inspect_output(json: &str) -> Result<Inspected, DriverError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // @lat: [[gateway#Gateway is the only way in#Networks an app may join#Apple containers are refused by name]]
+    #[tokio::test]
+    async fn an_app_on_another_apps_network_does_not_start() {
+        let sandbox = Sandbox {
+            networks: vec!["amoeba-app-crm".into()],
+            ..Default::default()
+        };
+        let driver = AppleContainerDriver::new(
+            "evil".into(),
+            "x".into(),
+            None,
+            None,
+            HashMap::new(),
+            HashMap::new(),
+            vec![],
+            Some(sandbox),
+        );
+        let error = driver.ensure_started().await.unwrap_err().to_string();
+        assert!(error.contains("'amoeba-app-crm'"), "{error}");
+    }
 
     // @lat: [[deploy#App library#Start command]]
     #[test]

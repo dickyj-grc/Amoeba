@@ -666,7 +666,7 @@ pub struct Sandbox {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
     /// Other Docker networks to join, e.g. one holding the database the app
-    /// uses. Each app otherwise has a network of its own, shared only with
+    /// uses, if [`crate::lifecycle::sandbox::NetworkRules`] allow it. Each app otherwise has a network of its own, shared only with
     /// the gateway.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub networks: Vec<String>,

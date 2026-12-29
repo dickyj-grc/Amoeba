@@ -11,6 +11,7 @@
 use super::apple_container::AppleContainerDriver;
 use super::compose::ComposeDriver;
 use super::docker_container::DockerContainerDriver;
+use super::sandbox;
 use crate::config::schema::{ContainerSpec, ServiceCatalog, ServiceConfig, StackMode};
 use bollard::Docker;
 use std::collections::HashMap;
@@ -142,6 +143,18 @@ pub enum ServiceDriver {
 }
 
 impl ServiceDriver {
+    /// Refuses, and stops, an installed app that may not run as it is: see
+    /// [`sandbox::NetworkRules`] and [`sandbox::reserved_stack_name`]. Every
+    /// start does this; it is separate because an image pull comes before the
+    /// start, and one that fails must not leave such an app running.
+    pub async fn refuse_unsafe(&self) -> Result<(), DriverError> {
+        match self {
+            ServiceDriver::Container(d) => d.allowed_networks().await.map(|_| ()),
+            ServiceDriver::AppleContainer(d) => d.refuse_networks().await,
+            ServiceDriver::Compose(d) => d.refuse_reserved_name().await,
+        }
+    }
+
     /// Cold-boots the service if it isn't already running; a no-op if it is
     /// already running (Docker/Compose) or a cheap re-check (apple-container,
     /// which always re-resolves its IP). Returns `Some(host)` only when the
@@ -174,7 +187,7 @@ impl ServiceDriver {
 /// they're reachable by name (Docker DNS) from Amoeba's own container.
 /// Overridable via `AMOEBA_DOCKER_NETWORK`; defaults to the network name
 /// Amoeba's own `docker-compose.yml` already uses.
-fn docker_network() -> String {
+pub(super) fn docker_network() -> String {
     std::env::var("AMOEBA_DOCKER_NETWORK").unwrap_or_else(|_| "amoeba-net".to_string())
 }
 
@@ -231,12 +244,20 @@ fn build_one(
         .expect("validated at load time: exactly one of container/stack_spec is set");
 
     let driver = match stack.mode() {
-        StackMode::ComposeFile { path, project_name } => ComposeDriver::for_compose_file(
-            path,
-            project_name,
-            svc.upstream_host(),
-            svc.env_from_secret.clone(),
-        ),
+        StackMode::ComposeFile { path, project_name } => {
+            let driver = ComposeDriver::for_compose_file(
+                path,
+                project_name,
+                svc.upstream_host(),
+                svc.env_from_secret.clone(),
+            );
+            // Where installs write their stacks; others are the admin's own.
+            if Path::new(path).starts_with(config_dir.join("stacks")) {
+                driver.installed()
+            } else {
+                driver
+            }
+        }
         StackMode::Inline { project_name } => {
             let generated_path = generated_compose_path(config_dir, name);
             ComposeDriver::for_inline(
@@ -305,6 +326,7 @@ fn build_container_driver(
                 container.command.clone(),
                 svc.sandbox.clone(),
             )
+            .with_network_rules(sandbox::NetworkRules::new(name, catalog))
             .with_files(files),
         );
     }
@@ -322,6 +344,7 @@ fn build_container_driver(
             container.command.clone(),
             svc.sandbox.clone(),
         )
+        .with_network_rules(sandbox::NetworkRules::new(name, catalog))
         .with_files(files),
     )
 }

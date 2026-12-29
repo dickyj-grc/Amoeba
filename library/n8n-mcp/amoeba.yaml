@@ -34,7 +34,8 @@ schema:
         required: false
 # Node lookup works offline. Workflow tools call N8N_API_URL, an n8n server
 # outside the app's gateway-only network, so egress is on; `sandbox.networks`
-# is tighter for an n8n in a known Docker network.
+# is tighter for an n8n in a known Docker network (an admin registers the
+# network first, in AMOEBA_APP_NETWORKS).
 sandbox:
   egress: true
 # Flow guard: what calls to this app can do with data.

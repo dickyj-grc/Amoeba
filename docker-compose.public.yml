@@ -26,6 +26,9 @@ services:
     environment:
       - AMOEBA_BOOTSTRAP=1
       - AMOEBA_SELF_CONTAINER=amoeba
+      # Docker networks apps may join (`sandbox.networks`), such as a database's:
+      # names, comma separated. Empty: none.
+      - AMOEBA_APP_NETWORKS=${AMOEBA_APP_NETWORKS:-}
       - AMOEBA_DOMAIN=${AMOEBA_DOMAIN:?set AMOEBA_DOMAIN to the DNS name that points at this VM}
       # Optional: Let's Encrypt mails expiry warnings here.
       - AMOEBA_ACME_EMAIL=${AMOEBA_ACME_EMAIL:-}

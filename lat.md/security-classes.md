@@ -97,3 +97,13 @@ Someone allowed to deploy apps, or an agent acting for them, installs a stack wh
 **Stopped by:** [[gateway#Sandbox#Compose files that would reach the host]] refuses such a file with 400 before anything is written, and [[gateway#Sandbox#Compose apps never see the gateway's variables]] keeps the gateway's keys from the ones it accepts.
 
 **Left open:** stacks installed before the check, until they are uninstalled and installed again, and stacks an admin writes by hand into `services.json`. Compose apps run as the user their image chooses, and may publish ports on the host.
+
+## Joining another app's network
+
+Someone allowed to deploy apps installs one that joins the private network between the gateway and another app, and answers there under that app's name.
+
+**Seen in:** a report on Amoeba itself, GHSA-mfgq-4mff-7v5c (versions up to 0.2.3): `sandbox.networks` took any network name, so an app received other apps' requests, with the caller's signed identity and injected credentials, or the gateway's own Docker calls.
+
+**Stopped by:** [[gateway#Gateway is the only way in#Networks an app may join]]. Only networks an admin registered can be joined, and Amoeba's and other apps' never, by new or installed apps.
+
+**Left open:** apps an admin puts on one registered network reach each other there. An installed app on an unregistered network that is neither Amoeba's nor another app's keeps it, with a warning, until it is installed again. Containers an admin connects by hand.

@@ -201,6 +201,19 @@ impl AppManager {
             ));
         }
         check_owner(&app_name, current.services.get(&app_name), &values)?;
+        if let Some(sandbox) = &manifest.sandbox {
+            check_app_networks(&app_name, &sandbox.networks, &current).await?;
+        }
+        if manifest.is_compose()
+            && let Some(refusal) = crate::lifecycle::sandbox::reserved_stack_name(
+                &app_name,
+                crate::lifecycle::sandbox::gateway_project()
+                    .await
+                    .as_deref(),
+            )
+        {
+            return Err(AppManagerError::Validation(refusal));
+        }
         refuse_compose_on_apple_container(
             &manifest,
             &build_service_config(&manifest, &values, &self.stacks_dir()),
@@ -968,6 +981,33 @@ async fn foreign_container(name: &str) -> bool {
     !crate::lifecycle::sandbox::made_by_amoeba(name, has_label, names.into_iter())
 }
 
+/// Refuses an install that asks for a network the app may not join.
+async fn check_app_networks(
+    app: &str,
+    networks: &[String],
+    catalog: &ServiceCatalog,
+) -> Result<(), AppManagerError> {
+    use crate::lifecycle::sandbox::{Moment, NetworkError, NetworkRules};
+    if networks.is_empty() {
+        return Ok(());
+    }
+    let rules = NetworkRules::new(app, catalog);
+    let docker = bollard::Docker::connect_with_defaults().ok();
+    let mut checked = rules
+        .check(app, networks, docker.as_ref(), Moment::Install)
+        .await;
+    if let Err(NetworkError::Unknown(e)) = &checked {
+        // Without Docker the app cannot start either, and every start checks
+        // again. The names and the admin's list still count here.
+        warn!(app, "cannot look up the app's networks in Docker: {e}");
+        checked = rules.check(app, networks, None, Moment::Install).await;
+    }
+    match checked {
+        Err(NetworkError::Refused(why)) => Err(AppManagerError::Validation(why)),
+        _ => Ok(()),
+    }
+}
+
 fn files_error(e: FilesError) -> AppManagerError {
     match e {
         FilesError::Invalid(m) | FilesError::TooLarge(m) => AppManagerError::Validation(m),
@@ -1590,7 +1630,29 @@ async fn stop_service_containers(
     service: &ServiceConfig,
     apple: bool,
 ) -> Result<(), AppManagerError> {
-    if service.stack_spec.is_some() {
+    let stack_file = service
+        .stack_spec
+        .as_ref()
+        .and_then(|s| s.compose_file.as_deref());
+    let project = match stack_file {
+        Some(_) => crate::lifecycle::sandbox::gateway_project().await,
+        None => None,
+    };
+    if let Some(file) = stack_file
+        && crate::lifecycle::sandbox::reserved_stack_name(app_name, project.as_deref()).is_some()
+    {
+        // An app from before the name was refused. `docker compose -p` below
+        // would remove the whole project, which is the gateway's own.
+        if let Err(e) = crate::lifecycle::sandbox::on_stack_containers(
+            app_name,
+            Path::new(file),
+            &["rm", "-f", "-v"],
+        )
+        .await
+        {
+            warn!(app = %app_name, "removing the app's containers failed: {e}");
+        }
+    } else if service.stack_spec.is_some() {
         // `rm -v` removes the containers with their anonymous volumes; the
         // stack's named volumes stay, as `down` without `-v` keeps them.
         for args in [
@@ -1706,6 +1768,19 @@ pub fn spawn_readiness_probe(state: Arc<AppState>, app_name: String, cause: &'st
         };
         let orgs = orgs_of(&service_cfg);
         let event = |kind, phase| record(&orgs, kind, phase);
+
+        // Before the pull: one that fails would leave the app running.
+        let driver = state.drivers.load().get(&app_name).cloned();
+        if let Some(driver) = driver
+            && let Err(e) = driver.refuse_unsafe().await
+        {
+            note(event("app.start", "failed").reason("start_failed"));
+            app_state.transition(
+                LifecycleStatus::Error,
+                Some(format!("failed to start: {e}")),
+            );
+            return;
+        }
 
         let apple = crate::config::watcher::service_uses_apple_container(
             &service_cfg,

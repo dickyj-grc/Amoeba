@@ -13,7 +13,8 @@ placement:
 # role is granted the fallback read/add/update/delete operations.
 # It connects to PostgreSQL wherever DATABASE_URL points, so it needs outbound
 # access. If PostgreSQL runs in a container, list that container's Docker
-# network under `sandbox.networks` instead of opening egress.
+# network under `sandbox.networks` instead of opening egress; an admin
+# registers that network first (AMOEBA_APP_NETWORKS on the gateway).
 sandbox:
   egress: true
 operation_rules:
