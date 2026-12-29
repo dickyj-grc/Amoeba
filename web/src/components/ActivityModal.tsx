@@ -14,6 +14,7 @@ import {
   type LoadProblem,
   type Tone,
   describeRequest,
+  describeSkill,
   formatMs,
   formatTime,
   lifecycleLabel,
@@ -140,6 +141,7 @@ const MoreButton: React.FC<{ page: ActivityPage<unknown> | null; loading: boolea
 
 const RequestRow: React.FC<{ r: RequestRecord; onLookup: (id: string) => void }> = ({ r, onLookup }) => {
   const d = describeRequest(r);
+  const skill = describeSkill(r.skill);
   return (
     <tr className="border-t border-border align-top">
       <td className="px-2 py-1.5 whitespace-nowrap">{formatTime(r.occurred_at_ms)}</td>
@@ -153,7 +155,14 @@ const RequestRow: React.FC<{ r: RequestRecord; onLookup: (id: string) => void }>
       </td>
       <td className="px-2 py-1.5">
         <span className="font-medium">{r.services.join(', ') || '—'}</span>
-        <span className="block text-muted-foreground">{r.tools.join(', ') || `${r.method} ${r.route}`}</span>
+        {skill ? (
+          <span className="block" title={skill.detail}>
+            <Badge tone="muted">{skill.label}</Badge>
+            <span className="block text-[10px] text-muted-foreground">{skill.version}</span>
+          </span>
+        ) : (
+          <span className="block text-muted-foreground">{r.tools.join(', ') || `${r.method} ${r.route}`}</span>
+        )}
         {r.calls > 1 && <span className="block text-[10px] text-muted-foreground">{r.calls} calls in one request</span>}
       </td>
       <td className="px-2 py-1.5">

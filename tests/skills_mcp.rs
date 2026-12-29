@@ -7,11 +7,13 @@ use amoeba::apps::state::AppLifecycleState;
 use amoeba::auth::jwt::local_engine;
 use amoeba::auth::middleware::{require_admin_role, unified_auth_middleware};
 use amoeba::lifecycle::container::ServiceRuntimeState;
+use amoeba::metering::request_log::request_record;
 use amoeba::routing::apps_admin::{
     approve_app_tools, get_access_catalog, update_access_catalog_grants,
 };
 use amoeba::routing::hub;
 use amoeba::routing::installed_mcp::mcp_handler;
+use amoeba::routing::ledger_routes::activity_requests;
 use amoeba::routing::proxy::{proxy_handler, proxy_handler_root};
 use amoeba::routing::skills_mcp::EXTENSION;
 use amoeba::state::AppState;
@@ -233,6 +235,7 @@ async fn spawn_with(ledger: bool) -> Gateway {
             get(get_access_catalog).patch(update_access_catalog_grants),
         )
         .route("/apps/:name/tools/approve", post(approve_app_tools))
+        .route("/activity/requests", get(activity_requests))
         .route_layer(middleware::from_fn(require_admin_role))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -244,7 +247,11 @@ async fn spawn_with(ledger: bool) -> Gateway {
         .route("/v1/:service_name/", any(proxy_handler_root))
         .route("/v1/:service_name/*subpath", any(proxy_handler))
         .nest("/admin", admin)
-        .with_state(state.clone());
+        .with_state(state.clone())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            request_record,
+        ));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -252,10 +259,14 @@ async fn spawn_with(ledger: bool) -> Gateway {
 }
 
 fn token(sub: &str, roles: &[&str]) -> String {
+    org_token(sub, None, roles)
+}
+
+fn org_token(sub: &str, org: Option<&str>, roles: &[&str]) -> String {
     local_engine(SECRET)
         .issue_token(
             sub,
-            None,
+            org,
             &roles.iter().map(|r| r.to_string()).collect::<Vec<_>>(),
             Duration::from_secs(600),
         )
@@ -633,6 +644,118 @@ async fn reading_skill_md_is_recorded_without_content() {
         )],
         "one event, for SKILL.md only, naming the skill and version"
     );
+}
+
+// @lat: [[activity#Activity read API#Skill reads in real traffic]]
+#[tokio::test]
+async fn activity_names_the_skills_that_were_read() {
+    let gw = spawn_with(true).await;
+    gw.grant_and_approve(&[("alpha", &["finance"])]).await;
+    let ana = org_token("ana", Some("org-a"), &["finance"]);
+    let call = |tool: &str, args: Value| json!({"name": "call_tool", "arguments": {"service": SERVICE, "tool": tool, "arguments": args}});
+    let secret = "argument-that-must-not-be-stored";
+    let md = json!({"uri": "skill://alpha/SKILL.md"});
+    let file = json!({"uri": "skill://alpha/references/checklist.md"});
+    let with_version = json!({"name": "alpha", "version": "v-test"});
+    let without_version = json!({"name": "alpha", "version": null});
+    // In order: endpoint, method, params, and the skill Activity must show.
+    let steps = [
+        (
+            hub::HUB_PATH,
+            "resources/read",
+            md.clone(),
+            with_version.clone(),
+        ),
+        ("/mcp", "resources/read", md, with_version),
+        (hub::HUB_PATH, "resources/read", file, Value::Null),
+        (hub::HUB_PATH, "skills/list", json!({}), Value::Null),
+        ("/mcp", "skills/list", json!({}), Value::Null),
+        (
+            hub::HUB_PATH,
+            "skills/get",
+            json!({"uri": "skill://alpha/SKILL.md"}),
+            Value::Null,
+        ),
+        (
+            hub::HUB_PATH,
+            "tools/call",
+            json!({"name": "search_tools", "arguments": {"query": secret}}),
+            Value::Null,
+        ),
+        (
+            hub::HUB_PATH,
+            "tools/call",
+            call("alpha_read", json!({"query": {}})),
+            without_version,
+        ),
+        // A documented limit: /mcp records no call event for a tools/call.
+        (
+            "/mcp",
+            "tools/call",
+            json!({"name": format!("{SERVICE}__alpha_read"), "arguments": {}}),
+            Value::Null,
+        ),
+        // A made-up tool name, and a read the app refuses.
+        (
+            hub::HUB_PATH,
+            "tools/call",
+            call("skill.activated:alpha", json!({})),
+            Value::Null,
+        ),
+        (
+            hub::HUB_PATH,
+            "tools/call",
+            call("alpha_read", json!({"query": {"file": secret}})),
+            Value::Null,
+        ),
+    ];
+    for (path, method, params, _) in &steps {
+        gw.rpc(path, &ana, method, params.clone()).await;
+    }
+
+    // Records are stored just after each answer.
+    let admin = org_token("root", Some("org-a"), &["admin"]);
+    let mut rows = Vec::new();
+    for _ in 0..100 {
+        let page: Value = reqwest::Client::new()
+            .get(gw.url("/admin/activity/requests"))
+            .bearer_auth(&admin)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        rows = page["items"].as_array().unwrap().clone();
+        if rows.len() >= steps.len() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    rows.reverse();
+    let shown: Vec<Value> = rows.iter().map(|r| r["skill"].clone()).collect();
+    let want: Vec<Value> = steps.iter().map(|s| s.3.clone()).collect();
+    assert_eq!(shown, want, "{rows:#?}");
+
+    // Neither arguments nor skill content reach the store.
+    let db = rusqlite::Connection::open_with_flags(
+        gw.dir.path().join("ledger.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    for table in ["ledger_events", "http_requests"] {
+        let mut stmt = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let columns = stmt.column_count();
+        let mut stored = stmt.query([]).unwrap();
+        while let Some(row) = stored.next().unwrap() {
+            for i in 0..columns {
+                let cell = format!("{:?}", row.get_ref(i).unwrap().as_str().unwrap_or_default());
+                for private in [secret, "Read references/checklist.md", "Reconcile"] {
+                    assert!(!cell.contains(private), "{table}: {cell}");
+                }
+            }
+        }
+    }
 }
 
 // @lat: [[skills#Skills over MCP#Conformance check]]

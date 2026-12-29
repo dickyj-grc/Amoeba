@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { RequestRecord } from '../types/amoeba';
 import {
   describeRequest,
+  describeSkill,
   formatMs,
   lifecycleLabel,
   lifecyclePath,
@@ -43,6 +44,7 @@ function record(over: Partial<RequestRecord>): RequestRecord {
     record_seq: 1,
     wake_id: null,
     wake_joined: null,
+    skill: null,
     ...over,
   };
 }
@@ -74,6 +76,33 @@ describe('labels', () => {
     expect(toolOutcomeLabel(null)).toBe('Unknown');
     expect(toolOutcomeLabel('ok')).toBe('Answered');
     expect(lifecycleLabel({ kind: 'app.wake', phase: 'requested' })).toBe('wake requested');
+  });
+});
+
+describe('describeSkill', () => {
+  // @lat: [[activity#Activity console#Skill reads stand apart]]
+  it('names the skill and its version, and says a read is not a run', () => {
+    const sha = '0da3f17c78f6aabbccddeeff0011223344556677';
+    const d = describeSkill(record({ tools: [], skill: { name: 'audit-website', version: sha } }).skill);
+    expect(d?.label).toBe('Skill: audit-website');
+    expect(d?.version).toBe('version 0da3f17c78f6');
+    expect(d?.detail).toContain(sha);
+    expect(d?.detail).toContain('does not mean it was run');
+    expect(describeSkill({ name: 'tone', version: 'v-test' })?.version).toBe('version v-test');
+  });
+
+  it('says when no version was recorded', () => {
+    for (const version of [null, '']) {
+      const d = describeSkill({ name: 'audit-website', version });
+      expect(d?.label).toBe('Skill: audit-website');
+      expect(d?.version).toBe('version not recorded');
+      expect(d?.detail).toContain('does not mean it was run');
+    }
+  });
+
+  it('gives an ordinary tool call no skill label', () => {
+    expect(describeSkill(record({}).skill)).toBeNull();
+    expect(describeSkill(undefined)).toBeNull();
   });
 });
 

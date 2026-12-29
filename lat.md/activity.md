@@ -41,6 +41,22 @@ A request ID may be reused by a trusted service. The lookup returns every record
 
 Another organisation's records, tool calls and wakes under the same ID are never returned; each list stops at 20 and says when it did.
 
+### Skill reads are named
+
+A request row carries `skill` (`name`, `version`) when it read a skill, so an admin sees which skill and version without opening the Request ID ([[src/ledger/activity.rs#skill_read]]). A read is not a run.
+
+It is worked out when the page is read, from what is already stored: the `skill.activated:<name>` or `<name>_read` call event, and the `skill.<name>.read` operation on the request record. Both must agree, the call must have been answered, and the request ID must belong to that record alone. A caller chooses the tool name `call_tool` records, so a made-up `skill.activated:x` names nothing; listing skills leaves the operation but no event, so it is not a read. Nothing new is recorded: no arguments and no skill content.
+
+Limits: a read through the hub's `call_tool` has no version, and may have been of a supporting file, since the file name is an argument and is not stored. A `tools/call` of a skill tool on `/mcp` is not named: that endpoint records no call event, and its request record looks like a listing.
+
+### Skill reads in real traffic
+
+Real requests through both endpoints, with their records stored by the gateway: only `SKILL.md` reads and the hub's `call_tool` read are named; listings, searches, supporting files, made-up names and failed reads are not.
+
+### Skill reads use the request ID index
+
+Finding a row's skill goes through the `request_id` indexes, never through all the organisation's rows. SQLite would otherwise prefer `(kind, org_id, seq)`, so the queries rule the other columns out as index terms.
+
 ### Lifecycle timeline
 
 Lifecycle events come newest first, for the organisation's apps and apps shared by all. The request that began a wake is shown only when that request came from the reader's organisation.
@@ -80,6 +96,10 @@ An `ok` request whose MCP reply was read is "OK, MCP read"; one whose reply was 
 ### Missing evidence stays missing
 
 A duration that was not recorded shows `—`, never zero; an unknown tool outcome is "Unknown"; an inspection status that does not apply is `—`.
+
+### Skill reads stand apart
+
+A skill read shows a "Skill: <name>" badge and its version where a tool call shows the tool's name; with none stored it says "version not recorded". The hover text says the skill was read, not necessarily run ([[web/src/lib/activity.ts#describeSkill]]).
 
 ### Filters and pages
 

@@ -340,6 +340,14 @@ export interface RequestRecord {
   record_seq: number;
   wake_id: string | null;
   wake_joined: boolean | null;
+  /** The skill this request read, when the ledger shows one. */
+  skill: SkillRead | null;
+}
+
+export interface SkillRead {
+  name: string;
+  /** Null when the ledger has no version for the read. */
+  version: string | null;
 }
 
 export interface LifecycleEvent {

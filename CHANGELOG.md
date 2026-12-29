@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Activity page
+
+- **The Requests tab names the skill a request read**, with its version, apart from ordinary tools: "Skill: audit-website" instead of "POST hub". A read without a recorded version, as through `call_tool`, says "version not recorded"; listing skills is not shown as a read. `requests` and `request` under `/admin/activity/` return it as `skill`. Nothing new is stored and the ledger schema is unchanged. A `tools/call` of a skill on `/mcp` is not named yet.
+
 ## 0.2.3 — 2026-12-29
 
 A security release: a `deployer` could gain root on the Docker host through a compose app ([GHSA-44wr-g2jj-qf5j](https://github.com/dickyj-grc/Amoeba/security/advisories/GHSA-44wr-g2jj-qf5j), critical, affects 0.2.2 and earlier). Upgrade, then follow "Before upgrading" below. Also: people disabled in the identity provider lose access by themselves, Prometheus metrics, and skills over MCP.

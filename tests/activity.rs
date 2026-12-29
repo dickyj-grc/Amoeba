@@ -802,6 +802,229 @@ async fn a_reused_request_id_is_shown_as_ambiguous_and_never_crosses_tenants() {
     assert!(!theirs.to_string().contains("org-a"));
 }
 
+/// A request that resolved to `operation`, and the calls recorded with its ID.
+#[allow(clippy::too_many_arguments)]
+fn skill_request(
+    c: &rusqlite::Connection,
+    n: i64,
+    id: &str,
+    org: &str,
+    services: &str,
+    operation: Option<&str>,
+    tools: &str,
+    calls: &[(&str, &str, &str, Option<&str>)],
+) {
+    c.execute(
+        "INSERT INTO http_requests (instance_id, record_seq, request_id, request_id_source, occurred_at_ms,
+            time_trust, method, route, org_id, sub, services, operation, tools, status, outcome, total_ms,
+            calls, mcp_check, environment, data_class)
+         VALUES ('seed', ?1, ?2, 'amoeba', ?3, 'witnessed', 'POST', 'hub', ?4, 'ana', ?5, ?6, ?7, 200, 'ok',
+            3, 1, 'checked', 'test', 'synthetic_test')",
+        params![n, id, now_ms(), org, services, operation, tools],
+    )
+    .unwrap();
+    for (i, (service, tool, outcome, reason)) in calls.iter().enumerate() {
+        c.execute(
+            "INSERT INTO ledger_events (event_id, kind, instance_id, request_id, org_id, sub, occurred_at_ms,
+                time_trust, service, tool, outcome, reason, content_trust, environment, data_class)
+             VALUES (?1, 'tool_call', 'seed', ?2, ?3, 'ana', ?4, 'witnessed', ?5, ?6, ?7, ?8, 'witnessed',
+                'test', 'synthetic_test')",
+            params![format!("skill-{n}-{i}"), id, org, now_ms(), service, tool, outcome, reason],
+        )
+        .unwrap();
+    }
+}
+
+// @lat: [[activity#Activity read API#Skill reads are named]]
+#[tokio::test]
+async fn a_skill_read_is_named_only_when_event_and_operation_agree() {
+    let gw = spawn(true).await;
+    let c = rusqlite::Connection::open(gw._dir.path().join("ledger.sqlite")).unwrap();
+    c.busy_timeout(Duration::from_secs(5)).unwrap();
+    let lib = r#"["skills"]"#;
+    let read = Some("skill.tone.read");
+    let activated = "skill.activated:tone";
+    let named = |version: Value| json!({"name": "tone", "version": version});
+    // (request ID, services, operation, tools, recorded calls, expected skill)
+    type Call<'a> = (&'a str, &'a str, &'a str, Option<&'a str>);
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+        &'a str,
+        Vec<Call<'a>>,
+        Value,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            "s-version",
+            lib,
+            read,
+            "[]",
+            vec![("skills", activated, "ok", Some("v1"))],
+            named(json!("v1")),
+        ),
+        (
+            "s-no-version",
+            lib,
+            read,
+            "[]",
+            vec![("skills", activated, "ok", None)],
+            named(Value::Null),
+        ),
+        (
+            "s-empty-version",
+            lib,
+            read,
+            "[]",
+            vec![("skills", activated, "ok", Some(""))],
+            named(Value::Null),
+        ),
+        (
+            "s-call-tool",
+            lib,
+            read,
+            "[]",
+            vec![("skills", "tone_read", "ok", None)],
+            named(Value::Null),
+        ),
+        // An ordinary tool, and a listing: the operation without a read event.
+        (
+            "s-tool",
+            r#"["stub"]"#,
+            Some("add"),
+            r#"["echo"]"#,
+            vec![("stub", "echo", "ok", None)],
+            Value::Null,
+        ),
+        ("s-list", lib, read, "[]", vec![], Value::Null),
+        (
+            "s-search",
+            "[]",
+            None,
+            "[]",
+            vec![("hub", "search_tools", "ok", Some("hub_local"))],
+            Value::Null,
+        ),
+        // A read that failed or was refused.
+        (
+            "s-failed",
+            lib,
+            read,
+            "[]",
+            vec![("skills", "tone_read", "gateway_refused", None)],
+            Value::Null,
+        ),
+        // Tool names a caller made up: no such operation, another skill's
+        // operation, another service, and an MCP app that answered it.
+        (
+            "s-fake",
+            r#"["stub"]"#,
+            Some("add"),
+            "[]",
+            vec![("stub", "skill.activated:fake", "ok", None)],
+            Value::Null,
+        ),
+        (
+            "s-other",
+            lib,
+            read,
+            "[]",
+            vec![("skills", "skill.activated:fake", "ok", None)],
+            Value::Null,
+        ),
+        (
+            "s-service",
+            lib,
+            read,
+            "[]",
+            vec![("stub", activated, "ok", None)],
+            Value::Null,
+        ),
+        (
+            "s-mcp-app",
+            lib,
+            read,
+            r#"["skill.activated:tone"]"#,
+            vec![("skills", activated, "ok", None)],
+            Value::Null,
+        ),
+        // Two reads under one ID: not tied to one record.
+        (
+            "s-two",
+            lib,
+            read,
+            "[]",
+            vec![
+                ("skills", activated, "ok", Some("v1")),
+                ("skills", activated, "ok", Some("v2")),
+            ],
+            Value::Null,
+        ),
+    ];
+    for (n, (id, services, operation, tools, calls, _)) in cases.iter().enumerate() {
+        skill_request(
+            &c,
+            90_000 + n as i64,
+            id,
+            "org-a",
+            services,
+            *operation,
+            tools,
+            calls,
+        );
+    }
+    // A reused ID: two records of org-a, one read.
+    skill_request(
+        &c,
+        90_100,
+        "s-reused",
+        "org-a",
+        lib,
+        read,
+        "[]",
+        &[("skills", activated, "ok", Some("v1"))],
+    );
+    skill_request(&c, 90_101, "s-reused", "org-a", lib, read, "[]", &[]);
+    // Another organisation's read under an ID org-a also used.
+    skill_request(&c, 90_102, "s-tenant", "org-a", lib, read, "[]", &[]);
+    skill_request(
+        &c,
+        90_103,
+        "s-tenant",
+        "org-b",
+        lib,
+        read,
+        "[]",
+        &[("skills", activated, "ok", Some("v-b"))],
+    );
+
+    let t = gw.admin(Some("org-a"));
+    let page = gw.ok(&t, "/admin/activity/requests?limit=100").await;
+    let rows = page["items"].as_array().unwrap();
+    let skills_of = |id: &str| -> Vec<Value> {
+        rows.iter()
+            .filter(|r| r["request_id"] == id)
+            .map(|r| r.get("skill").cloned().expect("every row has the field"))
+            .collect()
+    };
+    for (id, .., want) in &cases {
+        assert_eq!(skills_of(id), std::slice::from_ref(want), "{id}");
+        // The lookup shows the same row.
+        let one = gw
+            .ok(&t, &format!("/admin/activity/request?request_id={id}"))
+            .await;
+        assert_eq!(one["requests"][0]["skill"], *want, "{id}");
+    }
+    assert_eq!(skills_of("s-reused"), [Value::Null, Value::Null]);
+    assert_eq!(skills_of("s-tenant"), [Value::Null]);
+    let b = gw.admin(Some("org-b"));
+    let (_, theirs) = gw
+        .get(Some(&b), "/admin/activity/request?request_id=s-tenant")
+        .await;
+    assert_eq!(theirs["requests"][0]["skill"], named(json!("v-b")));
+}
+
 // @lat: [[activity#Activity read API#Lifecycle timeline]]
 #[tokio::test]
 async fn lifecycle_is_newest_first_and_masks_other_tenants_requests() {
