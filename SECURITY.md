@@ -50,13 +50,14 @@ Out of scope:
 ## How Amoeba is hardened
 
 This is a summary. `lat.md/` has the design notes and the tests that cover each point.
-`lat.md/security-classes.md` lists the attack classes seen against MCP gateways (SSRF, tool poisoning, prompt-injection exfiltration, token passthrough, identity replay, DNS rebinding, OverReach, credentials that outlive the person), what stops each in Amoeba and what is left open, with one test per class in `tests/security_classes.rs`.
+`lat.md/security-classes.md` lists the attack classes seen against MCP gateways (SSRF, tool poisoning, prompt-injection exfiltration, token passthrough, identity replay, DNS rebinding, OverReach, credentials that outlive the person, host takeover through an installed stack), what stops each in Amoeba and what is left open, with one test per class in `tests/security_classes.rs`.
 
 - **Fails closed.** A missing signing secret, a missing upstream credential, or a service without permissions means refusal, never a default.
 - **Short-lived, scoped tokens.** Console tokens last an hour by default and can be revoked by `jti`; the list survives restarts. OAuth access tokens work on one service only, use PKCE `S256`, and come with rotating refresh tokens. Reusing a refresh token revokes the whole connection.
 - **Backend credentials stay at the gateway.** They're injected per request and never reach callers or AI-built code.
 - **Apps can't impersonate callers.** Each app has its own network, and the gateway signs the caller's identity (`x-amoeba-identity`, EdDSA) for apps to verify.
 - **AI-built apps are sandboxed** by default: read-only root, no capabilities, non-root, no outbound network, and process and memory limits.
+- **Compose apps stay in their own containers.** An install is refused when the compose file asks for the host (privileged, host paths, the Docker socket, host namespaces, devices), another app's volumes or networks, or files and variables of the gateway. Unlike single-image apps they do not get the sandbox's read-only root or non-root user.
 - **Pinned MCP tools.** A tool that changes after an admin approved it is blocked.
 - **One SSRF guard** (`src/net/url_guard.rs`) for every URL someone else chooses, such as OAuth client metadata and Git build sources. It allows only HTTPS to public addresses, pins the connection to the address it checked, and follows no redirects.
 - **Rate limits** on failed sign-ins (per account and per address) and on requests per caller per service.

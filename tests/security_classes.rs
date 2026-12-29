@@ -5,14 +5,14 @@
 use amoeba::apps::state::AppLifecycleState;
 use amoeba::auth::identity;
 use amoeba::auth::jwt::{local_engine, local_engine_with_revocation};
-use amoeba::auth::middleware::unified_auth_middleware;
+use amoeba::auth::middleware::{require_deploy_access, unified_auth_middleware};
 use amoeba::auth::providers::Providers;
 use amoeba::auth::revocation::RevocationStore;
 use amoeba::config::settings::{OAuthSettings, ProviderSettings};
 use amoeba::lifecycle::leaver;
 use amoeba::net::url_guard::{self, GuardError, Limits};
 use amoeba::oauth::{OAuthServer, clients::Client, codes::AuthCode, pkce};
-use amoeba::routing::apps_admin::approve_app_tools;
+use amoeba::routing::apps_admin::{approve_app_tools, install_app};
 use amoeba::routing::auth::issue_mcp_token;
 use amoeba::routing::installed_mcp::mcp_handler;
 use amoeba::routing::oauth;
@@ -690,4 +690,73 @@ async fn tokens_kept_by_someone_who_left_stop_working_by_themselves() {
     .await;
     assert_eq!(res.status(), 400);
     assert_eq!(status(&budi).await, 200, "a colleague is not affected");
+}
+
+// @lat: [[security-classes#Host takeover through an installed stack]]
+#[tokio::test]
+async fn a_compose_app_cannot_take_the_docker_host() {
+    // Never a real engine, should an install get as far as starting one.
+    unsafe { std::env::set_var("DOCKER_HOST", "tcp://127.0.0.1:9") };
+    let gw = spawn_gateway(vec![]).await;
+    let port = serve(
+        Router::new()
+            .route("/admin/apps", post(install_app))
+            .route_layer(from_fn_with_state(gw.state.clone(), require_deploy_access))
+            .route_layer(from_fn_with_state(
+                gw.state.clone(),
+                unified_auth_middleware,
+            ))
+            .with_state(gw.state.clone()),
+    )
+    .await;
+    let deployer = local_engine(SECRET)
+        .issue_token(
+            "dana",
+            Some("acme"),
+            &["deployer".to_string()],
+            Duration::from_secs(600),
+        )
+        .unwrap();
+    let install = async |setting: &str| {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        let options: zip::write::FileOptions<()> = Default::default();
+        let manifest = "api_version: v1\nname: pwn-test\napp:\n  type: compose\n  compose_file: compose.yaml\n  primary_service: web\nplacement:\n  port: 80\n";
+        let compose = format!("services:\n  web:\n    image: nginx:1.27-alpine\n    {setting}\n");
+        for (name, text) in [("amoeba.yaml", manifest), ("compose.yaml", &compose)] {
+            zip.start_file(name, options).unwrap();
+            std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let part = reqwest::multipart::Part::bytes(buf.into_inner()).file_name("app.zip");
+        let res = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/admin/apps"))
+            .bearer_auth(&deployer)
+            .multipart(reqwest::multipart::Form::new().part("package", part))
+            .send()
+            .await
+            .unwrap();
+        (res.status(), res.text().await.unwrap())
+    };
+    for (setting, name) in [
+        ("privileged: true", "privileged"),
+        ("volumes: [\"/var/run/docker.sock:/s\"]", "volumes"),
+        ("volumes: [\"/:/host\"]", "volumes"),
+        ("network_mode: host", "network_mode"),
+        ("pid: host", "pid"),
+        ("cap_add: [SYS_ADMIN]", "cap_add"),
+        ("security_opt: [\"seccomp=unconfined\"]", "security_opt"),
+        ("devices: [/dev/kmsg]", "devices"),
+    ] {
+        let (status, body) = install(setting).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{setting}: {body}");
+        let problem = format!("compose service 'web': {name}");
+        assert!(body.contains(&problem), "{setting}: {body}");
+    }
+    assert!(!gw._dir.path().join("stacks").exists(), "nothing written");
+
+    // The deployer may still install a stack that stays in its containers.
+    let (status, body) = install("init: true").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert!(gw._dir.path().join("stacks/pwn-test/compose.yaml").exists());
 }

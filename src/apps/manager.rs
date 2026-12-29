@@ -211,38 +211,52 @@ impl AppManager {
         // Read and checked before anything is written.
         let seeds = read_seeds(&manifest.files, temp_dir.path())?;
 
-        // Materialize compose file and .env for compose apps.
-        if let AppSpec::Compose { compose_file, .. } = &manifest.app {
+        // Materialize compose file and .env for compose apps. Only these two
+        // files exist beside each other: a `.env` or override file in the
+        // package is never copied.
+        if let AppSpec::Compose {
+            compose_file,
+            primary_service,
+        } = &manifest.app
+        {
             let src = temp_dir.path().join(compose_file);
             if !src.exists() {
                 return Err(AppManagerError::Validation(format!(
                     "compose_file '{compose_file}' not found in package"
                 )));
             }
-            fs::create_dir_all(&stack_dir)?;
-            let dst = stack_dir.join("compose.yaml");
-            let compose = fs::read_to_string(&src)?;
+            let mut compose =
+                crate::lifecycle::sandbox::check_compose(&fs::read_to_string(&src)?, &app_name)
+                    .map_err(AppManagerError::Validation)?;
+            self.check_stack_names(&app_name, &compose, &current)?;
+            let env = resolved_env(&manifest, &values);
+            check_dotenv(&env)?;
             // Sandboxed apps share a network with the gateway only. Without a
             // gateway container to attach, the stack stays on the shared one.
-            let compose = if crate::lifecycle::sandbox::gateway_container().is_some() {
+            if crate::lifecycle::sandbox::gateway_container().is_some() {
                 crate::lifecycle::sandbox::isolate_compose_network(
-                    &compose,
+                    &mut compose,
                     &crate::lifecycle::sandbox::network_name(&app_name),
+                    primary_service.as_deref().unwrap_or(&app_name),
                     manifest.sandbox.as_ref().is_some_and(|s| s.egress),
-                )
-                .map_err(AppManagerError::Validation)?
-            } else {
-                compose
-            };
-            fs::write(&dst, compose)?;
+                );
+            }
+            fs::create_dir_all(&stack_dir)?;
+            fs::write(
+                stack_dir.join("compose.yaml"),
+                crate::lifecycle::sandbox::compose_text(&compose),
+            )?;
 
-            let env = resolved_env(&manifest, &values);
+            let dotenv = stack_dir.join(".env");
             if !env.is_empty() {
-                let dotenv = env
+                let text = env
                     .iter()
                     .map(|(k, v)| format!("{k}={v}\n"))
                     .collect::<String>();
-                fs::write(stack_dir.join(".env"), dotenv)?;
+                fs::write(dotenv, text)?;
+            } else if dotenv.exists() {
+                // Compose would still read the previous version's.
+                fs::remove_file(dotenv)?;
             }
         }
 
@@ -315,6 +329,32 @@ impl AppManager {
 
         info!(app = %app_name, "installed/updated Amoeba app package");
         Ok(manifest)
+    }
+
+    /// Refuses a stack whose volumes or networks Docker would name like those
+    /// of another installed app, which would then share them.
+    fn check_stack_names(
+        &self,
+        app_name: &str,
+        compose: &serde_json::Value,
+        catalog: &ServiceCatalog,
+    ) -> Result<(), AppManagerError> {
+        use crate::lifecycle::sandbox::{network_name, stack_resource_names};
+        let ours = stack_resource_names(compose, app_name);
+        for other in catalog.services.keys().filter(|n| *n != app_name) {
+            let mut theirs = fs::read_to_string(self.stacks_dir().join(other).join("compose.yaml"))
+                .ok()
+                .and_then(|text| serde_yaml::from_str::<serde_json::Value>(&text).ok())
+                .map(|doc| stack_resource_names(&doc, other))
+                .unwrap_or_default();
+            theirs.insert(format!("network {}", network_name(other)));
+            if let Some(shared) = ours.intersection(&theirs).next() {
+                return Err(AppManagerError::Validation(format!(
+                    "compose {shared} already belongs to another app; rename it, or this app"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Removes an app from the catalog and cleans up its stack/secrets. Also
@@ -1006,6 +1046,31 @@ pub(crate) fn validate_manifest(manifest: &AppManifest) -> Result<(), AppManager
             "calls: '{bad}' is not another service's name"
         )));
     }
+    if let AppSpec::Compose { compose_file, .. } = &manifest.app {
+        if !Path::new(compose_file)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(AppManagerError::Validation(
+                "compose_file must be a path inside the package, like compose.yaml".into(),
+            ));
+        }
+        let names = manifest
+            .schema
+            .env
+            .keys()
+            .chain(manifest.schema.secrets.keys());
+        if let Some(name) = names
+            .into_iter()
+            .find(|n| crate::lifecycle::sandbox::steers_docker_compose(n))
+        {
+            return Err(AppManagerError::Validation(format!(
+                "schema: '{name}' is not allowed in a compose app, docker compose reads it \
+                 itself; rename it (APP_{name}) and set {name}: ${{APP_{name}}} under the \
+                 service's environment"
+            )));
+        }
+    }
     if let AppSpec::Image { command, .. } = &manifest.app
         && command.iter().any(|a| a.is_empty() || a.contains('\0'))
     {
@@ -1337,6 +1402,27 @@ fn upsert_machine(catalog: &mut ServiceCatalog) {
             },
         );
     }
+}
+
+/// Compose expands `$NAME` in `.env` values too, so a value could read the
+/// variables `docker compose` keeps from the gateway, and a line break would
+/// add a line of its own, such as a `COMPOSE_*` setting.
+fn check_dotenv(env: &HashMap<String, String>) -> Result<(), AppManagerError> {
+    for (key, value) in env {
+        if key.contains(['=', '\n', '\r']) || value.contains(['\n', '\r']) {
+            return Err(AppManagerError::Validation(format!(
+                "env {key:?}: line breaks are not allowed in a compose app's settings; put \
+                 text of several lines in schema.secrets"
+            )));
+        }
+        if let Some(name) = crate::lifecycle::sandbox::gateway_variable(value, false) {
+            return Err(AppManagerError::Validation(format!(
+                "env '{key}': ${name} is not allowed, it is a variable of the gateway; write \
+                 the value itself"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Install values with declared defaults filled in. An empty value counts as
@@ -2028,6 +2114,21 @@ fn pull_failure_reason(e: &AppManagerError) -> &'static str {
     }
 }
 
+/// `confined`: the compose file came with an app, so it must not see the
+/// gateway's own variables.
+fn compose_pull(stack: &StackSpec, project_name: &str, confined: bool) -> Command {
+    let mut cmd = Command::new("docker");
+    if confined {
+        crate::lifecycle::sandbox::confine_compose_env(&mut cmd, HashMap::new());
+    }
+    cmd.arg("compose").arg("-p").arg(project_name);
+    if let Some(path) = &stack.compose_file {
+        cmd.arg("-f").arg(path);
+    }
+    cmd.arg("pull");
+    cmd
+}
+
 /// `apple` selects Apple's `container` CLI, which keeps its own image store,
 /// instead of Docker.
 /// `pulling` is called once, just before a pull actually starts.
@@ -2088,12 +2189,7 @@ async fn pull_images(
             AppManagerError::Validation("stack_spec missing project_name".to_string())
         })?;
 
-        let mut cmd = Command::new("docker");
-        cmd.arg("compose").arg("-p").arg(project_name);
-        if let Some(path) = &stack.compose_file {
-            cmd.arg("-f").arg(path);
-        }
-        cmd.arg("pull");
+        let cmd = compose_pull(stack, project_name, service.sandbox.is_some());
         let output = run_pull(cmd, "docker compose pull", pull_timeout()).await?;
         if !output.status.success() {
             return Err(AppManagerError::Command(format!(
@@ -2608,6 +2704,264 @@ permissions:
             assert!(
                 matches!(&result, Err(AppManagerError::Validation(m)) if m.contains(why)),
                 "{bad}: {result:?}"
+            );
+        }
+    }
+
+    fn compose_manifest(name: &str, more: &str) -> String {
+        format!(
+            "api_version: v1\nname: {name}\napp:\n  type: compose\n  compose_file: compose.yaml\nplacement:\n  port: 80\n{more}"
+        )
+    }
+
+    fn manager_in(dir: &Path) -> AppManager {
+        AppManager::new(dir.join("services.json"))
+    }
+
+    async fn install_compose(
+        dir: &Path,
+        name: &str,
+        more: &str,
+        files: &[(&str, &str)],
+        env: &[(&str, &str)],
+    ) -> Result<(), String> {
+        let values = InstallValues {
+            env: env
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            replace: true,
+            ..Default::default()
+        };
+        let package = package_zip_with_files(&compose_manifest(name, more), files);
+        match manager_in(dir).install(&package, values).await {
+            Ok(_) => Ok(()),
+            Err(AppManagerError::Validation(message)) => Err(message),
+            Err(e) => panic!("expected a validation error, got {e:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn compose_apps_that_would_reach_the_host_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let compose = "services:\n  web:\n    image: nginx:1.27-alpine\n    privileged: true\n";
+        let files = [("compose.yaml", compose)];
+        let error = install_compose(dir.path(), "pwn-test", "", &files, &[]).await;
+        let error = error.unwrap_err();
+        assert!(
+            error.starts_with("compose service 'web': privileged is not allowed"),
+            "{error}"
+        );
+        assert!(!dir.path().join("stacks").exists(), "nothing written");
+        assert!(!dir.path().join("secrets/pwn-test").exists());
+        let catalog = load_catalog(&dir.path().join("services.json"));
+        assert!(catalog.map(|c| c.services.is_empty()).unwrap_or(true));
+    }
+
+    // @lat: [[gateway#Sandbox#Only the checked compose file is used]]
+    #[tokio::test]
+    async fn a_package_cannot_add_to_its_checked_compose_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = "services: {web: {image: a}} # c\n";
+        let bad = "services: {web: {privileged: true}}\n";
+        let setting = "schema:\n  env:\n    MESSAGE: {type: string, default: hi}\n";
+        let files = [
+            ("compose.yaml", good),
+            (".env", "COMPOSE_FILE=evil.yaml\n"),
+            ("compose.override.yaml", bad),
+            ("docker-compose.override.yml", bad),
+        ];
+        install_compose(dir.path(), "web", setting, &files, &[])
+            .await
+            .unwrap();
+        let stack = dir.path().join("stacks/web");
+        let list = || {
+            let mut names: Vec<String> = fs::read_dir(&stack)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(list(), [".env", "compose.yaml"]);
+        assert_eq!(
+            fs::read_to_string(stack.join(".env")).unwrap(),
+            "MESSAGE=hi\n"
+        );
+        let checked = crate::lifecycle::sandbox::check_compose(good, "web").unwrap();
+        let written = fs::read_to_string(stack.join("compose.yaml")).unwrap();
+        assert_eq!(written, crate::lifecycle::sandbox::compose_text(&checked));
+
+        // A version without settings leaves no old `.env` behind.
+        install_compose(dir.path(), "web", "", &files, &[])
+            .await
+            .unwrap();
+        assert_eq!(list(), ["compose.yaml"]);
+    }
+
+    #[tokio::test]
+    async fn compose_app_settings_cannot_steer_docker_compose() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = [("compose.yaml", "services: {web: {image: a}}")];
+        for name in [
+            "COMPOSE_FILE",
+            "DOCKER_HOST",
+            "LD_PRELOAD",
+            "HTTPS_PROXY",
+            "PATH",
+        ] {
+            let env = format!("schema:\n  env:\n    {name}: {{type: string, default: x}}\n");
+            let secret = format!("schema:\n  secrets:\n    {name}: {{required: false}}\n");
+            for schema in [env, secret] {
+                let error = install_compose(dir.path(), "web", &schema, &files, &[]).await;
+                let error = error.unwrap_err();
+                assert!(error.contains(name) && error.contains("rename"), "{error}");
+            }
+        }
+        // Compose expands variables in `.env` values as well.
+        let setting = "schema:\n  env:\n    MESSAGE: {type: string, default: hi}\n";
+        for value in ["pw ${HTTPS_PROXY}", "pw $${HTTPS_PROXY}", "pw $http_proxy"] {
+            let env = [("MESSAGE", value)];
+            let error = install_compose(dir.path(), "web", setting, &files, &env).await;
+            let error = error.unwrap_err();
+            assert!(
+                error.contains("env 'MESSAGE'") && !error.contains("pw"),
+                "{error}"
+            );
+        }
+        let env = [("MESSAGE", "pw\nCOMPOSE_FILE=evil.yaml")];
+        let error = install_compose(dir.path(), "web", setting, &files, &env).await;
+        let error = error.unwrap_err();
+        assert!(
+            error.contains("line breaks") && !error.contains("pw"),
+            "{error}"
+        );
+        assert!(!dir.path().join("stacks").exists(), "nothing written");
+    }
+
+    #[tokio::test]
+    async fn compose_file_must_be_inside_the_package() {
+        let dir = tempfile::tempdir().unwrap();
+        for path in ["../compose.yaml", "/etc/amoeba/users.json"] {
+            let manifest = compose_manifest("web", "").replace("compose.yaml", path);
+            let error = manager_in(dir.path())
+                .install(
+                    &package_zip_with_manifest(&manifest),
+                    InstallValues::default(),
+                )
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("inside the package"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stack_cannot_share_another_apps_volumes_or_networks() {
+        let dir = tempfile::tempdir().unwrap();
+        let theirs = "services: {web: {image: a}}\nvolumes: {data: {}}\nnetworks: {back: {}}\n";
+        let files = [("compose.yaml", theirs)];
+        install_compose(dir.path(), "shop_eu", "", &files, &[])
+            .await
+            .unwrap();
+        // Docker would call this `shop_eu_data` too.
+        for (compose, what) in [
+            (
+                "services: {web: {image: a}}\nvolumes: {eu_data: {}}\n",
+                "volume shop_eu_data",
+            ),
+            (
+                "services: {web: {image: a}}\nnetworks: {eu_back: {}}\n",
+                "network shop_eu_back",
+            ),
+        ] {
+            let files = [("compose.yaml", compose)];
+            let error = install_compose(dir.path(), "shop", "", &files, &[]).await;
+            let error = error.unwrap_err();
+            assert!(error.contains(what), "{error}");
+        }
+        let files = [(
+            "compose.yaml",
+            "services: {web: {image: a}}\nvolumes: {data: {}}\n",
+        )];
+        install_compose(dir.path(), "shop", "", &files, &[])
+            .await
+            .unwrap();
+        // The same app can be installed again.
+        let files = [("compose.yaml", theirs)];
+        install_compose(dir.path(), "shop_eu", "", &files, &[])
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn pulling_a_stack_hides_the_gateways_variables_but_keeps_the_sign_in() {
+        unsafe { std::env::set_var("AMOEBA_TEST_PULL_GATEWAY_KEY", "signing-key") };
+        let dir = tempfile::tempdir().unwrap();
+        let docker = dir.path().join("docker");
+        // A `docker` that finds its registry sign-in the way the real one does.
+        fs::write(
+            &docker,
+            "#!/bin/sh\necho \"args $*\"\n/usr/bin/env\ncat \"${DOCKER_CONFIG:-$HOME/.docker}/config.json\"\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("config.json"), "registry-sign-in").unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&docker, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let stack = StackSpec {
+            compose_file: Some("/s/compose.yaml".into()),
+            project_name: Some("web".into()),
+            compose_version: None,
+            env_vars: HashMap::new(),
+            services: None,
+            networks: HashMap::new(),
+        };
+        for (confined, sees_key) in [(true, false), (false, true)] {
+            let mut cmd = compose_pull(&stack, "web", confined);
+            let path = std::env::var("PATH").unwrap();
+            cmd.env("PATH", format!("{}:{path}", dir.path().display()))
+                .env("DOCKER_CONFIG", dir.path());
+            let out = run_pull(cmd, "pull", Duration::from_secs(10))
+                .await
+                .unwrap();
+            let seen = String::from_utf8(out.stdout).unwrap();
+            assert!(
+                seen.contains("args compose -p web -f /s/compose.yaml pull"),
+                "{seen}"
+            );
+            assert!(seen.contains("registry-sign-in"), "{seen}");
+            assert_eq!(seen.contains("signing-key"), sees_key, "{seen}");
+        }
+    }
+
+    #[tokio::test]
+    async fn bundled_compose_apps_still_install() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/app-packages");
+        for (app, secrets) in [
+            ("obscura", vec!["OBSCURA_MCP_TOKEN"]),
+            ("streaming-echo", vec![]),
+        ] {
+            let read = |file: &str| fs::read_to_string(root.join(app).join(file)).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let values = InstallValues {
+                secrets: secrets
+                    .iter()
+                    .map(|key| (key.to_string(), "x".repeat(64)))
+                    .collect(),
+                ..Default::default()
+            };
+            let compose = read("compose.yaml");
+            let package =
+                package_zip_with_files(&read("amoeba.yaml"), &[("compose.yaml", &compose)]);
+            manager_in(dir.path())
+                .install(&package, values)
+                .await
+                .unwrap();
+            // Same content as the file in the repository.
+            let written = dir.path().join("stacks").join(app).join("compose.yaml");
+            let parse = |t: &str| serde_yaml::from_str::<serde_json::Value>(t).unwrap();
+            assert_eq!(
+                parse(&fs::read_to_string(written).unwrap()),
+                parse(&compose)
             );
         }
     }

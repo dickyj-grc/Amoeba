@@ -242,6 +242,11 @@ pub fn check_manifest(text: &str, dir: &Path) -> (Report, Option<AppManifest>) {
             let path = dir.join(compose_file);
             match std::fs::read_to_string(&path) {
                 Ok(compose) => {
+                    if let Err(e) =
+                        crate::lifecycle::sandbox::check_compose(&compose, manifest.service_name())
+                    {
+                        r.error(format!("{compose_file}: install would refuse it: {e}"));
+                    }
                     for image in compose_images(&compose) {
                         if let Some(w) = unpinned_image(&image) {
                             r.warn(format!("{compose_file}: {w}"));
@@ -491,6 +496,15 @@ interface:
         let compose = "api_version: v1\nname: stack\napp:\n  type: compose\n  compose_file: compose.yaml\nplacement:\n  port: 80\n";
         let (r, _) = check_manifest(compose, dir.path());
         assert!(r.errors.iter().any(|e| e.contains("compose.yaml")), "{r:?}");
+
+        // The install's own check of the compose file.
+        let host = "services: {web: {image: \"a:1\", privileged: true}}";
+        std::fs::write(dir.path().join("compose.yaml"), host).unwrap();
+        let (r, _) = check_manifest(compose, dir.path());
+        assert!(
+            r.errors.iter().any(|e| e.contains("'web': privileged")),
+            "{r:?}"
+        );
 
         let (r, _) = check_manifest("name: [", dir.path());
         assert!(r.errors[0].contains("not valid YAML"));

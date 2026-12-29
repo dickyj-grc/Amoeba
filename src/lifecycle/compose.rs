@@ -25,6 +25,9 @@ pub struct ComposeDriver {
     /// The app's own network and whether the app has egress, when the app is
     /// sandboxed and its compose file was pointed at it at install.
     app_network: Option<(String, bool)>,
+    /// The compose file came with an installed app, so `docker compose` runs
+    /// without the gateway's own variables.
+    confined: bool,
 }
 
 impl ComposeDriver {
@@ -41,6 +44,7 @@ impl ComposeDriver {
             env_from_secret,
             inline: None,
             app_network: None,
+            confined: false,
         }
     }
 
@@ -58,7 +62,14 @@ impl ComposeDriver {
             env_from_secret,
             inline: Some(stack),
             app_network: None,
+            confined: false,
         }
+    }
+
+    /// Keeps the gateway's own variables from the stack's compose file.
+    pub fn confined(mut self) -> Self {
+        self.confined = true;
+        self
     }
 
     /// Runs the stack on `network`, internal and shared only with the
@@ -225,6 +236,10 @@ impl ComposeDriver {
     }
 
     async fn run(&self, args: &[&str]) -> Result<std::process::Output, DriverError> {
+        Ok(self.command(args)?.output().await?)
+    }
+
+    fn command(&self, args: &[&str]) -> Result<Command, DriverError> {
         let secret_env = resolve_env_from_secret(&self.env_from_secret)?;
 
         let mut cmd = Command::new("docker");
@@ -241,14 +256,19 @@ impl ComposeDriver {
             cmd.arg("--env-file").arg(parent.join(".env"));
         }
 
+        let mut app_env = super::sandbox::identity_env(&self.project_name);
+        app_env.extend(secret_env);
+        if self.confined {
+            super::sandbox::confine_compose_env(&mut cmd, app_env);
+        } else {
+            cmd.envs(app_env);
+        }
         cmd.args(args)
-            .envs(super::sandbox::identity_env(&self.project_name))
-            .envs(secret_env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        Ok(cmd.output().await?)
+        Ok(cmd)
     }
 
     fn check_success(command: &str, output: &std::process::Output) -> Result<(), DriverError> {
@@ -407,5 +427,44 @@ mod tests {
 
         let document = generate_compose_document(&stack, &services);
         assert!(document.get("networks").is_none());
+    }
+
+    /// What `docker` would be run with, from a fake one that prints it.
+    #[cfg(unix)]
+    async fn seen_by_docker(mut cmd: Command, dir: &std::path::Path) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let docker = dir.join("docker");
+        std::fs::write(&docker, "#!/bin/sh\necho \"args $*\"\nexec /usr/bin/env\n").unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        cmd.env("PATH", format!("{}:{path}", dir.display()));
+        let out = cmd.output().await.unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    // @lat: [[gateway#Sandbox#Compose apps never see the gateway's variables]]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_installed_stack_never_sees_the_gateways_variables() {
+        unsafe { std::env::set_var("AMOEBA_TEST_COMPOSE_GATEWAY_KEY", "signing-key") };
+        let dir = tempfile::tempdir().unwrap();
+        let driver =
+            || ComposeDriver::for_compose_file("/s/compose.yaml", "web", "web", HashMap::new());
+
+        let cmd = driver().confined().command(&["up", "-d"]).unwrap();
+        let seen = seen_by_docker(cmd, dir.path()).await;
+        assert!(seen.contains("args compose -f /s/compose.yaml -p web up -d"));
+        assert!(!seen.contains("signing-key"), "{seen}");
+        // Still there: where Docker's sign-ins are, and the app's identity.
+        assert!(seen.contains("\nHOME="), "{seen}");
+        assert!(seen.contains("AMOEBA_SERVICE_NAME=web"), "{seen}");
+
+        // A stack an admin wrote by hand runs as before.
+        let cmd = driver().command(&["up", "-d"]).unwrap();
+        assert!(
+            seen_by_docker(cmd, dir.path())
+                .await
+                .contains("signing-key")
+        );
     }
 }

@@ -91,6 +91,8 @@ Rebuilding the gateway creates a new container, which is no longer on those netw
 
 At install, a compose app's external `amoeba-net` network is renamed to the app's own ([[src/lifecycle/sandbox.rs#isolate_compose_network]]); the compose driver creates it and attaches the gateway before `up`.
 
+The primary service and every service that names no network join it, also when the file has no `networks` at all; before, such a stack ran on a Compose network with internet access that the gateway was not on. Services that name only the stack's own networks, such as a database, stay off it. Without egress the stack's own networks are made `internal`, or they would be a way out.
+
 Networks a stack declares for itself are made by Compose and still take ranges from Docker's pools.
 
 ### Small ranges from one pool
@@ -120,6 +122,26 @@ A sandboxed Docker container has no capabilities beyond those listed, no privile
 The only folders mounted in are app files ([[deploy#App files]]), read-only, and data folders ([[deploy#App data folders]]), writable.
 
 Docker drops all capabilities, adds back only those listed, sets `no-new-privileges`, a read-only root with tmpfs `/tmp`, `/run` and `/var/tmp` (64 MB each, mode 1777 so user 65534 can write its pid files in `/run`, and `noexec`), a process limit, a 1 GiB memory limit when none is declared, and user 65534 for images that run as root ([[src/lifecycle/sandbox.rs#run_as_user]]).
+
+### Compose files that would reach the host
+
+A compose app is refused at install, before anything is written, when its file reaches past its own containers: the host, the gateway or another app.
+
+[[src/lifecycle/sandbox.rs#check_compose]] works from lists of what is allowed, for service settings, volumes, networks and capabilities (Docker's own 14 defaults), so a setting Compose adds later is refused until someone has looked at it. `${VAR}` never matches such a list. Errors name the service, the setting and the fix, never the value. `check-app` runs the same check, and `docs/manifest.md` lists what is refused.
+
+Volumes and networks Docker would name like another installed app's (`a` with `b_c`, `a_b` with `c`) are refused too. The check runs at install only: apps from before it keep running, and hand-written stacks in `services.json` are the admin's own. Published `ports` are not refused.
+
+### Only the checked compose file is used
+
+What Amoeba writes is the checked document, not the package's text, so Docker cannot read duplicate keys, tags or merges differently from the check.
+
+It is written as JSON ([[src/lifecycle/sandbox.rs#compose_text]]), which every YAML parser reads the same. Compose runs with `-f` on that file, so it loads no override file, and a `.env` in the package is never copied: the one beside it holds the app's declared settings only, and an old one goes when a new version declares none.
+
+### Compose apps never see the gateway's variables
+
+`docker compose` for an installed app runs without the gateway's environment, which holds the token signing key and would be readable as `${NAME}` from the compose file.
+
+[[src/lifecycle/sandbox.rs#confine_compose_env]] keeps what Docker needs: `PATH`, `HOME`, `DOCKER_*` connection settings, certificates and proxies. Registry sign-ins are in Docker's config file, so private images still pull; a credential helper that reads its key from another variable needs a file instead. A proxy address may hold a password, so a file or setting that refers to one of these is refused ([[src/lifecycle/sandbox.rs#gateway_variable]]), as are settings and secrets named like them ([[src/lifecycle/sandbox.rs#steers_docker_compose]]).
 
 ### Only its own containers
 

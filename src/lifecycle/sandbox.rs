@@ -4,6 +4,7 @@
 //! every app container gets.
 
 use crate::auth::identity;
+use serde_json::Value as Json;
 use std::collections::HashMap;
 use std::process::Stdio;
 use tokio::process::Command;
@@ -191,76 +192,767 @@ pub fn api_at_least(version: &str, major: u32, minor: u32) -> bool {
     found >= (major, minor)
 }
 
-/// A compose file with its `amoeba-net` network (the external network apps
-/// join to be reached by the gateway) pointed at `network` instead, so the
-/// stack shares a network with the gateway only. Unchanged when the file has
-/// no such network.
-pub fn isolate_compose_network(
-    compose: &str,
-    network: &str,
-    egress: bool,
-) -> Result<String, String> {
-    let mut doc: serde_yaml::Value =
-        serde_yaml::from_str(compose).map_err(|e| format!("invalid compose file: {e}"))?;
-    let Some(networks) = doc.get_mut("networks").and_then(|n| n.as_mapping_mut()) else {
-        return Ok(compose.to_string());
-    };
-    let mut changed = false;
-    let mut gateway_key = None;
-    for (key, value) in networks.iter_mut() {
-        let Some(spec) = value.as_mapping_mut() else {
+/// The network every app was on before each got its own; a compose file still
+/// names it to say which services the gateway reaches.
+const GATEWAY_NETWORK: &str = "amoeba-net";
+
+/// Service settings a compose app may use as it likes: they stay inside its
+/// own containers. Anything else is checked one by one or refused, so a
+/// setting Compose adds later is refused until someone has looked at it.
+const COMPOSE_SERVICE_KEYS: &[&str] = &[
+    "attach",
+    "cap_drop",
+    "command",
+    "configs",
+    "container_name",
+    "cpu_count",
+    "cpu_percent",
+    "cpu_period",
+    "cpu_quota",
+    "cpu_shares",
+    "cpus",
+    "cpuset",
+    "depends_on",
+    "dns",
+    "dns_opt",
+    "dns_search",
+    "domainname",
+    "entrypoint",
+    "expose",
+    "extra_hosts",
+    "group_add",
+    "healthcheck",
+    "hostname",
+    "image",
+    "init",
+    "labels",
+    "links",
+    "mac_address",
+    "mem_limit",
+    "mem_reservation",
+    "mem_swappiness",
+    "memswap_limit",
+    "pids_limit",
+    "platform",
+    "ports",
+    "profiles",
+    "pull_policy",
+    "read_only",
+    "restart",
+    "scale",
+    "shm_size",
+    "stdin_open",
+    "stop_grace_period",
+    "stop_signal",
+    "sysctls",
+    "tmpfs",
+    "tty",
+    "ulimits",
+    "umask",
+    "user",
+    "working_dir",
+];
+
+/// What Docker gives every container anyway, so adding it back after
+/// `cap_drop: [ALL]` grants nothing new.
+const DEFAULT_CAPABILITIES: &[&str] = &[
+    "AUDIT_WRITE",
+    "CHOWN",
+    "DAC_OVERRIDE",
+    "FOWNER",
+    "FSETID",
+    "KILL",
+    "MKNOD",
+    "NET_BIND_SERVICE",
+    "NET_RAW",
+    "SETFCAP",
+    "SETGID",
+    "SETPCAP",
+    "SETUID",
+    "SYS_CHROOT",
+];
+
+/// The gateway variables `docker compose` needs to find Docker, sign in to a
+/// private registry (its config is under `DOCKER_CONFIG` or `HOME`) and get
+/// through a proxy. A sandboxed app's compose file sees no other variable of
+/// the gateway, whose environment holds its signing key.
+const DOCKER_CLI_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "XDG_RUNTIME_DIR",
+    "DOCKER_HOST",
+    "DOCKER_CONFIG",
+    "DOCKER_CONTEXT",
+    "DOCKER_CERT_PATH",
+    "DOCKER_TLS",
+    "DOCKER_TLS_VERIFY",
+    "DOCKER_API_VERSION",
+    "DOCKER_DEFAULT_PLATFORM",
+    "SSH_AUTH_SOCK",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "all_proxy",
+];
+
+/// Of the gateway's variables, those `docker compose` needs.
+fn docker_cli_env(
+    vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    vars.filter(|(name, _)| name.to_str().is_some_and(|n| DOCKER_CLI_ENV.contains(&n)))
+        .collect()
+}
+
+/// Runs a sandboxed app's `docker compose` without the gateway's own
+/// variables. Call it after setting the app's, so the app's cannot replace
+/// the ones Docker needs.
+pub fn confine_compose_env(cmd: &mut Command, app_env: HashMap<String, String>) {
+    cmd.env_clear()
+        .envs(app_env)
+        .envs(docker_cli_env(std::env::vars_os()));
+}
+
+/// Whether a setting or secret of this name would change how `docker compose`
+/// itself runs (where Docker is, which files it reads) instead of the app.
+pub fn steers_docker_compose(name: &str) -> bool {
+    DOCKER_CLI_ENV.contains(&name)
+        || ["BUILDKIT_", "BUILDX_", "COMPOSE_", "DOCKER_", "LD_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+/// The gateway variable `text` would read through `$NAME` or `${NAME}`: a
+/// proxy address may hold a password. `PATH` and `HOME` hold nothing. With
+/// `escapes`, `$$` is a plain dollar, as in a compose file.
+pub fn gateway_variable(text: &str, escapes: bool) -> Option<&'static str> {
+    let mut rest = text;
+    while let Some(at) = rest.find('$') {
+        rest = &rest[at + 1..];
+        if escapes && let Some(after) = rest.strip_prefix('$') {
+            rest = after;
             continue;
-        };
-        let external = spec
-            .get("external")
-            .and_then(|e| e.as_bool())
-            .unwrap_or(false);
-        let name = spec
-            .get("name")
-            .and_then(|n| n.as_str())
-            .or(key.as_str())
-            .unwrap_or_default();
-        if external && name == "amoeba-net" {
-            spec.insert("name".into(), network.into());
-            changed = true;
-            gateway_key = key.as_str().map(str::to_string);
+        }
+        let name = rest.trim_start_matches(['{', '(']);
+        let end = name
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(name.len());
+        if let Some(found) = private_gateway_variable(&name[..end]) {
+            return Some(found);
         }
     }
-    if !changed {
-        return Ok(compose.to_string());
+    None
+}
+
+fn private_gateway_variable(name: &str) -> Option<&'static str> {
+    DOCKER_CLI_ENV
+        .iter()
+        .copied()
+        .find(|known| *known == name && !matches!(*known, "PATH" | "HOME"))
+}
+
+/// Reads an app's compose file and refuses what would reach the host, the
+/// gateway or another app. Errors name the service and the setting, never the
+/// value, which may be a secret.
+///
+/// The result is what must be written and run ([`compose_text`]), never the
+/// original text: Docker's YAML reader may see duplicate keys, tags or merges
+/// differently.
+pub fn check_compose(text: &str, app: &str) -> Result<Json, String> {
+    let mut yaml: serde_yaml::Value =
+        serde_yaml::from_str(text).map_err(|e| format!("invalid compose file: {e}"))?;
+    // One pass leaves a merge that came in through another merge.
+    for _ in 0..16 {
+        yaml.apply_merge()
+            .map_err(|e| format!("invalid compose file: {e}"))?;
+        if !has_merge(&yaml) {
+            break;
+        }
     }
-    if egress && let Some(gateway_key) = gateway_key {
-        networks.insert(
-            EGRESS_NETWORK.into(),
-            serde_yaml::from_str(&format!("{{external: true, name: {EGRESS_NETWORK}}}"))
-                .expect("static yaml"),
+    let doc = plain_json(yaml)?;
+    let top = doc
+        .as_object()
+        .ok_or("invalid compose file: it must be a mapping with services")?;
+    for key in top.keys() {
+        let fix = match key.as_str() {
+            "configs" | "name" | "networks" | "services" | "version" | "volumes" => continue,
+            k if k.starts_with("x-") => continue,
+            "include" => "copy its services into this file",
+            "secrets" => {
+                "declare the secret in schema.secrets and pass it to the service with environment"
+            }
+            _ => "remove it",
+        };
+        return Err(format!("compose file: {key} is not allowed; {fix}"));
+    }
+    let volumes = section(&doc, "volumes")?;
+    if app == "amoeba" && volumes.is_some_and(|v| !v.is_empty()) {
+        return Err(
+            "compose file: volumes are not allowed in an app named 'amoeba', whose volumes \
+             would be the gateway's own; rename the app"
+                .into(),
         );
-        // Services on the gateway network also get the egress network.
-        let services = doc
-            .get_mut("services")
-            .and_then(|s| s.as_mapping_mut())
-            .into_iter()
-            .flat_map(|m| m.values_mut());
-        for service in services {
-            let Some(nets) = service.get_mut("networks") else {
-                continue;
-            };
-            if let Some(list) = nets.as_sequence_mut() {
-                if list
-                    .iter()
-                    .any(|n| n.as_str() == Some(gateway_key.as_str()))
-                {
-                    // First, so Compose uses it as the default route.
-                    list.insert(0, EGRESS_NETWORK.into());
+    }
+    for (name, spec) in volumes.into_iter().flatten() {
+        check_compose_volume(name, spec)?;
+    }
+    for (name, spec) in section(&doc, "networks")?.into_iter().flatten() {
+        check_compose_network(name, spec)?;
+    }
+    for (name, spec) in section(&doc, "configs")?.into_iter().flatten() {
+        if let Some(key) = other_key(spec, &["content", "labels"])? {
+            return Err(format!(
+                "compose config '{name}': {key} is not allowed; write the text under content"
+            ));
+        }
+    }
+    let services = section(&doc, "services")?.ok_or("compose file: it has no services")?;
+    for (name, service) in services {
+        check_compose_service(service, &doc)
+            .map_err(|problem| format!("compose service '{name}': {problem}"))?;
+    }
+    if let Some(name) = find_gateway_variable(&doc) {
+        return Err(format!(
+            "compose file: ${name} is not allowed, it is a variable of the gateway; declare a \
+             setting of your own in schema.env (or write $${name} for the container's shell)"
+        ));
+    }
+    Ok(doc)
+}
+
+/// The checked compose file as text. JSON is YAML too, with every string
+/// quoted and no tags or anchors, so it reads the same to every parser.
+pub fn compose_text(doc: &Json) -> String {
+    let mut text = serde_json::to_string_pretty(doc).expect("JSON values always serialise");
+    // YAML counts these as line breaks or refuses them unescaped. In JSON
+    // they can only be inside a string.
+    for c in ['\u{7f}', '\u{85}', '\u{2028}', '\u{2029}', '\u{feff}'] {
+        text = text.replace(c, &format!("\\u{:04x}", c as u32));
+    }
+    text + "\n"
+}
+
+fn has_merge(value: &serde_yaml::Value) -> bool {
+    match value {
+        serde_yaml::Value::Mapping(map) => map.contains_key("<<") || map.values().any(has_merge),
+        serde_yaml::Value::Sequence(list) => list.iter().any(has_merge),
+        serde_yaml::Value::Tagged(tagged) => has_merge(&tagged.value),
+        _ => false,
+    }
+}
+
+/// YAML as JSON, refusing what JSON cannot say exactly.
+fn plain_json(value: serde_yaml::Value) -> Result<Json, String> {
+    use serde_yaml::Value as Yaml;
+    Ok(match value {
+        Yaml::Null => Json::Null,
+        Yaml::Bool(b) => b.into(),
+        Yaml::String(s) => s.into(),
+        Yaml::Number(n) => match serde_json::to_value(&n) {
+            Ok(number @ Json::Number(_)) => number,
+            _ => {
+                return Err("compose file: .inf and .nan are not allowed; write a number".into());
+            }
+        },
+        Yaml::Sequence(list) => list.into_iter().map(plain_json).collect::<Result<_, _>>()?,
+        Yaml::Mapping(map) => {
+            let mut object = serde_json::Map::new();
+            for (key, value) in map {
+                match key {
+                    Yaml::String(key) if key != "<<" => object.insert(key, plain_json(value)?),
+                    Yaml::String(_) => {
+                        return Err(
+                            "compose file: << nests too deep; write the settings out".into()
+                        );
+                    }
+                    _ => {
+                        return Err("compose file: a key is not text; put quotes around it".into());
+                    }
+                };
+            }
+            Json::Object(object)
+        }
+        Yaml::Tagged(tagged) => {
+            return Err(format!(
+                "compose file: the tag {} is not allowed; write the plain value",
+                tagged.tag
+            ));
+        }
+    })
+}
+
+/// A top-level mapping; `None` when absent or empty (`volumes:`).
+fn section<'a>(
+    doc: &'a Json,
+    key: &str,
+) -> Result<Option<&'a serde_json::Map<String, Json>>, String> {
+    match doc.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Object(map)) => Ok(Some(map)),
+        Some(_) => Err(format!("compose file: {key} must be a mapping")),
+    }
+}
+
+/// The first key of `spec` not in `allowed`. An empty value has none.
+fn other_key<'a>(spec: &'a Json, allowed: &[&str]) -> Result<Option<&'a str>, String> {
+    match spec {
+        Json::Null => Ok(None),
+        Json::Object(map) => Ok(map
+            .keys()
+            .map(String::as_str)
+            .find(|k| !allowed.contains(k) && !k.starts_with("x-"))),
+        _ => Err("compose file: a setting that must be a mapping is not one".into()),
+    }
+}
+
+/// `external`, `name` and driver options can turn a named volume into a host
+/// folder, the gateway's state or another app's data.
+fn check_compose_volume(name: &str, spec: &Json) -> Result<(), String> {
+    let refused = match other_key(spec, &["driver", "external", "labels"])? {
+        Some(key) => key,
+        None if !matches!(spec.get("driver"), None | Some(Json::Null))
+            && spec["driver"] != "local" =>
+        {
+            "driver"
+        }
+        None if !matches!(spec.get("external"), None | Some(Json::Bool(false))) => "external",
+        None => return Ok(()),
+    };
+    Err(format!(
+        "compose volume '{name}': {refused} is not allowed; declare a plain named volume \
+         ({name}: {{}})"
+    ))
+}
+
+/// The name Docker would know a network without a project prefix by.
+fn is_gateway_network(key: &str, spec: &Json) -> bool {
+    match spec.get("name") {
+        None => key == GATEWAY_NETWORK,
+        Some(name) => name == GATEWAY_NETWORK,
+    }
+}
+
+fn check_compose_network(name: &str, spec: &Json) -> Result<(), String> {
+    let gateway = is_gateway_network(name, spec);
+    let allowed = [
+        "attachable",
+        "driver",
+        "enable_ipv4",
+        "enable_ipv6",
+        "external",
+        "internal",
+        "labels",
+    ];
+    let refused = match other_key(spec, &allowed)? {
+        Some("name") if gateway => None,
+        other => other,
+    }
+    .or_else(|| {
+        let bridge =
+            matches!(spec.get("driver"), None | Some(Json::Null)) || spec["driver"] == "bridge";
+        (!bridge).then_some("driver")
+    })
+    .or_else(|| {
+        let external = match spec.get("external") {
+            None | Some(Json::Bool(false)) => false,
+            Some(Json::Bool(true)) => !gateway,
+            Some(_) => true,
+        };
+        external.then_some("external")
+    });
+    match refused {
+        Some(key) => Err(format!(
+            "compose network '{name}': {key} is not allowed; use {GATEWAY_NETWORK} \
+             (external: true) to be reached by the gateway, or a plain network of the app's own"
+        )),
+        None => Ok(()),
+    }
+}
+
+fn check_compose_service(service: &Json, doc: &Json) -> Result<(), String> {
+    let settings = service
+        .as_object()
+        .ok_or("it must be a mapping of settings")?;
+    for (key, value) in settings {
+        match key.as_str() {
+            "privileged" if *value == false => {}
+            "privileged" => return Err("privileged is not allowed; remove it".into()),
+            "cap_add" => {
+                let known = value.as_array().is_some_and(|caps| {
+                    caps.iter().all(|cap| {
+                        let cap = cap.as_str().unwrap_or_default().to_ascii_uppercase();
+                        DEFAULT_CAPABILITIES.contains(&cap.strip_prefix("CAP_").unwrap_or(&cap))
+                    })
+                });
+                if !known {
+                    return Err(format!(
+                        "cap_add is not allowed beyond Docker's default capabilities; keep only \
+                         {}",
+                        DEFAULT_CAPABILITIES.join(", ")
+                    ));
                 }
-            } else if let Some(map) = nets.as_mapping_mut()
-                && map.contains_key(gateway_key.as_str())
-            {
-                map.insert(EGRESS_NETWORK.into(), serde_yaml::Value::Null);
+            }
+            "network_mode" | "pid" | "ipc" => {
+                let value = value.as_str().unwrap_or_default();
+                // Another service of this file is checked like this one.
+                let sibling = value
+                    .strip_prefix("service:")
+                    .is_some_and(|other| doc["services"].get(other).is_some());
+                let own = match key.as_str() {
+                    "network_mode" => value == "none",
+                    "ipc" => matches!(value, "none" | "private" | "shareable"),
+                    _ => false,
+                };
+                if !sibling && !own {
+                    return Err(format!(
+                        "{key} is not allowed to leave the app's own containers; remove it, or \
+                         use service:<name> for another service of this file"
+                    ));
+                }
+            }
+            "security_opt" => {
+                let safe = value.as_array().is_some_and(|options| {
+                    options.iter().all(|o| {
+                        matches!(
+                            o.as_str(),
+                            Some(
+                                "no-new-privileges"
+                                    | "no-new-privileges:true"
+                                    | "no-new-privileges=true"
+                            )
+                        )
+                    })
+                });
+                if !safe {
+                    return Err(
+                        "security_opt is not allowed to weaken the container; keep only \
+                         no-new-privileges:true"
+                            .into(),
+                    );
+                }
+            }
+            "volumes" => {
+                let entries = value.as_array().ok_or("volumes must be a list")?;
+                for (i, entry) in entries.iter().enumerate() {
+                    if !is_own_volume(entry, doc) {
+                        return Err(format!(
+                            "volumes entry {} is not allowed; mount only named volumes declared \
+                             under the top-level volumes (data:/path), not host paths, the Docker \
+                             socket or variables",
+                            i + 1
+                        ));
+                    }
+                }
+            }
+            "networks" => check_service_networks(value, doc)?,
+            "environment" => check_environment(value)?,
+            "logging" => {
+                let driver = value.get("driver").unwrap_or(&Json::Null);
+                let local = matches!(driver.as_str(), Some("json-file" | "local" | "none"));
+                if other_key(value, &["driver", "options"])?.is_some()
+                    || !(driver.is_null() || local)
+                {
+                    return Err(
+                        "logging is not allowed to send logs elsewhere; use the driver \
+                                json-file, local or none"
+                            .into(),
+                    );
+                }
+            }
+            "deploy" => check_deploy(value)?,
+            k if COMPOSE_SERVICE_KEYS.contains(&k) || k.starts_with("x-") => {}
+            _ => {
+                let fix = match key.as_str() {
+                    "build" => "build the image first and name it in image",
+                    "env_file" => "list the variables under environment",
+                    "label_file" => "list the labels under labels",
+                    "extends" => "write the settings in this service",
+                    "secrets" => "declare it in schema.secrets and pass it with environment",
+                    "volumes_from" => "mount a named volume in both services",
+                    "devices" | "gpus" | "device_cgroup_rules" => {
+                        "remove it, compose apps get no host devices"
+                    }
+                    "post_start" | "pre_start" | "pre_stop" => {
+                        "run it from the image's own command"
+                    }
+                    _ => "remove it",
+                };
+                return Err(format!("{key} is not allowed; {fix}"));
             }
         }
     }
-    serde_yaml::to_string(&doc).map_err(|e| format!("cannot write the compose file: {e}"))
+    Ok(())
+}
+
+/// Whether a service's volume entry is an anonymous volume, a tmpfs or a named
+/// volume the file declares; everything else is, or may become, a host path.
+fn is_own_volume(entry: &Json, doc: &Json) -> bool {
+    // One letter before a colon is a Windows drive to Compose.
+    let declared =
+        |name: &str| name.len() > 1 && !name.contains('$') && doc["volumes"].get(name).is_some();
+    let target = |path: &str| path.starts_with('/') && !path.contains('$');
+    match entry {
+        Json::String(spec) => {
+            let parts: Vec<&str> = spec.split(':').collect();
+            match parts[..] {
+                [path] => target(path),
+                [name, path] => declared(name) && target(path),
+                [name, path, options] => {
+                    declared(name)
+                        && target(path)
+                        && options
+                            .split(',')
+                            .all(|o| matches!(o, "ro" | "rw" | "z" | "Z" | "nocopy"))
+                }
+                _ => false,
+            }
+        }
+        Json::Object(map) => {
+            let source_ok = match (map.get("type").and_then(Json::as_str), map.get("source")) {
+                (Some("volume" | "tmpfs"), None) => true,
+                (Some("volume"), Some(source)) => source.as_str().is_some_and(declared),
+                _ => false,
+            };
+            let known = ["type", "source", "target", "read_only", "volume", "tmpfs"];
+            source_ok
+                && map.keys().all(|k| known.contains(&k.as_str()))
+                && map.get("target").and_then(Json::as_str).is_some_and(target)
+        }
+        _ => false,
+    }
+}
+
+fn check_service_networks(value: &Json, doc: &Json) -> Result<(), String> {
+    let names: Vec<&str> = match value {
+        Json::Null => vec![],
+        Json::Array(list) => list
+            .iter()
+            .map(|n| n.as_str().ok_or("networks must be a list of names"))
+            .collect::<Result<_, _>>()?,
+        Json::Object(map) => {
+            let allowed = [
+                "aliases",
+                "gw_priority",
+                "ipv4_address",
+                "ipv6_address",
+                "mac_address",
+                "priority",
+            ];
+            for (name, spec) in map {
+                if let Some(key) = other_key(spec, &allowed)? {
+                    return Err(format!("networks.{name}.{key} is not allowed; remove it"));
+                }
+            }
+            map.keys().map(String::as_str).collect()
+        }
+        _ => return Err("networks must be a list of names".into()),
+    };
+    match names
+        .iter()
+        .find(|n| **n != "default" && doc["networks"].get(**n).is_none())
+    {
+        Some(_) => Err(
+            "networks names a network this file does not declare; add it under the \
+                        top-level networks"
+                .into(),
+        ),
+        None => Ok(()),
+    }
+}
+
+/// A variable listed without a value is copied from the environment of
+/// `docker compose`, so its name must be plain and not one of the gateway's.
+fn check_environment(value: &Json) -> Result<(), String> {
+    let names: Vec<&str> = match value {
+        Json::Array(list) => list
+            .iter()
+            .map(|item| item.as_str().ok_or("environment must list NAME=value"))
+            .collect::<Result<_, _>>()?,
+        Json::Object(map) => map
+            .iter()
+            .filter(|(_, v)| v.is_null())
+            .map(|(k, _)| k.as_str())
+            .collect(),
+        Json::Null => vec![],
+        _ => return Err("environment must be a list or a mapping".into()),
+    };
+    for item in names {
+        let name = item.split('=').next().unwrap_or_default();
+        if name.contains('$') {
+            return Err(
+                "environment is not allowed to take a variable's name from another variable; \
+                 write the name"
+                    .into(),
+            );
+        }
+        if !item.contains('=')
+            && let Some(name) = private_gateway_variable(name)
+        {
+            return Err(format!(
+                "environment is not allowed to copy {name} from the gateway; give it a value, \
+                 e.g. {name}=${{APP_{name}}} with APP_{name} in schema.env"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_deploy(value: &Json) -> Result<(), String> {
+    let allowed = [
+        "endpoint_mode",
+        "labels",
+        "mode",
+        "placement",
+        "replicas",
+        "resources",
+        "restart_policy",
+        "rollback_config",
+        "update_config",
+    ];
+    let refused = |key: &str| format!("deploy: {key} is not allowed; remove it");
+    if let Some(key) = other_key(value, &allowed)? {
+        return Err(refused(key));
+    }
+    let resources = value.get("resources").unwrap_or(&Json::Null);
+    if let Some(key) = other_key(resources, &["limits", "reservations"])? {
+        return Err(refused(key));
+    }
+    for part in ["limits", "reservations"] {
+        let limits = resources.get(part).unwrap_or(&Json::Null);
+        if let Some(key) = other_key(limits, &["cpus", "memory", "pids"])? {
+            return Err(refused(key));
+        }
+    }
+    Ok(())
+}
+
+fn find_gateway_variable(value: &Json) -> Option<&'static str> {
+    match value {
+        Json::String(text) => gateway_variable(text, true),
+        Json::Array(list) => list.iter().find_map(find_gateway_variable),
+        Json::Object(map) => map.values().find_map(find_gateway_variable),
+        _ => None,
+    }
+}
+
+/// The names Docker gives a stack's own volumes and networks,
+/// `<project>_<key>`. Two apps can arrive at the same one (`a` with `b_c`,
+/// `a_b` with `c`) and would then share it.
+pub fn stack_resource_names(doc: &Json, app: &str) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::from([format!("network {app}_default")]);
+    for (kind, section) in [("volume", "volumes"), ("network", "networks")] {
+        for (key, spec) in doc[section].as_object().into_iter().flatten() {
+            if spec.get("external") != Some(&Json::Bool(true)) {
+                names.insert(format!("{kind} {app}_{key}"));
+            }
+        }
+    }
+    names
+}
+
+/// Puts a checked compose file on `network`, which only the app and the
+/// gateway share: its `amoeba-net` becomes that network, and `primary` (the
+/// service the gateway calls) and every service with no networks of its own
+/// join it. With `egress` those also join the egress network; without it, the
+/// stack's own networks are made internal, or they would be a way out.
+pub fn isolate_compose_network(doc: &mut Json, network: &str, primary: &str, egress: bool) {
+    let Some(top) = doc.as_object_mut() else {
+        return;
+    };
+    let mut networks = match top.remove("networks") {
+        Some(Json::Object(map)) => map,
+        _ => Default::default(),
+    };
+    let external = |name: &str| serde_json::json!({"external": true, "name": name});
+    let mut gateway_keys: Vec<String> = networks
+        .iter()
+        .filter(|(key, spec)| is_gateway_network(key, spec))
+        .map(|(key, _)| key.clone())
+        .collect();
+    if gateway_keys.is_empty() {
+        gateway_keys.push(GATEWAY_NETWORK.to_string());
+    }
+    for key in &gateway_keys {
+        networks.insert(key.clone(), external(network));
+    }
+    if egress {
+        networks.insert(EGRESS_NETWORK.into(), external(EGRESS_NETWORK));
+    }
+
+    if let Some(services) = top.get_mut("services").and_then(Json::as_object_mut) {
+        // A primary service that is not in the file: reach them all.
+        let all = !services.contains_key(primary);
+        for (name, service) in services.iter_mut() {
+            let Some(service) = service.as_object_mut() else {
+                continue;
+            };
+            if service.contains_key("network_mode") {
+                continue;
+            }
+            let nets = service.entry("networks").or_insert(Json::Null);
+            let empty = match nets {
+                Json::Array(list) => list.is_empty(),
+                Json::Object(map) => map.is_empty(),
+                _ => true,
+            };
+            if empty {
+                *nets = Json::Array(vec![]);
+            }
+            match nets {
+                Json::Array(list) => {
+                    if list.iter().any(|n| n == "default") {
+                        networks.entry("default").or_insert(Json::Null);
+                    }
+                    let joined = list
+                        .iter()
+                        .any(|n| gateway_keys.iter().any(|key| n == key.as_str()));
+                    if !joined && (empty || all || name == primary) {
+                        list.push(gateway_keys[0].as_str().into());
+                    } else if !joined {
+                        continue;
+                    }
+                    if egress {
+                        // First, so Compose uses it as the default route.
+                        list.insert(0, EGRESS_NETWORK.into());
+                    }
+                }
+                Json::Object(map) => {
+                    if map.contains_key("default") {
+                        networks.entry("default").or_insert(Json::Null);
+                    }
+                    let joined = gateway_keys.iter().any(|key| map.contains_key(key));
+                    if !joined && (all || name == primary) {
+                        map.insert(gateway_keys[0].clone(), Json::Null);
+                    } else if !joined {
+                        continue;
+                    }
+                    if egress {
+                        map.insert(EGRESS_NETWORK.into(), Json::Null);
+                    }
+                }
+                _ => unreachable!("made a list above"),
+            }
+        }
+    }
+
+    if !egress {
+        for spec in networks.values_mut() {
+            if spec.get("external") == Some(&Json::Bool(true)) {
+                continue;
+            }
+            if !spec.is_object() {
+                *spec = serde_json::json!({});
+            }
+            spec["internal"] = true.into();
+        }
+    }
+    top.insert("networks".into(), Json::Object(networks));
 }
 
 /// Where sandboxed apps with `egress` get outbound access. The gateway never
@@ -432,29 +1124,331 @@ mod tests {
         assert_eq!(primary_network(None, "amoeba-net", true), "amoeba-net");
     }
 
+    fn isolated(compose: &str, egress: bool) -> Json {
+        let mut doc = check_compose(compose, "web").unwrap();
+        isolate_compose_network(&mut doc, "amoeba-app-web", "web", egress);
+        doc
+    }
+
     // @lat: [[gateway#Gateway is the only way in#Compose apps get their own network]]
     #[test]
     fn compose_apps_are_moved_off_the_shared_network() {
         let compose = "services:\n  web:\n    image: x\n    networks: [amoeba-net]\nnetworks:\n  amoeba-net:\n    external: true\n";
-        let isolated = isolate_compose_network(compose, "amoeba-app-web", false).unwrap();
-        let doc: serde_yaml::Value = serde_yaml::from_str(&isolated).unwrap();
+        let doc = isolated(compose, false);
         assert_eq!(doc["networks"]["amoeba-net"]["name"], "amoeba-app-web");
         assert_eq!(doc["networks"]["amoeba-net"]["external"], true);
         assert_eq!(doc["services"]["web"]["networks"][0], "amoeba-net");
 
-        // A stack's own networks are left alone.
-        let own = "services: {}\nnetworks:\n  backend: {}\n";
-        assert_eq!(
-            isolate_compose_network(own, "amoeba-app-web", false).unwrap(),
-            own
-        );
-
         // With egress, services also join the shared egress network.
-        let online = isolate_compose_network(compose, "amoeba-app-web", true).unwrap();
-        let doc: serde_yaml::Value = serde_yaml::from_str(&online).unwrap();
+        let doc = isolated(compose, true);
         assert_eq!(doc["networks"][EGRESS_NETWORK]["name"], EGRESS_NETWORK);
         assert_eq!(doc["services"]["web"]["networks"][0], EGRESS_NETWORK);
         assert_eq!(doc["services"]["web"]["networks"][1], "amoeba-net");
+    }
+
+    #[test]
+    fn a_compose_app_that_names_no_network_still_gets_its_own() {
+        let compose = "services:\n  web: {image: x}\n  worker: {image: x}\n";
+        let doc = isolated(compose, false);
+        let own = serde_json::json!({"amoeba-net": {"external": true, "name": "amoeba-app-web"}});
+        assert_eq!(doc["networks"], own, "and nothing else, so no way out");
+        for service in ["web", "worker"] {
+            let nets = &doc["services"][service]["networks"];
+            assert_eq!(*nets, serde_json::json!(["amoeba-net"]));
+        }
+        let doc = isolated(compose, true);
+        let nets = &doc["services"]["web"]["networks"];
+        assert_eq!(*nets, serde_json::json!([EGRESS_NETWORK, "amoeba-net"]));
+        assert_eq!(doc["networks"][EGRESS_NETWORK]["external"], true);
+    }
+
+    #[test]
+    fn a_stacks_own_network_is_no_way_out_without_egress() {
+        let compose = "services:\n  web: {image: x, networks: [back, default]}\n  db: {image: x, networks: {back: {}}}\nnetworks:\n  back:\n";
+        let doc = isolated(compose, false);
+        assert_eq!(doc["networks"]["back"]["internal"], true);
+        // Compose would make `default` by itself, with a way out.
+        assert_eq!(doc["networks"]["default"]["internal"], true);
+        // The gateway reaches the primary service, and only that one.
+        let web = &doc["services"]["web"]["networks"];
+        assert_eq!(*web, serde_json::json!(["back", "default", "amoeba-net"]));
+        assert_eq!(
+            doc["services"]["db"]["networks"],
+            serde_json::json!({"back": {}})
+        );
+
+        // An app that asked for egress keeps its networks as written.
+        let doc = isolated(compose, true);
+        assert!(doc["networks"]["back"].get("internal").is_none());
+        let db = &doc["services"]["db"]["networks"];
+        assert_eq!(*db, serde_json::json!({"back": {}}));
+    }
+
+    #[test]
+    fn a_default_network_pointed_at_the_shared_one_is_moved_too() {
+        let compose = "services:\n  web: {image: x}\nnetworks:\n  default: {name: amoeba-net, external: true}\n";
+        let doc = isolated(compose, false);
+        assert_eq!(doc["networks"]["default"]["name"], "amoeba-app-web");
+        assert_eq!(doc["services"]["web"]["networks"][0], "default");
+        assert_eq!(doc["networks"].as_object().unwrap().len(), 1);
+    }
+
+    /// A compose file whose only service, `web`, has `setting`, with `top`
+    /// after it.
+    fn stack(setting: &str, top: &str) -> String {
+        format!("services:\n  web:\n    image: nginx:1.27-alpine\n    {setting}\n{top}")
+    }
+
+    fn compose_error(text: &str) -> String {
+        check_compose(text, "pwn-test").expect_err(text)
+    }
+
+    /// One test per setting: each file is refused, and the error names the
+    /// place and the setting.
+    macro_rules! compose_refuses {
+        ($($name:ident: $text:expr => $want:expr;)*) => {
+            mod compose_refuses {
+                use super::{compose_error, stack};
+                $(#[test]
+                fn $name() {
+                    let error = compose_error(&$text);
+                    assert!(error.contains($want), "{error}");
+                    // Something to do about it, after the setting.
+                    assert!(error.contains(';') || error.starts_with("invalid"), "{error}");
+                })*
+            }
+        };
+    }
+
+    compose_refuses! {
+        // Asked for in the report.
+        privileged: stack("privileged: true", "") => "compose service 'web': privileged is not allowed";
+        privileged_as_text: stack("privileged: \"yes\"", "") => "'web': privileged";
+        privileged_from_a_variable: stack("privileged: ${P}", "") => "'web': privileged";
+        cap_add_all: stack("cap_add: [ALL]", "") => "'web': cap_add";
+        cap_add_sys_admin: stack("cap_add: [SYS_ADMIN]", "") => "'web': cap_add";
+        cap_add_with_prefix_and_case: stack("cap_add: [cap_sys_ptrace]", "") => "'web': cap_add";
+        cap_add_from_a_variable: stack("cap_add: [\"${C}\"]", "") => "'web': cap_add";
+        host_root: stack("volumes: [\"/:/host\"]", "") => "'web': volumes entry 1";
+        docker_socket: stack("volumes: [\"/var/run/docker.sock:/var/run/docker.sock\"]", "") => "'web': volumes entry 1";
+        host_path_after_a_good_volume: stack("volumes: [\"data:/data\", \"./x:/x\"]", "volumes: {data: {}}\n") => "'web': volumes entry 2";
+        host_path_in_home: stack("volumes: [\"~/.ssh:/x\"]", "") => "'web': volumes";
+        host_path_long_form: stack("volumes: [{type: bind, source: /, target: /host}]", "") => "'web': volumes";
+        host_path_as_volume_source: stack("volumes: [{type: volume, source: /etc, target: /x}]", "") => "'web': volumes";
+        named_pipe: stack("volumes: [{type: npipe, source: x, target: /x}]", "") => "'web': volumes";
+        windows_drive: stack("volumes: [\"c:/host:/x\"]", "volumes: {c: {}}\n") => "'web': volumes";
+        volume_from_a_variable: stack("volumes: [\"${V}:/x\"]", "") => "'web': volumes";
+        network_mode_host: stack("network_mode: host", "") => "'web': network_mode";
+        pid_host: stack("pid: host", "") => "'web': pid";
+        ipc_host: stack("ipc: host", "") => "'web': ipc";
+        devices: stack("devices: [/dev/kmsg]", "") => "'web': devices";
+        seccomp_unconfined: stack("security_opt: [\"seccomp=unconfined\"]", "") => "'web': security_opt";
+        apparmor_unconfined: stack("security_opt: [\"apparmor:unconfined\"]", "") => "'web': security_opt";
+
+        // Other settings with the same effect.
+        include: stack("init: true", "include: [other.yaml]\n") => "include is not allowed";
+        extends: stack("extends: {file: other.yaml, service: x}", "") => "'web': extends";
+        network_of_a_container: stack("network_mode: \"container:amoeba\"", "") => "'web': network_mode";
+        network_mode_bridge: stack("network_mode: bridge", "") => "'web': network_mode";
+        network_of_an_unknown_service: stack("network_mode: \"service:other\"", "") => "'web': network_mode";
+        pid_of_a_container: stack("pid: \"container:amoeba\"", "") => "'web': pid";
+        ipc_of_a_container: stack("ipc: \"container:amoeba\"", "") => "'web': ipc";
+        volumes_from: stack("volumes_from: [\"container:amoeba\"]", "") => "'web': volumes_from";
+        volume_external: stack("init: true", "volumes: {data: {external: true}}\n") => "compose volume 'data': external";
+        volume_name: stack("init: true", "volumes: {data: {name: amoeba_amoeba-data}}\n") => "compose volume 'data': name";
+        volume_driver: stack("init: true", "volumes: {data: {driver: nfs}}\n") => "compose volume 'data': driver";
+        volume_driver_opts: stack("init: true", "volumes: {data: {driver_opts: {type: none, o: bind, device: /}}}\n") => "compose volume 'data': driver_opts";
+        network_of_another_app: stack("init: true", "networks: {other: {external: true, name: amoeba-app-notes}}\n") => "compose network 'other': name";
+        network_external: stack("init: true", "networks: {amoeba-app-notes: {external: true}}\n") => "compose network 'amoeba-app-notes': external";
+        network_external_old_form: stack("init: true", "networks: {x: {external: {name: amoeba-app-notes}}}\n") => "compose network 'x': external";
+        network_driver: stack("init: true", "networks: {lan: {driver: macvlan}}\n") => "compose network 'lan': driver";
+        network_driver_opts: stack("init: true", "networks: {lan: {driver_opts: {parent: eth0}}}\n") => "compose network 'lan': driver_opts";
+        network_address_range: stack("init: true", "networks: {lan: {ipam: {config: [{subnet: 10.0.0.0/8}]}}}\n") => "compose network 'lan': ipam";
+        network_endpoint_options: stack("networks: {lan: {driver_opts: {x: y}}}", "networks: {lan: {}}\n") => "'web': networks.lan.driver_opts";
+        undeclared_network: stack("networks: [\"${N}\"]", "") => "'web': networks";
+        env_file: stack("env_file: /etc/amoeba/.env", "") => "'web': env_file";
+        label_file: stack("label_file: /etc/amoeba/.env", "") => "'web': label_file";
+        build: stack("build: /etc/amoeba", "") => "'web': build";
+        config_from_a_file: stack("configs: [c]", "configs: {c: {file: /etc/amoeba/users.json}}\n") => "compose config 'c': file";
+        config_from_a_variable: stack("configs: [c]", "configs: {c: {environment: HTTPS_PROXY}}\n") => "compose config 'c': environment";
+        secrets_from_a_file: stack("init: true", "secrets: {s: {file: /etc/amoeba/users.json}}\n") => "secrets is not allowed";
+        secrets_of_a_service: stack("secrets: [s]", "") => "'web': secrets";
+        credential_spec: stack("credential_spec: {file: x.json}", "") => "'web': credential_spec";
+        use_api_socket: stack("use_api_socket: true", "") => "'web': use_api_socket";
+        provider: stack("provider: {type: x}", "") => "'web': provider";
+        post_start: stack("post_start: [{command: id, privileged: true}]", "") => "'web': post_start";
+        pre_start: stack("pre_start: [{command: id}]", "") => "'web': pre_start";
+        pre_stop: stack("pre_stop: [{command: id}]", "") => "'web': pre_stop";
+        gpus: stack("gpus: all", "") => "'web': gpus";
+        deploy_devices: stack("deploy: {resources: {reservations: {devices: [{capabilities: [gpu]}]}}}", "") => "'web': deploy: devices";
+        runtime: stack("runtime: nvidia", "") => "'web': runtime";
+        uts_host: stack("uts: host", "") => "'web': uts";
+        userns_host: stack("userns_mode: host", "") => "'web': userns_mode";
+        cgroup_host: stack("cgroup: host", "") => "'web': cgroup";
+        cgroup_parent: stack("cgroup_parent: /", "") => "'web': cgroup_parent";
+        device_cgroup_rules: stack("device_cgroup_rules: [\"a *:* rwm\"]", "") => "'web': device_cgroup_rules";
+        log_driver: stack("logging: {driver: syslog, options: {syslog-address: \"tcp://x\"}}", "") => "'web': logging";
+        setting_nobody_has_looked_at: stack("brand_new: 1", "") => "'web': brand_new is not allowed; remove it";
+        top_level_nobody_has_looked_at: stack("init: true", "jobs: {}\n") => "compose file: jobs is not allowed";
+
+        // The gateway's variables `docker compose` keeps.
+        proxy_password: stack("command: \"echo ${HTTPS_PROXY}\"", "") => "$HTTPS_PROXY is not allowed";
+        proxy_password_as_a_default: stack("command: \"echo ${A:-$https_proxy}\"", "") => "$https_proxy is not allowed";
+        proxy_copied_by_list: stack("environment: [HTTPS_PROXY]", "") => "'web': environment";
+        proxy_copied_by_mapping: stack("environment: {HTTPS_PROXY: }", "") => "'web': environment";
+        variable_named_by_a_variable: stack("environment: [\"${N:-a=b}\"]", "") => "'web': environment";
+
+        // Files Docker could read differently from this check.
+        duplicate_setting: stack("init: true\n    init: false", "") => "invalid compose file";
+        duplicate_service: "services:\n  web: {image: a}\n  web: {image: a, privileged: true}\n" => "invalid compose file";
+        two_documents: "services: {web: {image: a}}\n---\nservices: {web: {image: a, privileged: true}}\n" => "invalid compose file";
+        tag_reset: stack("privileged: !reset false", "") => "tag !reset is not allowed";
+        tag_override: stack("ports: !override [\"80\"]", "") => "tag !override is not allowed";
+        key_that_is_not_text: stack("environment: {1: a}", "") => "key is not text";
+        merged_setting: "x-a: &a {privileged: true}\nservices:\n  web: {<<: *a, image: a}\n" => "'web': privileged";
+        merge_through_a_merge: "x-a: &a {privileged: true}\nx-b: &b {<<: *a}\nservices:\n  web: {<<: [*b], image: a}\n" => "'web': privileged";
+    }
+
+    // @lat: [[gateway#Sandbox#Compose files that would reach the host]]
+    #[test]
+    fn compose_files_that_would_reach_the_host_are_refused() {
+        // The report's own list, each with an address of the fix.
+        for (setting, name) in [
+            ("privileged: true", "privileged"),
+            ("cap_add: [SYS_ADMIN]", "cap_add"),
+            ("volumes: [\"/:/host\"]", "volumes"),
+            ("volumes: [\"/var/run/docker.sock:/s\"]", "volumes"),
+            ("network_mode: host", "network_mode"),
+            ("pid: host", "pid"),
+            ("ipc: host", "ipc"),
+            ("devices: [/dev/kmsg]", "devices"),
+            ("security_opt: [seccomp=unconfined]", "security_opt"),
+        ] {
+            let error = compose_error(&stack(setting, ""));
+            let start = format!("compose service 'web': {name}");
+            assert!(error.starts_with(&start), "{error}");
+        }
+
+        // What an ordinary stack uses passes, and what is written is what was
+        // checked: plain JSON, with merges done.
+        let ordinary = r#"
+x-common: &common
+  restart: unless-stopped
+  logging: {driver: json-file, options: {max-size: 10m}}
+services:
+  web:
+    <<: *common
+    image: ${IMAGE:-nginx:1.27-alpine}
+    privileged: false
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE, CAP_CHOWN, setuid]
+    security_opt: ["no-new-privileges:true"]
+    command: sh -c 'echo $$HTTPS_PROXY $HOME'
+    environment: [TOKEN, "MESSAGE=${MESSAGE}"]
+    depends_on: {db: {condition: service_healthy}}
+    networks: [amoeba-net, back]
+    configs: [{source: conf, target: /etc/app.conf}]
+    ports: ["8080"]
+    deploy: {resources: {limits: {cpus: "1", memory: 512M}}}
+  db:
+    <<: *common
+    image: postgres:17
+    environment: {POSTGRES_PASSWORD: , TZ: UTC}
+    volumes:
+      - data:/var/lib/postgresql/data
+      - /scratch
+      - data:/ro:ro
+      - {type: volume, source: data, target: /again}
+      - {type: tmpfs, target: /fast}
+    networks: {back: {aliases: [database]}}
+    shm_size: 128m
+  side: {image: a, network_mode: "service:web", pid: "service:web", ipc: private}
+networks:
+  amoeba-net: {external: true}
+  back: {driver: bridge}
+volumes:
+  data:
+configs:
+  conf: {content: "key=${MESSAGE}"}
+"#;
+        let doc = check_compose(ordinary, "shop").unwrap();
+        assert_eq!(doc["services"]["db"]["restart"], "unless-stopped");
+        let text = compose_text(&doc);
+        assert_eq!(serde_json::from_str::<Json>(&text).unwrap(), doc);
+        assert!(!text.contains("<<"), "{text}");
+    }
+
+    #[test]
+    fn written_compose_file_reads_the_same_to_every_parser() {
+        let odd = "services:\n  web:\n    image: a\n    labels: {a: \"yes\", b: \"0o17\", c: \"1:30\", d: \"x\\u2028y\\u0085z\"}\n";
+        let doc = check_compose(odd, "web").unwrap();
+        let text = compose_text(&doc);
+        assert!(text.is_ascii(), "{text}");
+        assert!(text.contains(r#""a": "yes""#) && text.contains(r"x\u2028y\u0085z"));
+        assert_eq!(serde_json::from_str::<Json>(&text).unwrap(), doc);
+        assert_eq!(serde_yaml::from_str::<Json>(&text).unwrap(), doc);
+    }
+
+    #[test]
+    fn compose_errors_never_repeat_a_value() {
+        for setting in [
+            "privileged: hunter2",
+            "cap_add: [hunter2]",
+            "volumes: [\"/hunter2:/x\"]",
+            "network_mode: hunter2",
+            "security_opt: [hunter2]",
+            "networks: [hunter2]",
+            "logging: {driver: hunter2}",
+            "env_file: hunter2",
+            "environment: [\"HTTPS_PROXY\", \"PASSWORD=hunter2\"]",
+            "command: hunter2 $HTTPS_PROXY",
+        ] {
+            let error = compose_error(&stack(setting, ""));
+            assert!(!error.contains("hunter2"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_app_named_like_the_gateway_gets_none_of_its_volumes() {
+        let text = stack("init: true", "volumes: {amoeba-data: {}}\n");
+        assert!(
+            check_compose(&text, "amoeba")
+                .unwrap_err()
+                .contains("volumes")
+        );
+        assert!(check_compose(&text, "other").is_ok());
+        assert!(check_compose(&stack("init: true", ""), "amoeba").is_ok());
+    }
+
+    #[test]
+    fn docker_compose_keeps_only_the_variables_it_needs() {
+        let vars = [
+            ("PATH", "/bin"),
+            ("HOME", "/root"),
+            ("DOCKER_HOST", "tcp://socket-proxy:2375"),
+            ("DOCKER_CONFIG", "/etc/docker-login"),
+            ("HTTPS_PROXY", "http://proxy"),
+            ("no_proxy", "localhost"),
+            ("AMOEBA_LOCAL_JWT_SECRET", "s"),
+            ("AMOEBA_AGE_SECRET_KEY", "s"),
+            ("COMPOSE_FILE", "/x"),
+            ("LD_PRELOAD", "/x"),
+        ];
+        let kept: Vec<String> = docker_cli_env(vars.iter().map(|(k, v)| (k.into(), v.into())))
+            .into_iter()
+            .map(|(k, _)| k.into_string().unwrap())
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                "PATH",
+                "HOME",
+                "DOCKER_HOST",
+                "DOCKER_CONFIG",
+                "HTTPS_PROXY",
+                "no_proxy"
+            ]
+        );
     }
 
     #[test]

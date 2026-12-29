@@ -87,3 +87,13 @@ Someone leaves and their account at the company's identity provider is disabled,
 **Stopped by:** [[users#People who left]] asks the identity provider every `leaver_check_minutes` (15) whether the people who sign in with it are still active. When it refuses someone, their console, personal, delegated and OAuth tokens and AI app connections end at once, without an admin. An admin can do the same by hand ([[users#Disabling a user]]). The nightly e2e replays this with a real Keycloak ([[e2e#Someone who leaves]]).
 
 **Left open:** the time until the next check, plus about a minute, longer with hundreds of people ([[users#People who left]]). A WebSocket already open. Local users, people whose provider gave no refresh token (the log names them) and the last admin are not cut off. A leaver's service tokens and deployed apps keep running, and in JWKS mode the provider's own tokens last until they expire.
+
+## Host takeover through an installed stack
+
+Someone allowed to deploy apps, or an agent acting for them, installs a stack whose compose file asks Docker for the host: a privileged container, the host's disk, or the Docker socket.
+
+**Seen in:** a report on Amoeba itself, GHSA-44wr-g2jj-qf5j (versions up to 0.2.2): the `deployer` role was enough to run a privileged container. The Docker API gives root on the host to anyone who can choose a container's settings.
+
+**Stopped by:** [[gateway#Sandbox#Compose files that would reach the host]] refuses such a file with 400 before anything is written, and [[gateway#Sandbox#Compose apps never see the gateway's variables]] keeps the gateway's keys from the ones it accepts.
+
+**Left open:** stacks installed before the check, until they are uninstalled and installed again, and stacks an admin writes by hand into `services.json`. Compose apps run as the user their image chooses, and may publish ports on the host.

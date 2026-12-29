@@ -108,10 +108,31 @@ The container also gets the env var `PORT` set to `placement.port`, so apps that
 | Field | Type | Meaning |
 |---|---|---|
 | `type` | `compose` | |
-| `compose_file` | string | Path of the compose file inside the package, e.g. `compose.yaml`. Its services must join the external network `amoeba-net`. |
+| `compose_file` | string | Path of the compose file inside the package, e.g. `compose.yaml`. Amoeba checks it at install, see [below](#what-a-compose-file-may-not-do). |
 | `primary_service` | string | The compose service Amoeba routes to. Defaults to `name`. |
 
-Environment values from `schema.env` are available to the compose file as `${KEY}`.
+Environment values from `schema.env` are available to the compose file as `${KEY}`, and secrets under a service's `environment` by name (`- KEY`). No other variable of the gateway is.
+
+#### What a compose file may not do
+
+Whoever may deploy an app must not get the Docker host with it, so an install is refused (400) when the compose file reaches outside the app's own containers. The error names the service, the setting and what to write instead. `amoeba-admin check-app` reports the same.
+
+| Refused | Use instead |
+|---|---|
+| `privileged`, `devices`, `gpus`, `runtime`, `use_api_socket`, `provider` | Nothing: compose apps get no host devices or Docker access. |
+| `cap_add` beyond Docker's default capabilities | `CHOWN`, `NET_BIND_SERVICE`, `SETUID` and the other defaults, after `cap_drop: [ALL]`. |
+| `security_opt` other than `no-new-privileges:true` | Leave Docker's seccomp and AppArmor profiles on. |
+| Host paths and the Docker socket in `volumes`, `volumes_from` | A named volume declared as `data: {}`, without `external`, `name`, `driver_opts` or another driver. |
+| `network_mode`, `pid` and `ipc` of the host or another container; `uts`, `userns_mode`, `cgroup`, `cgroup_parent` | `service:<name>` for another service of the same file. |
+| Networks with `external`, `name`, `ipam`, `driver_opts` or a driver other than `bridge` | `amoeba-net` (`external: true`), and plain networks between the app's own services. |
+| `build`, `env_file`, `label_file`, `extends`, `include`, `secrets`, `configs` other than `content` | A published image, `environment`, `schema.secrets`, and one complete file. |
+| `post_start`, `pre_start`, `pre_stop`, a `logging` driver other than `json-file`, `local` or `none` | The image's own command. |
+| `${VAR}` in any setting above | The value itself. Variables are fine in `image`, `command`, `environment` and the like. |
+| YAML tags (`!reset`, `!override`), duplicate keys, more than one document | Plain YAML. Anchors and `<<` work. |
+
+A setting not known to Amoeba is refused too. In `schema`, a compose app cannot use names Docker reads itself, such as `PATH`, `HTTPS_PROXY`, `DOCKER_*` and `COMPOSE_*`, and its `env` values are one line each.
+
+Amoeba stores the checked file, not the original, and uses nothing else from the package beside it: a `.env` or override file is ignored. Apps installed before this check keep running as they are. To apply it, uninstall the app and install it again: installing over a running stack starts its existing containers.
 
 ## `placement`
 
@@ -271,7 +292,7 @@ sandbox:
 
 Amoeba gives each network a small address range of its own from `10.213.0.0/16`: a /28 for a single container, a /26 for a compose app. That fits thousands of apps per host, with no change to Docker's settings. If that range is already in use on your network (a VPN, say), set `AMOEBA_APP_SUBNET_POOL` on the gateway to another one, such as `10.250.0.0/16`. Networks made before this keep the range Docker gave them.
 
-Compose apps' `amoeba-net` network is renamed to it at install. On a Mac with Apple containers, each app gets a host-only network. Services written by hand into `services.json`, and apps installed before this, keep the shared network and no sandbox until reinstalled.
+Compose apps' `amoeba-net` network is renamed to it at install, and the primary service and every service that names no network join it. Without `egress`, the stack's own networks are internal too, so its services reach each other but not the internet. On a Mac with Apple containers, each app gets a host-only network. Services written by hand into `services.json`, and apps installed before this, keep the shared network and no sandbox until reinstalled.
 
 ## `files`
 

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Security
+
+- **Compose apps can no longer reach the Docker host.** An install, by an admin or a `deployer`, is refused with 400 when the compose file asks for `privileged`, extra capabilities, host paths, the Docker socket, host namespaces, devices or a weaker security profile, or gets there another way: `include`, `extends`, volumes and networks of other apps, files or variables of the gateway, `${VAR}` in a checked setting, YAML tags. The error names the service, the setting and the fix, and `check-app` reports it too. The list is in `docs/manifest.md`.
+- **Every compose app gets its own network**, also when its file names none. Without `sandbox.egress` its other networks are internal, so they are no way to the internet.
+- **`docker compose` for installed apps no longer sees the gateway's environment**, only what Docker needs (`PATH`, `HOME`, `DOCKER_*`, proxies) and the app's own settings and secrets. Private registries work as before when the sign-in is in Docker's config file.
+- **Before upgrading:** apps already installed are not checked again and keep running. Look through `stacks/*/compose.yaml` for the settings above, then uninstall and reinstall those apps. Compose apps that need the internet must set `sandbox: {egress: true}`.
+
 ### Docs
 
 - **A short README.** It now leads with what Amoeba gives a company (a safe skill library, one controlled door for SaaS and internal APIs, keys in one place, scale to zero, AI deploys, safe database access, protection against agent attacks, one sign-in, audit, easy installs), then the quick start. The reference sections moved unchanged to pages in `docs/`: install, why Amoeba, status, architecture, sign-in and users, app packages, database, skills and end-to-end tests. `docs/skills.md` adds why the library is safe and how Git imports work.

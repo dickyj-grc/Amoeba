@@ -248,6 +248,10 @@ fn build_one(
             )
         }
     };
+    let driver = match svc.sandbox {
+        Some(_) => driver.confined(),
+        None => driver,
+    };
     // A sandboxed app's compose file was pointed at its own network at install.
     let isolated = svc
         .sandbox
