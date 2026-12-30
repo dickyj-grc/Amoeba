@@ -228,6 +228,7 @@ pub async fn issue_mcp_token(
         .roles_for(&claims.roles)
         .map_err(|e| (StatusCode::FORBIDDEN, e))?;
     let label: String = body.label.trim().chars().take(80).collect();
+    refuse_if_ended_on_the_server(&state, &claims)?;
 
     let (token, issued) = state
         .jwt_engine
@@ -263,6 +264,31 @@ pub async fn issue_mcp_token(
         label,
         expires_at,
     }))
+}
+
+/// `amoeba-admin` may have ended the caller's tokens a moment ago, and the
+/// gateway not have noticed: a personal token made now would outlive that.
+fn refuse_if_ended_on_the_server(
+    state: &AppState,
+    claims: &Claims,
+) -> Result<(), (StatusCode, String)> {
+    if state.users_live_elsewhere() {
+        return Ok(());
+    }
+    let store = UserStore::load(&state.users_file).map_err(|e| {
+        tracing::error!("failed to load users file: {e}");
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "cannot read the users file; try again".into(),
+        )
+    })?;
+    match store.tokens_valid_after(&claims.sub) {
+        Some(ended) if claims.iat.is_none_or(|iat| iat <= ended) => Err((
+            StatusCode::UNAUTHORIZED,
+            "this sign-in has ended; sign in again".into(),
+        )),
+        _ => Ok(()),
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]

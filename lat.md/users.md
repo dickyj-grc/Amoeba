@@ -60,6 +60,8 @@ Tokens are checked when a request arrives, so a WebSocket already open stays ope
 
 Before going back: copy `users.json`, and note who is disabled (`GET /admin/users`). Then, still on this version, delete those users, or give a user with a password a new one. Someone deleted who signs in with an identity provider is created again if that provider still accepts them, so disable them there too. A sign-in token from before the disable works again on the old version until it expires (an hour by default); a new signing secret (`AMOEBA_LOCAL_JWT_SECRET`) ends it at once, with everyone else's tokens.
 
+The older gateway also drops the list of deleted users, so a personal token `amoeba-admin` ended may work again until it expires. Revoke those in the console first, or change the signing secret.
+
 ### Every token ends at once
 
 Console, personal (`use`, `deploy`, `admin`), delegated and OAuth tokens of a disabled user are refused; refresh, new personal tokens and IdP sign-in are too. Other users and service tokens keep working.
@@ -84,7 +86,7 @@ Accounts made before the CLI checked names, with a colon for example, keep worki
 
 A signed `kind` of `service` marks an app's token; `sub` alone does not, since an older account may be named `mcp:<app>`. An unmarked token is held to the user of that name.
 
-Service tokens from before the mark work unless a user of exactly that name was ever disabled, or deleted since the last restart; then they, and tokens an app's service token was delegated into, are refused, as they cannot be told from the user's. A new service token works. If `users.json` could not be read at startup, unmarked `mcp:` tokens without `iat` still pass.
+Service tokens from before the mark work unless a user of exactly that name was ever disabled or deleted, or got a new password or roles with `amoeba-admin`; then they, and tokens an app's service token was delegated into, are refused, as they cannot be told from the user's. A new service token works. If `users.json` could not be read at startup, unmarked `mcp:` tokens without `iat` still pass.
 
 ### Token age decides after an enable
 
@@ -94,7 +96,7 @@ A token is accepted only if its `iat` is after the cutoff second: one from the s
 
 After a restart the cutoffs come from `users.json`, even if the revocation file was lost. If `users.json` cannot be read at startup, every user token is refused until it is fixed; service tokens still work.
 
-A deleted user has none there: a sign-in token they held works again after a restart, until it expires (an hour by default). To avoid it, disable them and delete them an hour later.
+A deleted user stays refused too ([[users#Deleting a user]]).
 
 ### A failed save still stops the user
 
@@ -119,6 +121,44 @@ The cutoff is the time the enable gets its turn, not the time it was asked for, 
 ### Admin rules
 
 Only admins with a console or `admin`/`deploy` token may disable or enable; an unknown user answers 404. The last-admin and self-lockout rules apply ([[users#Safety rules]]).
+
+## Deleting a user
+
+Deleting someone, in the console or with `amoeba-admin delete-user`, ends everything they hold: sign-ins, personal and delegated tokens, OAuth connections. It stays so after a restart and when someone new gets the name.
+
+`users.json` keeps the name and the time in `deleted` ([[src/auth/users.rs#UserStore#delete_user]]), and a token of that name from that second or before is refused, like one from before a disable. Names are never taken off the list. Someone deleted with `amoeba-admin` before this version is not on it: what they still hold must be revoked by hand once ([docs/auth.md](../docs/auth.md)).
+
+`amoeba-admin` cannot reach the running gateway, so the gateway looks every 2 seconds whether the file changed ([[src/state.rs#AppState#spawn_users_file_follower]]). A file it cannot read changes nothing until it can.
+
+### Deleted on the server
+
+After `amoeba-admin delete-user`, all of the user's tokens are refused within seconds and after a restart, and their connections cannot be refreshed. Other people's sessions and service tokens keep working.
+
+### Deleted in the console
+
+`DELETE /admin/users/<name>` does the same at once, and the user's sign-in token stays refused after a restart.
+
+### Changed on the server
+
+A new password or other roles set with `amoeba-admin update-user` end the user's sign-ins, personal tokens and connections: it writes `tokens_valid_after` ([[src/auth/users.rs#User#end_tokens]]). A new organization alone ends nothing.
+
+This is stricter than the console, where new roles keep the connections and a sign-in lasts until it expires ([[users#Safety rules#Changes reach connected apps]]).
+
+### A new user of the same name
+
+Someone created under a deleted user's name, on the server or in the console, gets none of the old tokens or connections back, nor one from a code the old user's AI app had not redeemed. What they get themselves works.
+
+If the old user was disabled and then deleted with `amoeba-admin`, the running gateway still refuses the name until an admin enables it or the gateway restarts.
+
+### No new token in the last seconds
+
+Until the gateway notices, an ended token still does what it could before, but it makes no personal token: that would outlive it, so [[src/routing/auth.rs#issue_mcp_token]] asks the file first. If the file cannot be read, it answers 503.
+
+What an admin does in those seconds stays, like what they did before: a user they create or a service token they issue does not end with them.
+
+### Not in JWKS mode
+
+There the identity provider has the users, so a `users.json` left from before ends none of its tokens, except those of someone disabled in it.
 
 ## Identity providers
 

@@ -19,6 +19,9 @@ pub struct AuthCode {
     pub code_challenge: String,
     pub resource: String,
     pub scope: String,
+    /// Unix seconds. A code from before the user's tokens were ended is not
+    /// redeemed: the name may be someone else's by now.
+    pub issued_at: u64,
 }
 
 #[derive(Default)]
@@ -79,6 +82,7 @@ mod tests {
             code_challenge: "x".repeat(43),
             resource: "https://gw.example.com/v1/finance-db/".into(),
             scope: "mcp".into(),
+            issued_at: 0,
         }
     }
 

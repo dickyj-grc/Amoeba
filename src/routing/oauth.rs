@@ -387,6 +387,7 @@ fn issue_code(oauth: &OAuthServer, checked: &Checked, username: &str) -> Respons
         code_challenge: checked.code_challenge.clone(),
         resource: checked.resource.clone(),
         scope: SCOPE.to_string(),
+        issued_at: crate::auth::issued::now_secs(),
     }) {
         Ok(code) => code,
         Err(e) => return error_page(StatusCode::SERVICE_UNAVAILABLE, &e),
@@ -490,7 +491,9 @@ async fn code_grant(
             "resource does not match the authorization",
         );
     }
-    let Some(user) = load_user(state, &code.user) else {
+    let user = load_user(state, &code.user)
+        .filter(|u| u.tokens_valid_after.is_none_or(|t| code.issued_at > t));
+    let Some(user) = user else {
         return invalid();
     };
     let (refresh, grant_id) = oauth.grants.start(
@@ -597,8 +600,12 @@ async fn refresh_grant(
             "resource does not match the connection",
         );
     }
-    // A removed user's connections end here even if the grant survived.
-    let Some(user) = load_user(state, &grant.user) else {
+    // A removed user's connections end here even if the grant survived, and
+    // so do those from before the user's tokens were ended on the server,
+    // which cannot reach the gateway's list of them.
+    let user = load_user(state, &grant.user)
+        .filter(|u| u.tokens_valid_after.is_none_or(|t| grant.created_at > t));
+    let Some(user) = user else {
         if let Some(gone) = oauth.grants.revoke(&grant.id) {
             state.revoke_access_tokens(&gone.live_access_tokens()).await;
         }
@@ -727,20 +734,19 @@ async fn id_jag_grant(
 }
 
 /// The user, unless gone or disabled: either way no token is issued, and a
-/// refresh revokes the connection.
+/// refresh revokes the connection. Their `tokens_valid_after` counts a deleted
+/// user of the same name.
 fn load_user(state: &AppState, username: &str) -> Option<crate::auth::users::User> {
-    UserStore::load(&state.users_file)
+    let store = UserStore::load(&state.users_file)
         .inspect_err(|e| error!("failed to load users file: {e}"))
-        .ok()?
-        .users
-        .get(username)
-        .filter(|u| {
-            if u.is_disabled() {
-                warn!(user = %username, "refusing a token for a disabled user");
-            }
-            !u.is_disabled()
-        })
-        .cloned()
+        .ok()?;
+    let mut user = store.users.get(username)?.clone();
+    if user.is_disabled() {
+        warn!(user = %username, "refusing a token for a disabled user");
+        return None;
+    }
+    user.tokens_valid_after = store.tokens_valid_after(username);
+    Some(user)
 }
 
 #[allow(clippy::too_many_arguments)]

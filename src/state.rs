@@ -84,6 +84,8 @@ pub enum AccessChangeError {
     },
 }
 
+/// How soon the gateway notices a change `amoeba-admin` made.
+const USERS_FILE_POLL: Duration = Duration::from_secs(2);
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const UPSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -241,8 +243,14 @@ impl AppState {
             docker,
         });
 
-        // Disabled users stay disabled across restarts: users.json holds it.
-        let users = crate::auth::users::UserStore::load(users_file).map_err(|e| e.to_string());
+        // Disabled and deleted users stay so across restarts: users.json
+        // holds it.
+        let mut users = crate::auth::users::UserStore::load(users_file).map_err(|e| e.to_string());
+        if state.users_live_elsewhere()
+            && let Ok(users) = &mut users
+        {
+            users.forget_ended_tokens();
+        }
         for store in state.user_cutoff_stores() {
             store.load_user_cutoffs(users.as_ref().map_err(Clone::clone));
         }
@@ -635,6 +643,99 @@ impl AppState {
             tokio::time::sleep(Duration::from_secs(1) - past).await;
         }
         Ok(())
+    }
+
+    /// In JWKS mode the identity provider has the users, and its tokens are not
+    /// those a `users.json` left over from before ended.
+    pub fn users_live_elsewhere(&self) -> bool {
+        matches!(self.jwt_engine.mode, crate::auth::AuthMode::Jwks { .. })
+    }
+
+    /// Refuses `user`'s tokens issued up to `valid_after`, in memory, at once.
+    /// Whether they are disabled does not change.
+    pub fn refuse_tokens_before(&self, user: &str, valid_after: u64) {
+        for store in self.user_cutoff_stores() {
+            store.raise_user_cutoff(user, valid_after);
+        }
+    }
+
+    /// Refuses `user`'s tokens issued up to `valid_after` and ends the personal
+    /// tokens and AI app connections from until then. The caller has written
+    /// the cutoff to `users.json`.
+    pub async fn end_access_before(&self, user: &str, valid_after: u64) {
+        self.refuse_tokens_before(user, valid_after);
+        if let Some(oauth) = self.oauth.get() {
+            oauth.codes.revoke_user(user);
+            for grant in oauth.grants.list(Some(user)) {
+                if grant.created_at <= valid_after
+                    && let Some(gone) = oauth.grants.revoke(&grant.id)
+                {
+                    self.revoke_access_tokens(&gone.live_access_tokens()).await;
+                }
+            }
+        }
+        for token in self.issued_tokens.list_personal(Some(user)).await {
+            if token.issued_at <= valid_after
+                && let Some(gone) = self.issued_tokens.remove_personal(&token.jti).await
+            {
+                self.revoke_access_tokens(&[gone.jti]).await;
+            }
+        }
+    }
+
+    /// Ends the tokens `users.json` says are over and this process still
+    /// takes: `amoeba-admin` writes there. The gateway's own changes are in
+    /// memory by the time the lock is free, or end the same tokens twice.
+    async fn follow_users_file(&self) -> Result<(), crate::auth::users::UserStoreError> {
+        let _guard = crate::routing::admin::users_lock().lock().await;
+        let store = crate::auth::users::UserStore::load(&self.users_file)?;
+        for name in store.users.keys().chain(store.deleted.keys()) {
+            let Some(valid_after) = store.tokens_valid_after(name) else {
+                continue;
+            };
+            let behind = self.user_cutoff_stores().iter().any(|s| {
+                s.user_cutoff(name)
+                    .is_none_or(|c| c.valid_after < valid_after)
+            });
+            if behind {
+                self.end_access_before(name, valid_after).await;
+                tracing::info!(user = %name, "tokens ended on the server are refused");
+            }
+        }
+        Ok(())
+    }
+
+    /// Calls [`Self::follow_users_file`] whenever the file changed, for as long
+    /// as the gateway runs. By its time, not a file watch: every save replaces
+    /// the file, and a watch would stay on the old one.
+    pub fn spawn_users_file_follower(self: &Arc<Self>) {
+        if self.users_live_elsewhere() {
+            return;
+        }
+        let state = self.clone();
+        tokio::spawn(async move {
+            let mut timer = tokio::time::interval(USERS_FILE_POLL);
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let (mut seen, mut unreadable) = (None, None);
+            loop {
+                timer.tick().await;
+                let changed = std::fs::metadata(&state.users_file)
+                    .and_then(|m| m.modified())
+                    .ok();
+                if changed == seen {
+                    continue;
+                }
+                match state.follow_users_file().await {
+                    Ok(()) => seen = changed,
+                    // Tried again each time, but said once per change.
+                    Err(e) if unreadable != changed => {
+                        warn!("cannot read the users file to follow a change: {e}");
+                        unreadable = changed;
+                    }
+                    Err(_) => {}
+                }
+            }
+        });
     }
 
     /// Enables a disabled user again. Their tokens from before stay refused:

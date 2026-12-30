@@ -233,6 +233,10 @@ amoeba-admin delete-user analyst_user
 amoeba-admin add-user viewer_bot secret --roles viewer --org org_client_alpha --users-file ./config/users.json
 ```
 
+With `amoeba-admin`, deleting a user or giving them a new password or other roles ends their sign-ins, personal tokens and AI app connections. A running gateway notices within seconds; no restart is needed. Someone new with the same name does not get them back.
+
+**After upgrading from 0.2.3 or earlier:** what users deleted or changed with `amoeba-admin` before the upgrade held is not ended by it. As an admin, list everyone's personal tokens with `GET /auth/mcp-tokens?all=true` and connections with `GET /admin/oauth/connections`, and end theirs with `DELETE /auth/mcp-tokens/<jti>` and `DELETE /admin/oauth/connections/<id>`.
+
 Each command loads `users.json`, applies the change, and rewrites the file with `0600` permissions (owner read/write only) — the file holds password hashes, so it's never left world-readable. It takes the same lock as the gateway, so it is safe to run while the gateway is up; if the lock stays taken for 5 seconds, the command fails and changes nothing. In the Docker Compose deployment, run this via `docker compose exec orchestrator amoeba-admin ...` against the mounted `/etc/amoeba/users.json`.
 
 ### `/admin/users` HTTP API

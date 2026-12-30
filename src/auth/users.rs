@@ -23,8 +23,9 @@ pub struct User {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled: Option<Disabled>,
     /// Tokens for this user issued at or before this second are refused,
-    /// even after the user is enabled again. Set on every disable and enable;
-    /// absent on users never disabled, whose tokens all count.
+    /// even after the user is enabled again. Set on every disable and enable,
+    /// and by `amoeba-admin` with a new password or roles; without it all
+    /// their tokens count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens_valid_after: Option<u64>,
 }
@@ -32,6 +33,11 @@ pub struct User {
 impl User {
     pub fn is_disabled(&self) -> bool {
         self.disabled.is_some()
+    }
+
+    /// Refuses every token issued up to `now`, once the gateway reads this.
+    pub fn end_tokens(&mut self, now: u64) {
+        self.tokens_valid_after = Some(self.tokens_valid_after.unwrap_or(0).max(now));
     }
 
     /// Disabled because their identity provider refused them: signing in
@@ -74,6 +80,10 @@ pub struct IdpLink {
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct UserStore {
     pub users: HashMap<String, User>,
+    /// Names of deleted users and when (Unix seconds). Their tokens from
+    /// before stay refused, also when someone new gets the name.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub deleted: HashMap<String, u64>,
 }
 
 #[derive(Debug)]
@@ -232,6 +242,14 @@ impl UserStore {
             })
     }
 
+    /// Drops every end of tokens that is not part of a disable.
+    pub fn forget_ended_tokens(&mut self) {
+        self.deleted.clear();
+        for user in self.users.values_mut().filter(|u| !u.is_disabled()) {
+            user.tokens_valid_after = None;
+        }
+    }
+
     /// Registers a new user with a freshly hashed password. Fails if the username is taken.
     pub fn add_user(
         &mut self,
@@ -267,12 +285,26 @@ impl UserStore {
         })
     }
 
-    /// Removes a user. Fails if the username doesn't exist.
+    /// Removes a user and ends their tokens ([`Self::deleted`]). Fails if the
+    /// username doesn't exist.
     pub fn delete_user(&mut self, username: &str) -> Result<(), UserStoreError> {
+        let ended = self
+            .tokens_valid_after(username)
+            .unwrap_or(0)
+            .max(super::issued::now_secs());
         self.users
             .remove(username)
-            .map(|_| ())
-            .ok_or_else(|| UserStoreError::NotFound(username.to_string()))
+            .ok_or_else(|| UserStoreError::NotFound(username.to_string()))?;
+        self.deleted.insert(username.to_string(), ended);
+        Ok(())
+    }
+
+    /// Tokens naming `username` issued at or before this second are refused:
+    /// they belong to a deleted user of that name, or were ended since.
+    pub fn tokens_valid_after(&self, username: &str) -> Option<u64> {
+        let user = self.users.get(username);
+        user.and_then(|u| u.tokens_valid_after)
+            .max(self.deleted.get(username).copied())
     }
 
     /// Updates an existing user's password, roles, and/or org_id. Fields left as

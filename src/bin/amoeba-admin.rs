@@ -168,12 +168,28 @@ fn run_update_user(args: &[String]) -> Result<(), String> {
 
     let _lock = UsersFileLock::acquire(&flags.users_file).map_err(|e| e.to_string())?;
     let mut store = UserStore::load(&flags.users_file).map_err(|e| e.to_string())?;
+    let roles_before = store.users.get(username).map(|u| u.roles.clone());
     store
         .update_user(username, flags.password.as_deref(), flags.roles, flags.org)
         .map_err(|e| e.to_string())?;
+    // Tokens carry the roles they were made with, and whoever knew the old
+    // password may have made some.
+    let mut ended = false;
+    if let Some(user) = store.users.get_mut(username)
+        && (flags.password.is_some() || roles_before.as_ref() != Some(&user.roles))
+    {
+        user.end_tokens(amoeba::auth::issued::now_secs());
+        ended = true;
+    }
     store.save(&flags.users_file).map_err(|e| e.to_string())?;
 
     println!("updated user '{username}' in {}", flags.users_file);
+    if ended {
+        println!(
+            "their sign-ins, personal tokens and AI app connections end within seconds; they sign \
+             in and connect again"
+        );
+    }
     Ok(())
 }
 

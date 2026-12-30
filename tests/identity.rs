@@ -479,6 +479,59 @@ async fn real_idp_tokens_pass_in_jwks_mode_and_show_in_auth_me() {
     assert_eq!(me["admin_api"], true);
 }
 
+/// A `users.json` from before the move to an identity provider ends none of
+/// its tokens, which carry no `iat` here: not of a name deleted there, nor of
+/// one whose password changed. A disable still counts.
+// @lat: [[users#Deleting a user#Not in JWKS mode]]
+#[tokio::test]
+async fn jwks_tokens_ignore_users_deleted_or_changed_before() {
+    let iss = "https://corp.okta.com/oauth2/default";
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+    std::fs::write(
+        path("services.json"),
+        r#"{"version":1,"machines":{},"services":{}}"#,
+    )
+    .unwrap();
+    let mut store = UserStore::default();
+    for name in ["gone", "changed", "off"] {
+        store
+            .add_user(name, "a-long-password", vec![], "org".into())
+            .unwrap();
+    }
+    store.delete_user("gone").unwrap();
+    store.users.get_mut("changed").unwrap().end_tokens(now());
+    let off = store.users.get_mut("off").unwrap();
+    off.disabled =
+        serde_json::from_value(json!({ "at": now(), "reason": "admin", "by": "x" })).ok();
+    assert!(off.is_disabled());
+    store.save(&path("users.json")).unwrap();
+
+    let engine = jwks_engine(Preset::Okta, iss, "api://amoeba");
+    let state = AppState::new(
+        &path("services.json"),
+        &path("users.json"),
+        engine.clone(),
+        None,
+    );
+    state.spawn_users_file_follower();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for (name, accepted) in [("gone", true), ("changed", true), ("off", false)] {
+        let token = sign(
+            &json!({
+                "iss": iss, "aud": "api://amoeba", "sub": name, "uid": name,
+                "jti": name, "groups": ["Everyone"], "exp": now() + 300,
+            }),
+            "JWT",
+        );
+        assert_eq!(
+            engine.verify_token(&token).await.is_ok(),
+            accepted,
+            "{name}"
+        );
+    }
+}
+
 // ---- Sign in with ... ----
 
 // @lat: [[users#Identity providers#Sign-in creates the user]]
@@ -1391,6 +1444,7 @@ async fn oauth_codes_from_before_an_enable_cannot_be_redeemed() {
         code_challenge: pkce::s256(VERIFIER),
         resource: format!("{ORIGIN}/v1/finance-db/"),
         scope: "mcp".into(),
+        issued_at: now(),
     };
     let others = codes.issue(code_of("admin")).unwrap();
 

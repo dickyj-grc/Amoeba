@@ -35,7 +35,8 @@ pub struct UserCutoff {
     /// written and still says otherwise: signing in does not end it.
     pub by_admin: bool,
     /// Tokens without `iat`, or issued at or before this Unix second, are
-    /// refused: they may predate the user's last disable.
+    /// refused: they may predate the user's last disable, deletion or change
+    /// on the server.
     pub valid_after: u64,
 }
 
@@ -98,6 +99,14 @@ impl RevocationStore {
                         Some((name.clone(), cutoff))
                     })
                     .collect();
+                for (name, &at) in &store.deleted {
+                    let cutoff = cutoffs.by_user.entry(name.clone()).or_insert(UserCutoff {
+                        disabled: false,
+                        by_admin: false,
+                        valid_after: at,
+                    });
+                    cutoff.valid_after = cutoff.valid_after.max(at);
+                }
             }
             Err(e) => {
                 warn!(
@@ -125,6 +134,21 @@ impl RevocationStore {
         entry.valid_after = entry.valid_after.max(valid_after);
     }
 
+    /// Refuses `user`'s tokens issued up to `valid_after` without touching
+    /// whether they are disabled, so it cannot undo a disable made meanwhile.
+    pub fn raise_user_cutoff(&self, user: &str, valid_after: u64) {
+        let mut cutoffs = self.user_cutoffs();
+        let entry = cutoffs
+            .by_user
+            .entry(user.to_string())
+            .or_insert(UserCutoff {
+                disabled: false,
+                by_admin: false,
+                valid_after,
+            });
+        entry.valid_after = entry.valid_after.max(valid_after);
+    }
+
     /// Marks a disable already recorded here as an admin's
     /// ([`UserCutoff::by_admin`]).
     pub fn set_disabled_by_admin(&self, user: &str) {
@@ -143,7 +167,7 @@ impl RevocationStore {
     }
 
     /// Refuses a token naming a disabled user, or issued before the user's
-    /// last disable or enable. A token marked `service` names an app, never
+    /// tokens were last ended. A token marked `service` names an app, never
     /// a user. The shape of `sub` proves nothing: older accounts may be named
     /// `mcp:<app>` too, so an unmarked token is held to the user of that name.
     pub fn check_user(&self, claims: &Claims) -> Result<(), String> {
@@ -167,7 +191,7 @@ impl RevocationStore {
         }
         match claims.iat {
             Some(iat) if iat > cutoff.valid_after => Ok(()),
-            _ => Err("the token predates the user's last disable".to_string()),
+            _ => Err("the user's tokens from then have ended".to_string()),
         }
     }
 

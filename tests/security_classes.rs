@@ -577,6 +577,7 @@ async fn connect_claude(gw: &Gateway, user: &str) -> (String, String) {
         code_challenge: pkce::s256(verifier),
         resource: server.resource_for("notes"),
         scope: "mcp".into(),
+        issued_at: amoeba::auth::issued::now_secs(),
     };
     let code = server.codes.issue(code).unwrap();
     let _ = gw.state.oauth.set(Arc::new(server));

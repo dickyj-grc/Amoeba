@@ -201,6 +201,7 @@ async fn serve() {
         jwt_engine,
         Some(revocation_store),
     );
+    app_state.spawn_users_file_follower();
     // The work ledger, only when `[ledger]` is configured.
     if let Some(settings) = config.ledger.clone() {
         match amoeba::ledger::Ledger::open(settings) {
