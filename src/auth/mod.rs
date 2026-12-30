@@ -77,9 +77,11 @@ impl Claims {
     /// used to make a longer-lived or stronger one.
     /// Whether this token may use the admin API at all. A `use` personal
     /// token keeps its user's roles, `admin` included, so it reaches the apps
-    /// those roles unlock, but the admin API refuses it.
+    /// those roles unlock, but the admin API refuses it. It also refuses a token
+    /// an app got to call services for its caller ([`delegation`]): it is
+    /// for those services only, and no longer shows the caller's `kind`.
     pub fn opens_admin_api(&self) -> bool {
-        self.kind.as_deref() != Some("use")
+        self.kind.as_deref() != Some("use") && self.svc.is_none() && self.via.is_none()
     }
 
     pub fn is_sign_in(&self) -> bool {

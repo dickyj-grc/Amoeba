@@ -534,6 +534,20 @@ Through the app, a service sees the caller's user and roles, and refuses a calle
 
 The token is refused (403) on a service the app did not list in `calls`, even one the caller may use directly.
 
+### The admin API refuses it
+
+An admin's token handed to an app gets 403 on every `/admin` route, so an app cannot read or create users or mint service tokens as the admin who called it.
+
+[[src/auth/mod.rs#Claims#opens_admin_api]] refuses any token with `svc` or `via`, which covers both `/admin` gates and every other check of admin rights. `GET /auth/me` still answers, with `admin_api: false`.
+
+### The deploy routes refuse it
+
+A deployer's token handed to an app gets 403 on the deploy routes, also for an app that deployer owns.
+
+### Refused tokens stay refused
+
+A `use` personal token or an OAuth access token, which the admin API refuses, is not accepted there either after passing through an app, although the app's token no longer carries that `kind` or audience.
+
 ### Only for apps that declare calls
 
 Apps without `calls` never receive the header, and a copy sent by the caller is dropped, so an app cannot be handed a forged token.
