@@ -5,7 +5,7 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[deploy]] — Console deploy flow and building images from a Git repo or Dockerfile on the Amoeba host.
 - [[install-by-name]] — Install any MCP server from an MCP Registry, npm or PyPI name as a pinned, sandboxed, scale-to-zero app.
 - [[release]] — Release pipeline: multi-arch signed images, static binaries on the GitHub release, and the install scripts.
-- [[e2e]] — How the nightly DigitalOcean e2e picks the commit and orchestrator image it tests.
+- [[e2e]] — How the nightly DigitalOcean e2e picks the commit and orchestrator image it tests, and the security fixes tried on every pull request.
 - [[bench]] — Benchmarks: latency, throughput, memory, cold starts and density against the reference MCP server, locally or on a DigitalOcean droplet, with a report to publish.
 - [[bench-tests]] — Regression tests for the benchmark sampler and report: valid rounds, late writes, MiB, app counts, and a replay of the saved run.
 - [[dev]] — Running Amoeba locally with `scripts/dev.sh`: native mode on macOS with Apple containers, or Docker Compose.
