@@ -75,4 +75,4 @@ ledger-test-hooks = []
 
 [dev-dependencies]
 tokio-tungstenite = "0.30"
-rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
