@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.2.4 — 2026-12-31
+
+A security release with five fixes, all for 0.2.3 and earlier. In three of them, an app installed by a `deployer` could reach other apps or receive traffic meant for them or for Docker ([GHSA-mfgq-4mff-7v5c](https://github.com/dickyj-grc/Amoeba/security/advisories/GHSA-mfgq-4mff-7v5c), [GHSA-6f2p-4r77-mmjp](https://github.com/dickyj-grc/Amoeba/security/advisories/GHSA-6f2p-4r77-mmjp), [GHSA-9m98-rfmp-2527](https://github.com/dickyj-grc/Amoeba/security/advisories/GHSA-9m98-rfmp-2527)). In the fourth, an app could use the admin API as the admin who called it ([GHSA-mp72-fqwq-j7v9](https://github.com/dickyj-grc/Amoeba/security/advisories/GHSA-mp72-fqwq-j7v9)). In the fifth, people deleted or changed with `amoeba-admin` kept their access until their tokens expired ([GHSA-mr7j-fvx8-rjmv](https://github.com/dickyj-grc/Amoeba/security/advisories/GHSA-mr7j-fvx8-rjmv)). Read "Before upgrading", upgrade, then follow "After upgrading". **Installs with `docker-compose.hardened.yml` also need the new Compose files.**
+
+### Security
+
+- **Apps join only Docker networks an admin registered.** `sandbox.networks` took any network name, so an app could join another app's private network and skip the gateway's sign-in and permissions, or join the Docker proxy's. An admin now lists the allowed networks in `AMOEBA_APP_NETWORKS` (names, comma separated). Networks of Amoeba and of other apps are refused even when listed. A compose app can no longer be named `amoeba` or `amoeba-app-…`. See "Networks an app may join" in `docs/manifest.md`. (GHSA-mfgq-4mff-7v5c)
+- **Apps cannot take the names of Amoeba's own containers.** With `docker-compose.hardened.yml`, a compose app with a service named `socket-proxy` received the gateway's Docker calls, with other apps' secrets. The proxy now has a fixed address, and an app, or a compose service, `container_name`, `hostname` or network alias, with one of Amoeba's names is refused. These settings may no longer contain a variable. (GHSA-6f2p-4r77-mmjp)
+- **The gateway reaches apps by address, never by name.** Two compose apps with the same service name, such as `web`, got each other's requests, and an app could copy another's name on purpose. The gateway now connects to the app's own container on the app's own network, for HTTP, WebSocket, MCP tool lists and the readiness check, and answers 503 when there is no address. (GHSA-9m98-rfmp-2527)
+- **An app cannot use its caller's token on the admin API.** An app that declares `calls` gets a token to call those services as its caller. When an admin called the app, that token also opened `/admin`: the app could create an admin or mint a service token. The deploy routes took a deployer's token the same way. Both now answer 403; the token still works on the services in `calls`. (GHSA-mp72-fqwq-j7v9)
+- **Deleting or changing a user with `amoeba-admin` ends their access.** `delete-user`, and `update-user` with a new password or other roles, ended no token: sign-ins, personal tokens and OAuth access tokens worked until they expired, up to 366 days for a personal token, also after a restart. Someone new with a deleted person's name brought the old AI app connections back. The running gateway now refuses all of these within seconds and after a restart. A sign-in of someone deleted in the console no longer works again after a restart either. This applies to `local_jwt` mode. (GHSA-mr7j-fvx8-rjmv)
+- **An app can no longer make the gateway remove itself.** An image app named like the gateway's container, or like the start of its container id, did that at install, and uninstalling a compose app named `amoeba` did too. The gateway now stops and removes only an app's own container.
+
+### Before upgrading
+
+- **Back up first**, for example with `amoeba-admin backup`.
+- **List the apps that join extra networks** (quick start container name; needs `jq` on the host):
+
+  ```bash
+  docker exec amoeba cat /etc/amoeba/services.json | jq -r '.services | to_entries[] | select((.value.sandbox.networks // []) | length > 0) | "\(.key): \(.value.sandbox.networks | join(", "))"'
+  ```
+
+  - On a network of Amoeba, of another app or stack, or one the gateway's container is on: **the app is stopped at the first start.** To share a database, put it on a Docker network of its own first, and register that one.
+  - On any other network, such as a database's: the app keeps running with a warning. Register the network in `AMOEBA_APP_NETWORKS`, or the app cannot be installed again.
+- **List the apps with a name Amoeba now keeps for itself:**
+
+  ```bash
+  docker exec amoeba cat /etc/amoeba/services.json | jq -r '.services | keys[] | select(test("^(amoeba|orchestrator|socket-proxy|amoeba-(app-.*|caddy|cloudflared|grafana|jaeger|openai-tunnel|orchestrator|prometheus|socket-proxy))$"; "i"))'
+  ```
+
+  Install them again under another name. After the upgrade, a compose app named `amoeba` or `amoeba-app-…` is stopped, and an image app named like one of Amoeba's existing containers does not start.
+- **`AMOEBA_APP_NETWORKS` needs the new Compose file**, or the variable added to your own. With an older file, setting it in `.env` has no effect.
+- **With `docker-compose.hardened.yml`, the new image alone is not enough.** Follow the six steps in [docs/install.md](https://github.com/dickyj-grc/Amoeba/blob/main/docs/install.md#least-privilege-docker-access). The proxy uses `10.214.213.0/29`; if that range is taken, set `AMOEBA_SOCKET_PROXY_PREFIX`. With the old file the gateway warns at each start, and if an installed app has or may have the proxy's name it makes no Docker calls: no app starts and `/readyz` fails until the file is replaced.
+
+### After upgrading
+
+- **Check the version:** `docker exec amoeba amoeba --version` must say 0.2.4. If `.env` pins `AMOEBA_VERSION` to an exact release, change it and pull again.
+- **Read the warnings:**
+
+  ```bash
+  docker logs amoeba 2>&1 | grep -E '"level":"(WARN|ERROR)"'
+  ```
+
+  `Amoeba's own containers use` means that app needs another name. `AMOEBA_APP_NETWORKS` means that app is on a network that is not registered, or is not allowed.
+- **Check that `/readyz` answers 200** and that your apps answer.
+- **Look for admins and service tokens nobody recognizes.** The upgrade does not remove what an app may have created with an admin's token. This matters if you have installed an app with `calls`. The steps are under "Checking for past misuse" in [GHSA-mp72-fqwq-j7v9](https://github.com/dickyj-grc/Amoeba/security/advisories/GHSA-mp72-fqwq-j7v9).
+- **End by hand what people deleted or changed with `amoeba-admin` before the upgrade still hold.** The upgrade does not end their personal tokens and AI app connections. As an admin, list them with `GET /auth/mcp-tokens?all=true` and `GET /admin/oauth/connections`, and end them with `DELETE /auth/mcp-tokens/<jti>` and `DELETE /admin/oauth/connections/<id>`. See [docs/auth.md](https://github.com/dickyj-grc/Amoeba/blob/main/docs/auth.md). Do not give a deleted person's name to someone new before that.
+
+### Changed behavior
+
+- **After `amoeba-admin update-user` sets a new password or other roles**, that person signs in and connects their AI apps again.
+- **Installed apps do not have to be installed again** for the address change. A compose service with several replicas is now served by the first one.
+- **`HTTP_PROXY` on the gateway no longer applies to calls to apps reached by address.**
+- **Slightly slower under heavy load.** In our tests with 50 requests at once and apps that answer immediately, the gateway handled 12 to 19% fewer requests per second, with a median 0.3 to 1 ms higher. One request at a time was not slower.
+- **While Docker does not answer**, a running app on its own network goes on at its last address. An app on the shared `amoeba-net`, installed before apps had their own network, answers 503.
+- **`amoeba-admin doctor` warns** when `DOCKER_HOST` names a host instead of giving its address.
+
+### Known limits
+
+- Apps on the same registered network can reach each other there.
+- Old apps without a sandbox on `amoeba-net` can still answer to `amoeba` or `orchestrator` there, or take each other's address if they have network privileges. Install them again to give each its own network.
+
 ## 0.2.3 — 2026-12-29
 
 A security release: a `deployer` could gain root on the Docker host through a compose app ([GHSA-44wr-g2jj-qf5j](https://github.com/dickyj-grc/Amoeba/security/advisories/GHSA-44wr-g2jj-qf5j), critical, affects 0.2.2 and earlier). Upgrade, then follow "Before upgrading" below. Also: people disabled in the identity provider lose access by themselves, Prometheus metrics, and skills over MCP.
