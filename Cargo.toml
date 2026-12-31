@@ -60,7 +60,7 @@ ed25519-dalek = "2"
 # Fingerprints of MCP tool definitions, to pin them.
 sha2 = "0.10"
 # Sealing MCP requestState (multi round-trip requests).
-hmac = "0.12"
+hmac = "0.13"
 # Parsing hosts in the SSRF guard and comparing redirect URIs (already used by reqwest).
 url = "2"
 # `/metrics` on its own listener (`[metrics]`); no HTTP listener of its own.
