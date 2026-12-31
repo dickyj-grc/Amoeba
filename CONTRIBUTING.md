@@ -68,6 +68,15 @@ The end-to-end suite in `scripts/e2e/` runs nightly against a DigitalOcean dropl
 (`.github/workflows/nightly-e2e.yml`); you can run it on a branch with
 `gh workflow run nightly-e2e.yml --ref <branch>` if you have access.
 
+One part of it runs on every pull request (`.github/workflows/security-e2e.yml`):
+the security fixes of 0.2.4, against real Docker. To run it yourself, on a machine
+without a quick start (the container name `amoeba` must be free):
+
+```bash
+docker build -t amoeba:security-e2e .
+python3 scripts/e2e/security_fixes.py --image amoeba:security-e2e
+```
+
 ## lat.md
 
 `lat.md/` describes what Amoeba does and why, linked to the code. Before you

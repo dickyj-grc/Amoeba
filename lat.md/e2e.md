@@ -1,6 +1,6 @@
 # E2E
 
-The nightly e2e provisions a DigitalOcean droplet, starts Amoeba there with Docker Compose, and runs `scripts/e2e/` against it over HTTP.
+The nightly e2e provisions a DigitalOcean droplet, starts Amoeba there with Docker Compose, and runs `scripts/e2e/` against it over HTTP. The [[e2e#Security fixes]] also run on every pull request.
 
 ## Droplet regions
 
@@ -63,6 +63,24 @@ It checks that a missing or wrong token gets 401, and that three `tools/list` ca
 `test_leaver.py` checks [[users#People who left]] with a real Keycloak: once disabled there, a person's console, use and admin tokens and their Claude connection must be refused within two minutes (`leaver_check_minutes` is 1 there), a colleague's not.
 
 It starts the `keycloak` service of `docker-compose.e2e.yml` and runs [[scripts/e2e/keycloak_leaver.py#main]] on the droplet over SSH. The service has a profile of its own, so the other tests neither pull nor start it, and a problem with it fails only this test. It shares the orchestrator's network because the gateway and the person's browser must reach it at one address, and the gateway accepts plain http only for localhost.
+
+## Security fixes
+
+`scripts/e2e/security_fixes.py` tries the five advisories fixed in 0.2.4 on a real gateway with real Docker: the old behaviour must be refused, and the ordinary use next to it must go on working.
+
+One script runs in two places, so the checks exist once. `security-e2e.yml` runs it on a GitHub runner for every pull request and push to `main`, against an image built from that commit, with no secrets and `contents: read` only. `test_security_fixes.py` runs it on the nightly droplet over SSH, one test per advisory, against the image under test.
+
+Each check starts a gateway of its own from `docker-compose.quickstart.yml`, on `127.0.0.1:18080` and next to the droplet's own, and removes it with its apps, networks and volume ([[scripts/e2e/security_fixes.py#Stack]]). It refuses to run where a container named `amoeba` exists. The apps are a few lines of Python in `python:3.12-alpine`, so nothing is built for them.
+
+| Advisory | Refused | Goes on working |
+|---|---|---|
+| GHSA-mfgq-4mff-7v5c | a deployer's app joins another app's network, listed or not, or an unregistered one ([[gateway#Gateway is the only way in#Networks an app may join]]) | the same app on a registered network reaches the server there |
+| GHSA-6f2p-4r77-mmjp, with `docker-compose.hardened.yml` | a service, `container_name`, `hostname` or alias `socket-proxy`; a container that already answers to it receives no Docker call ([[gateway#Gateway is the only way in#Names only Amoeba uses]]) | compose apps with other names, through the proxy |
+| GHSA-9m98-rfmp-2527 | an app with another's service name or alias gets its requests ([[gateway#Gateway is the only way in#Apps are reached by address]]) | every app answers its own |
+| GHSA-mp72-fqwq-j7v9 | an app uses its caller's token on the admin and deploy routes ([[gateway#Calls for the caller]]) | the token on the services in `calls`; the admin and deployer themselves |
+| GHSA-mr7j-fvx8-rjmv | tokens of someone deleted or given a new password with `amoeba-admin`, within 10 seconds and after a restart ([[users#Deleting a user]]) | a colleague's tokens; signing in with the new password |
+
+A check that cannot fail proves nothing, so a new or changed one is also run against the release before the fix, with that release's Compose files: `security_fixes.py --image ghcr.io/dickyj-grc/amoeba:0.2.3 --compose-dir <checkout of v0.2.3>` must fail for every advisory. WebSockets, MCP tool lists and OAuth connections are left to the Rust tests.
 
 ## Not covered
 
