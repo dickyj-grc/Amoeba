@@ -19,6 +19,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 
 use super::Ledger;
+use crate::routing::skills_mcp::activation_tool;
 
 /// Rows one list page looks through at most.
 pub const SCAN_WINDOW: i64 = 2_000;
@@ -103,6 +104,75 @@ fn request_row(r: &Row) -> rusqlite::Result<(i64, Value)> {
             "wake_joined": r.get::<_, Option<i64>>(29)?.map(|j| j != 0),
         }),
     ))
+}
+
+/// How many of this org's records share one request ID, counted to 2.
+/// The `+` keeps SQLite on the request-ID index: left to choose, it may
+/// walk every row of the organisation instead, once per row shown.
+const SAME_ID_SQL: &str = "SELECT count(*) FROM (
+    SELECT 1 FROM http_requests WHERE request_id = ?1 AND +org_id = ?2 LIMIT 2)";
+
+/// The answered calls under one request ID that read the named skill,
+/// through the same index.
+const SKILL_READ_SQL: &str = "SELECT reason, tool = ?4 FROM ledger_events
+    WHERE request_id = ?1 AND +kind = 'tool_call' AND +org_id = ?2
+      AND outcome = 'ok' AND service = ?3 AND tool IN (?4, ?5) LIMIT 2";
+
+/// The skill a request record read, as `{name, version}`, or null.
+///
+/// The ledger's call event says that a skill was read; the operation the
+/// gateway resolved says which. Neither is enough alone: listing skills
+/// leaves the same operation, and a caller chooses the tool name
+/// `call_tool` records. So both must agree, the call must have been
+/// answered, and the request ID must belong to this record only. The version
+/// is null when none was recorded, as for a read through `call_tool`.
+fn skill_read(conn: &Connection, org: &str, request: &Value) -> rusqlite::Result<Value> {
+    let Some(name) = request["operation"]
+        .as_str()
+        .and_then(|o| o.strip_prefix("skill.")?.strip_suffix(".read"))
+    else {
+        return Ok(Value::Null);
+    };
+    let (Some([service]), Some([])) = (
+        request["services"].as_array().map(Vec::as_slice),
+        request["tools"].as_array().map(Vec::as_slice),
+    ) else {
+        return Ok(Value::Null);
+    };
+    let (id, service) = (request["request_id"].as_str(), service.as_str());
+    let same_id: i64 = conn
+        .prepare_cached(SAME_ID_SQL)?
+        .query_row(params![id, org], |r| r.get(0))?;
+    if same_id != 1 {
+        return Ok(Value::Null);
+    }
+    let reads = conn
+        .prepare_cached(SKILL_READ_SQL)?
+        .query_map(
+            params![
+                id,
+                org,
+                service,
+                activation_tool(name),
+                format!("{name}_read")
+            ],
+            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, bool>(1)?)),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let [(reason, activated)] = reads.as_slice() else {
+        return Ok(Value::Null);
+    };
+    // Only an activation event keeps the version as its reason.
+    let version = reason.as_deref().filter(|v| *activated && !v.is_empty());
+    Ok(json!({"name": name, "version": version}))
+}
+
+/// Adds `skill` to each request row.
+fn add_skills(conn: &Connection, org: &str, rows: &mut [(i64, Value)]) -> rusqlite::Result<()> {
+    for (_, row) in rows {
+        row["skill"] = skill_read(conn, org, row)?;
+    }
+    Ok(())
 }
 
 const LIFECYCLE_COLS: &str = "seq, instance_id, instance_seq, occurred_at_ms, time_trust, app, orgs, kind,
@@ -219,7 +289,7 @@ impl Ledger {
                     WHERE org_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3)",
                 &[org, &before, &SCAN_WINDOW],
             )?;
-            let items = if window.count == 0 {
+            let mut items = if window.count == 0 {
                 Vec::new()
             } else {
                 conn.prepare_cached(&format!(
@@ -248,6 +318,7 @@ impl Ledger {
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?
             };
+            add_skills(conn, org, &mut items)?;
             Ok(window.page(items, limit))
         })
         .map_err(|e| format!("ledger read: {e}"))
@@ -260,7 +331,7 @@ impl Ledger {
     /// returned side by side, with how many records share the ID.
     pub fn activity_lookup(&self, org: &str, request_id: &str) -> Result<Value, String> {
         self.with_reader(|conn| {
-            let requests = conn
+            let mut requests = conn
                 .prepare_cached(&format!(
                     "SELECT {REQUEST_COLS} FROM http_requests
                      WHERE request_id = ?1 AND org_id = ?2
@@ -268,6 +339,7 @@ impl Ledger {
                 ))?
                 .query_map(params![request_id, org, LOOKUP_ROWS + 1], request_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            add_skills(conn, org, &mut requests)?;
             let tool_calls = conn
                 .prepare_cached(
                     "SELECT seq, instance_id, occurred_at_ms, time_trust, service, tool, outcome, reason, work_id
@@ -863,4 +935,34 @@ fn coverage(conn: &Connection, org: &str, since_ms: i64) -> rusqlite::Result<Val
         "tool_calls_recorded_for": "hub tools/call only",
         "marker_scan_limit": COVERAGE_ROWS,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // @lat: [[activity#Activity read API#Skill reads use the request ID index]]
+    #[test]
+    fn skill_reads_are_found_through_the_request_id_indexes() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&crate::ledger::schema_sql(crate::ledger::SCHEMA_VERSION).unwrap())
+            .unwrap();
+        for (sql, args, index) in [
+            (SAME_ID_SQL, 2, "ix_requests_request_id"),
+            (SKILL_READ_SQL, 5, "ix_events_request"),
+        ] {
+            let plan: Vec<String> = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map(rusqlite::params_from_iter(vec!["x"; args]), |r| r.get(3))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert!(
+                plan.iter()
+                    .any(|step| step.contains(&format!("{index} (request_id=?)"))),
+                "{plan:?}"
+            );
+        }
+    }
 }

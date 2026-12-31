@@ -3,7 +3,7 @@
 // gateway could not read is never called a success, and request counts and
 // tool-call counts are kept apart.
 
-import type { ActivityFilters, LifecycleEvent, RequestRecord } from '../types/amoeba';
+import type { ActivityFilters, LifecycleEvent, RequestRecord, SkillRead } from '../types/amoeba';
 
 export type Tone = 'ok' | 'warn' | 'bad' | 'muted';
 
@@ -73,6 +73,28 @@ export function describeRequest(r: RequestRecord): Described {
     default:
       return { label: r.outcome, tone: 'muted', detail: 'Unrecognised outcome' };
   }
+}
+
+/**
+ * The skill a request read, for its row; null for any other request. A read
+ * is not a run: the detail says so, and an unknown version is said, not hidden.
+ */
+export function describeSkill(
+  skill: SkillRead | null | undefined,
+): { label: string; version: string; detail: string } | null {
+  if (!skill) return null;
+  const notRun = 'The skill was read. That does not mean it was run or followed.';
+  const label = `Skill: ${skill.name}`;
+  if (!skill.version) {
+    return {
+      label,
+      version: 'version not recorded',
+      detail: `${notRun} The version was not recorded; the read may have been of one of its supporting files.`,
+    };
+  }
+  // Skill versions are Git commit IDs: 12 characters are enough to compare.
+  const short = /^[0-9a-f]{40}$/.test(skill.version) ? skill.version.slice(0, 12) : skill.version;
+  return { label, version: `version ${short}`, detail: `${notRun} Version ${skill.version}.` };
 }
 
 const TOOL_LABELS: Record<string, string> = {
