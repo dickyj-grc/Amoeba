@@ -144,6 +144,13 @@ class AmoebaApiClient {
     return res;
   }
 
+  /** One app with its settings and grants as the gateway has them now. */
+  public async getApp(name: string): Promise<ServiceItem> {
+    return toServiceItem(await this.request<AppStatusResponse>(`/admin/apps/${encodeURIComponent(name)}`, {
+      method: 'GET',
+    }));
+  }
+
   public async listApps(): Promise<ServiceItem[]> {
     const list = await this.request<AppsListResponse>('/admin/apps', {
       method: 'GET',
@@ -156,10 +163,7 @@ class AmoebaApiClient {
     const statuses = await Promise.all(
       names.map(async (name) => {
         try {
-          const status = await this.request<AppStatusResponse>(`/admin/apps/${encodeURIComponent(name)}`, {
-            method: 'GET',
-          });
-          return toServiceItem(status);
+          return await this.getApp(name);
         } catch (e) {
           return {
             name,
