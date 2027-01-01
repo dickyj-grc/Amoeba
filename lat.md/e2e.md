@@ -50,6 +50,12 @@ A recipe checks that its steps work and show what they promise. The rules behind
 
 It brings its own `config.toml`, because the [[ledger]] behind Activity is off without one, and `AMOEBA_CONFIG` keeps that file out of the data volume. The service connects with an account that can only read. Activity is per organisation, so the recipe adds an admin to the demo bank's.
 
+### Skill library
+
+`examples/recipes/skill-library` installs `amoeba-skills`, lets a support user propose a skill, and has the admin review, publish, grant and approve it. Two roles then search, list and read it through `/mcp/hub`.
+
+Only the granted role finds it; the other gets the error of a skill that does not exist. The recipe has its own `config.toml` for Activity, like the PostgreSQL one. Hiding an edited skill until it is approved again is described there but tested in [[e2e#E2E#Skill library]].
+
 ## Skill imports from Git
 
 `scripts/e2e/test_skills_import.py` installs a second copy of the skill library, `skills-import`, with egress on, as the package suggests for imports, and imports `deploy-to-amoeba` from this repository on GitHub.

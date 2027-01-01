@@ -5,6 +5,7 @@
 ### Added
 
 - **Recipe: an agent reads PostgreSQL, with columns masked per role.** `examples/recipes/postgres-masking` goes from nothing to masked answers, an audit record and the Activity page in nine steps, with made-up data. CI runs the README as written (`recipes.yml`).
+- **Recipe: a company skill library, with review and access per role.** `examples/recipes/skill-library` takes one skill from a proposal to an agent of the granted role in ten steps, and shows that other roles do not see it.
 
 ### Fixed
 
