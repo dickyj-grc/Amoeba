@@ -7,8 +7,8 @@
 //! "Sync now" fetches the source into `refs/amoeba/upstream/<source>`;
 //! nothing goes live until an admin publishes it. A third-party update is
 //! never published automatically. Fetching uses the `git` command over
-//! HTTPS only, with no hooks, submodules, LFS or redirects; no script in
-//! the repo ever runs.
+//! HTTPS only, pinned to the address that was checked, with no hooks,
+//! submodules, LFS or redirects; no script in the repo ever runs.
 
 use crate::store::{GitStore, Published, Result, SkillVersion, StoreError, one_line, signature};
 use crate::validate::{
@@ -19,7 +19,7 @@ use git2::build::TreeUpdateBuilder;
 use git2::{FileMode, ObjectType, Oid, Repository, Tree, TreeWalkMode, TreeWalkResult};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -33,9 +33,12 @@ const MAX_REPO_BYTES: u64 = 50 * 1024 * 1024;
 #[derive(Debug, Clone)]
 pub struct ImportConfig {
     /// Hosts that may resolve to internal addresses: a self-hosted Git
-    /// server an admin added (`SKILLS_GIT_ALLOWED_HOSTS`).
+    /// server an admin added (`SKILLS_GIT_ALLOWED_HOSTS`). Still pinned.
     pub allowed_hosts: Vec<String>,
     pub timeout: Duration,
+    /// Looks up a host's addresses. Tests replace it to play a DNS server
+    /// that changes its answer.
+    pub resolve: fn(&str, u16) -> std::io::Result<Vec<IpAddr>>,
     /// Tests only: allow `file://` sources.
     pub allow_local: bool,
 }
@@ -45,6 +48,7 @@ impl Default for ImportConfig {
         Self {
             allowed_hosts: Vec::new(),
             timeout: Duration::from_secs(120),
+            resolve: |host, port| Ok((host, port).to_socket_addrs()?.map(|a| a.ip()).collect()),
             allow_local: false,
         }
     }
@@ -166,32 +170,123 @@ pub struct Choice {
     pub acknowledge_warnings: bool,
 }
 
+/// Whether `ip` is off the public internet. The same ranges as the gateway's
+/// `is_public_ip` (`src/net/url_guard.rs`); keep the two alike.
 fn private(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
-            let o = v4.octets();
+            let [a, b, c, _] = v4.octets();
             v4.is_private()
                 || v4.is_loopback()
                 || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
                 || v4.is_multicast()
-                || o[0] == 0
-                || (o[0] == 100 && (64..128).contains(&o[1]))
-                || (o[0] == 169 && o[1] == 254)
+                || v4.is_documentation()
+                || a == 0
+                // Carrier-grade NAT (also Tailscale).
+                || (a == 100 && (64..128).contains(&b))
+                // IETF protocol assignments, then benchmarking.
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 198 && (b == 18 || b == 19))
+                // Reserved, and broadcast.
+                || a >= 240
         }
         IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return private(IpAddr::V4(v4));
-            }
-            let first = v6.segments()[0];
+            let [first, second, ..] = v6.segments();
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
+                // Unique local, link-local, documentation.
                 || (first & 0xfe00) == 0xfc00
                 || (first & 0xffc0) == 0xfe80
+                || (first == 0x2001 && second == 0x0db8)
+                // NAT64 can reach private IPv4 ranges.
+                || (first == 0x0064 && second == 0xff9b)
+                // IPv4 written as IPv6, mapped or compatible.
+                || v6.to_ipv4().is_some_and(|v4| private(IpAddr::V4(v4)))
         }
     }
+}
+
+/// The host and port of an `https://` URL's authority. Only plain names and
+/// addresses pass, so Git cannot read the host differently from this check
+/// and look up a name that was never pinned.
+fn host_port(authority: &str) -> Option<(String, u16)> {
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let (ip, port) = rest.split_once(']')?;
+        ip.parse::<Ipv6Addr>().ok()?;
+        (
+            ip,
+            port.strip_prefix(':')
+                .or(port.is_empty().then_some("443"))?,
+        )
+    } else {
+        let (host, port) = authority.split_once(':').unwrap_or((authority, "443"));
+        let plain = host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+        // `2130706433` and `0x7f.1` are addresses in disguise.
+        let last = host.rsplit('.').next().unwrap_or_default();
+        let numeric = last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x");
+        if !plain || (numeric && host.parse::<Ipv4Addr>().is_err()) {
+            return None;
+        }
+        (host, port)
+    };
+    if !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port = port.parse().ok().filter(|p| *p != 0)?;
+    Some((host.to_ascii_lowercase(), port))
+}
+
+/// The addresses `host` has now, refused when any is internal and no admin
+/// allowed the host.
+fn addresses(host: &str, port: u16, cfg: &ImportConfig) -> Result<Vec<IpAddr>> {
+    let bad = |m: &str| StoreError::Invalid(vec![format!("repo URL {m}")]);
+    let addrs = match host.parse::<IpAddr>() {
+        Ok(ip) => vec![ip],
+        Err(_) => (cfg.resolve)(host, port).map_err(|_| bad("host does not resolve"))?,
+    };
+    if addrs.is_empty() {
+        return Err(bad("host does not resolve"));
+    }
+    if !host_is_allowed(host, cfg) && addrs.iter().copied().any(private) {
+        return Err(bad("points to an internal address"));
+    }
+    Ok(addrs)
+}
+
+fn host_is_allowed(host: &str, cfg: &ImportConfig) -> bool {
+    cfg.allowed_hosts
+        .iter()
+        .any(|h| h.eq_ignore_ascii_case(host))
+}
+
+/// Checks the host's addresses and returns the Git setting that makes Git
+/// connect to those and never look the name up again. A DNS answer that
+/// changes after the check cannot move the connection. `None` when the URL
+/// holds an address, since there is no name to look up.
+fn pin(url: &str, cfg: &ImportConfig) -> Result<Option<String>> {
+    let (host, port) = url
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split('/').next())
+        .and_then(host_port)
+        .ok_or_else(|| StoreError::Invalid(vec!["repo URL has an invalid host".into()]))?;
+    let addrs = addresses(&host, port, cfg)?;
+    if host.parse::<IpAddr>().is_ok() {
+        return Ok(None);
+    }
+    let list: Vec<String> = addrs
+        .iter()
+        .map(|ip| match ip {
+            IpAddr::V4(v4) => v4.to_string(),
+            IpAddr::V6(v6) => format!("[{v6}]"),
+        })
+        .collect();
+    Ok(Some(format!(
+        "http.curloptResolve={host}:{port}:{}",
+        list.join(",")
+    )))
 }
 
 /// Checks a repo URL and returns `(owner, repo)`. HTTPS only, no user
@@ -219,11 +314,7 @@ pub fn check_url(url: &str, cfg: &ImportConfig) -> Result<(String, String)> {
     if authority.contains('@') {
         return Err(bad("must not carry a user or token; name a secret instead"));
     }
-    let host = authority
-        .rsplit_once(':')
-        .map_or(authority, |(h, _)| h)
-        .trim_matches(['[', ']'])
-        .to_ascii_lowercase();
+    let (host, port) = host_port(authority).ok_or_else(|| bad("has an invalid host"))?;
     let segments: Vec<&str> = path
         .split(['?', '#'])
         .next()
@@ -234,25 +325,11 @@ pub fn check_url(url: &str, cfg: &ImportConfig) -> Result<(String, String)> {
     let [.., owner, repo] = segments.as_slice() else {
         return Err(bad("has no owner/repo"));
     };
-    let allowed = cfg
-        .allowed_hosts
-        .iter()
-        .any(|h| h.eq_ignore_ascii_case(&host));
-    if !allowed {
+    if !host_is_allowed(&host, cfg) {
         if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".internal") {
             return Err(bad("points to an internal host"));
         }
-        let addrs: Vec<IpAddr> = match host.parse::<IpAddr>() {
-            Ok(ip) => vec![ip],
-            Err(_) => (host.as_str(), 443)
-                .to_socket_addrs()
-                .map_err(|_| bad("host does not resolve"))?
-                .map(|a| a.ip())
-                .collect(),
-        };
-        if addrs.is_empty() || addrs.into_iter().any(private) {
-            return Err(bad("points to an internal address"));
-        }
+        addresses(&host, port, cfg)?;
     }
     Ok((slug(owner), slug(repo.trim_end_matches(".git"))))
 }
@@ -305,6 +382,11 @@ fn fetch(
     token: Option<&str>,
     cfg: &ImportConfig,
 ) -> Result<()> {
+    let pinned = if cfg.allow_local && url.starts_with("file://") {
+        None
+    } else {
+        pin(url, cfg)?
+    };
     let mut cmd = Command::new("git");
     cmd.arg("--git-dir")
         .arg(store)
@@ -314,6 +396,9 @@ fn fetch(
         .args(["-c", "protocol.https.allow=always"])
         .args(["-c", "submodule.recurse=false"])
         .args(["-c", "core.symlinks=false"]);
+    if let Some(pinned) = pinned {
+        cmd.arg("-c").arg(pinned);
+    }
     if cfg.allow_local {
         cmd.args(["-c", "protocol.file.allow=always"]);
     }

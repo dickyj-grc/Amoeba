@@ -317,6 +317,16 @@ fn urls_must_be_https_and_not_internal() {
         "https://[::1]/a/b",
         "https://localhost/a/b",
         "https://github.com/",
+        // IPv4 written as IPv6, and NAT64.
+        "https://[::ffff:169.254.169.254]/a/b",
+        "https://[64:ff9b::a9fe:a9fe]/a/b",
+        // Hosts Git could read differently from the check.
+        "https://2130706433/a/b",
+        "https://0x7f.1/a/b",
+        "https://github.com./a/b",
+        "https://ex%61mple.com/a/b",
+        "https://github.com:/a/b",
+        "https://github.com\\x/a/b",
     ] {
         assert!(check_url(bad, &cfg).is_err(), "{bad}");
     }
@@ -328,6 +338,59 @@ fn urls_must_be_https_and_not_internal() {
         check_url("https://git.corp/team/Skills.git", &allowed).unwrap(),
         ("team".to_string(), "skills".to_string())
     );
+}
+
+/// The name does not exist in DNS, so a connection can only come from the pin.
+// @lat: [[skills#Imported skills#Fetching safely#Git connects to the checked address]]
+#[test]
+fn git_connects_to_the_checked_address_and_never_looks_the_name_up_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (store, _) = GitStore::open(tmp.path().join("skills.git"), None).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let cfg = ImportConfig {
+        allowed_hosts: vec!["rebind.invalid".into()],
+        timeout: std::time::Duration::from_secs(3),
+        resolve: |_, _| Ok(vec!["127.0.0.1".parse().unwrap()]),
+        ..Default::default()
+    };
+    // The listener never answers TLS, so the fetch itself fails.
+    store
+        .import_preview(
+            &cfg,
+            &format!("https://Rebind.invalid:{port}/a/b"),
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        listener.accept().is_ok(),
+        "git did not use the pinned address"
+    );
+}
+
+/// DNS answers with a public address first and an internal one after.
+// @lat: [[skills#Imported skills#Fetching safely#A changed DNS answer is refused]]
+#[test]
+fn a_dns_answer_that_turns_internal_before_the_fetch_is_refused() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+    let tmp = tempfile::tempdir().unwrap();
+    let (store, _) = GitStore::open(tmp.path().join("skills.git"), None).unwrap();
+    let cfg = ImportConfig {
+        resolve: |_, _| {
+            let first = LOOKUPS.fetch_add(1, Ordering::SeqCst) == 0;
+            let ip = if first { "1.1.1.1" } else { "169.254.169.254" };
+            Ok(vec![ip.parse().unwrap()])
+        },
+        ..Default::default()
+    };
+    let err = store
+        .import_preview(&cfg, "https://rebind.invalid/a/b", None, None)
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("internal address"), "{err:?}");
+    assert_eq!(LOOKUPS.load(Ordering::SeqCst), 2);
 }
 
 #[test]

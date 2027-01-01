@@ -14,7 +14,7 @@ A user hands the gateway a URL, and the gateway fetches it from inside the netwo
 
 **Seen in:** IBM ContextForge MCP Gateway, CVE-2026-136657 (published 2 December 2026, fixed in 1.1.2). Its LLMChat feature checked a user-supplied MCP server URL, then passed the hostname to the streamable-HTTP transport, which resolved it again. A DNS answer that changed in between let an authenticated user list and invoke tools on internal MCP servers. An earlier one, CVE-2026-110194, fetched OAuth endpoints from authorization-server metadata without checks.
 
-**Stopped by:** [[security#URL guard]]. The URLs Amoeba fetches on someone else's say, OAuth client metadata documents and Git build sources, go through it. [[src/net/url_guard.rs#pinned_client]] connects to the address [[src/net/url_guard.rs#resolve_public]] checked and never resolves the name again; Git gets the same pin through `http.curloptResolve` ([[security#URL guard#Git sources are pinned]]).
+**Stopped by:** [[security#URL guard]]. The URLs Amoeba fetches on someone else's say, OAuth client metadata documents and Git build sources, go through it. [[src/net/url_guard.rs#pinned_client]] connects to the address [[src/net/url_guard.rs#resolve_public]] checked and never resolves the name again; Git gets the same pin through `http.curloptResolve` ([[security#URL guard#Git sources are pinned]]). The skills importer, a separate program, does the same for the repos it fetches ([[skills#Imported skills#Fetching safely]]).
 
 **Left open:** an operator's `AMOEBA_PRIVATE_HOSTS_ALLOWED` skips the address check for the hosts it names (still pinned).
 

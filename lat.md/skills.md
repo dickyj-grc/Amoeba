@@ -168,11 +168,20 @@ Each pending skill says why it needs review: new skill, `requires` changed, scri
 
 Fetching runs the `git` command over HTTPS only, with no hooks, submodules, LFS, redirects or prompts. Nothing from the repo is ever run.
 
-[[services/amoeba-skills/src/import.rs#check_url]] refuses user info in the URL and hosts that resolve to internal addresses, unless listed in `SKILLS_GIT_ALLOWED_HOSTS`.
+[[services/amoeba-skills/src/import.rs#check_url]] refuses user info in the URL and hosts that resolve to internal addresses, unless listed in `SKILLS_GIT_ALLOWED_HOSTS`. It also refuses hosts Git could read differently, such as `0x7f.1` or a trailing dot. Right before each fetch, [[services/amoeba-skills/src/import.rs#pin]] looks the host up, checks the addresses again and pins Git to them, also for a listed host. The refused ranges match the gateway's [[security#URL guard#Private addresses are refused]]; the crates share no code, so change both together.
 
 A private repo names an app secret (`token_secret`), never a token. The token reaches `git` through its environment only, so it is never in the URL, the arguments, the stored Git config, logs or errors. Links, oversized repos and fetches over the time limit are refused.
 
 Not built yet: connected mode for the company's own repo (proposals as pull requests), auto-publish, checks on wake, webhooks. The flow guard question is open: sync needs egress, and an app with egress is labelled `untrusted_input` and `sends_out` by default, which could refuse skill reads after a user touched private data. That needs a test on a live gateway, or a separate sync app.
+
+#### Git connects to the checked address
+
+A host that exists only in the test's resolver still gets Git's connection, so Git used the pinned address and did no lookup of its own.
+
+#### A changed DNS answer is refused
+
+A host that is public when the URL is checked and turns into the cloud metadata address before the fetch is refused, and Git never runs.
+
 ## Sandboxed scripts
 
 `sandbox` skills have scripts Amoeba runs itself, such as extracting data from text or cleaning a CSV, so it can truthfully record "ok" and "failed" ([[services/amoeba-skills/src/run.rs]]). This is the service side; the isolated runner is gateway work still to do.
