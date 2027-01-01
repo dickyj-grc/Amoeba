@@ -1,0 +1,40 @@
+# The quick start plus a demo PostgreSQL. Run from the repository root, since
+# Compose takes the paths below from the first file's folder:
+#
+#   docker compose -p amoeba-recipe -f docker-compose.quickstart.yml \
+#     -f examples/recipes/postgres-masking/compose.override.yml up -d --wait
+#
+# README.md makes the .env file with the secrets.
+services:
+  amoeba:
+    environment:
+      # Outside /etc/amoeba, so the data volume is the same as without a recipe.
+      - AMOEBA_CONFIG=/recipe/config.toml
+      - AMOEBA_LOCAL_JWT_SECRET=${AMOEBA_LOCAL_JWT_SECRET:?load the .env file of the recipe}
+      # The one network apps may join. The gateway itself must stay off it.
+      - AMOEBA_APP_NETWORKS=recipe-postgres
+    volumes:
+      - ./examples/recipes/postgres-masking/config.toml:/recipe/config.toml:ro
+
+  bank-db:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_PASSWORD=${RECIPE_DB_PASSWORD:?load the .env file of the recipe}
+      - READER_PASSWORD=${RECIPE_READER_PASSWORD:?load the .env file of the recipe}
+    volumes:
+      - ./examples/app-packages/finance-db/demo.sql:/docker-entrypoint-initdb.d/1-demo.sql:ro
+      - ./examples/recipes/postgres-masking/reader.sh:/docker-entrypoint-initdb.d/2-reader.sh:ro
+    healthcheck:
+      # Over TCP, which PostgreSQL opens only after the scripts above ran.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks:
+      - recipe-postgres
+
+networks:
+  # No published port and no way out: only the database service reaches it.
+  recipe-postgres:
+    name: recipe-postgres
+    internal: true

@@ -11,6 +11,7 @@ on:
     paths:
       - "**/docker-compose*.yml"
       - "**/compose.yaml"
+      - "**/compose.override.yml"
       - "examples/observability/**"
       - "scripts/check-compose.sh"
       - ".github/workflows/compose.yml"

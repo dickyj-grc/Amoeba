@@ -20,3 +20,9 @@ description: Amoeba is a gateway that exposes internal systems to AI agents with
 - [Status and roadmap](status.md): what is shipped and what is next.
 - [End-to-end tests](testing.md): the nightly test on DigitalOcean.
 - [Project README](https://github.com/dickyj-grc/Amoeba#readme): what Amoeba gives you, in one page.
+
+## Recipes
+
+Complete first jobs, in 5 to 10 steps with the expected output. CI runs each one as written.
+
+- [An agent reads PostgreSQL, with columns masked per role](https://github.com/dickyj-grc/Amoeba/tree/main/examples/recipes/postgres-masking): approved queries, masked columns, an audit record and the Activity page.

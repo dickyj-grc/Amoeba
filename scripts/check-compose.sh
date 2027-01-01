@@ -11,6 +11,7 @@ export AMOEBA_DOMAIN=mcp.example.com
 export TUNNEL_TOKEN=ci-placeholder
 export CONTROL_PLANE_API_KEY=ci-placeholder
 export CONTROL_PLANE_TUNNEL_ID=tunnel_ci
+export RECIPE_DB_PASSWORD=ci-placeholder RECIPE_READER_PASSWORD=ci-placeholder
 
 fail=0
 check() {
@@ -33,6 +34,9 @@ AMOEBA_SOCKET_PROXY_PREFIX=10.99.7 \
 check "quickstart + tunnel (cloudflare)" -f docker-compose.quickstart.yml -f docker-compose.tunnel.yml --profile cloudflare
 check "quickstart + tunnel (openai)" -f docker-compose.quickstart.yml -f docker-compose.tunnel.yml --profile openai
 check "public" -f docker-compose.public.yml
+for f in examples/recipes/*/compose.override.yml; do
+  check "quickstart + $f" -f docker-compose.quickstart.yml -f "$f"
+done
 for f in examples/app-packages/*/compose.yaml; do
   check "$f" -f "$f"
 done

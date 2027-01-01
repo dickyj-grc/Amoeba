@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Recipe: an agent reads PostgreSQL, with columns masked per role.** `examples/recipes/postgres-masking` goes from nothing to masked answers, an audit record and the Activity page in nine steps, with made-up data. CI runs the README as written (`recipes.yml`).
+
+### Fixed
+
+- **`docs/database.md` installs `finance-db` as written again.** The command used the development port (8064 instead of 8080) and left the `defs` folder out of the package, which the gateway refused.
+
 ## 0.2.4 — 2026-12-31
 
 A security release with five fixes, all for 0.2.3 and earlier. In three of them, an app installed by a `deployer` could reach other apps or receive traffic meant for them or for Docker ([GHSA-mfgq-4mff-7v5c](https://github.com/dickyj-grc/Amoeba/security/advisories/GHSA-mfgq-4mff-7v5c), [GHSA-6f2p-4r77-mmjp](https://github.com/dickyj-grc/Amoeba/security/advisories/GHSA-6f2p-4r77-mmjp), [GHSA-9m98-rfmp-2527](https://github.com/dickyj-grc/Amoeba/security/advisories/GHSA-9m98-rfmp-2527)). In the fourth, an app could use the admin API as the admin who called it ([GHSA-mp72-fqwq-j7v9](https://github.com/dickyj-grc/Amoeba/security/advisories/GHSA-mp72-fqwq-j7v9)). In the fifth, people deleted or changed with `amoeba-admin` kept their access until their tokens expired ([GHSA-mr7j-fvx8-rjmv](https://github.com/dickyj-grc/Amoeba/security/advisories/GHSA-mr7j-fvx8-rjmv)). Read "Before upgrading", upgrade, then follow "After upgrading". **Installs with `docker-compose.hardened.yml` also need the new Compose files.**
