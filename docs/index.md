@@ -9,6 +9,7 @@ description: Amoeba is a gateway that exposes internal systems to AI agents with
 - [Adding a library app](library-apps.md): add a ready-made app to the App library, check it locally, and what reviewers look for.
 - [amoeba-mcp](mcp-server.md): an MCP server that lets AI agents deploy and manage services on Amoeba.
 - [Malicious AI skills and what stops them](malicious-agent-skills.md): the LeaderboardCoup campaign, what does and doesn't protect a team, a checklist, and how Amoeba's skill library handles it.
+- [SSRF and AI agents](ssrf-ai-agents.md): how a URL an agent fetches can reach your internal network, fixes that fail, what works, and a checklist.
 - [MCP compatibility](compatibility.md): which MCP spec revisions each endpoint speaks, conformance results, and supported AI clients.
 - [Install and run](install.md): quick start, public HTTPS, VMs, 1-click images, releases, private mode, Docker Compose, backups, running from a checkout.
 - [Why Amoeba](why-amoeba.md): highlights, how it compares, who it is for.
