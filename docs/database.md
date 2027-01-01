@@ -102,7 +102,7 @@ Values written to a table are left out of the audit record (only their column na
 
 Access to an endpoint and access to a column are separate decisions. The gateway decides whether a caller may use `tables/customers` at all; the database service decides which columns that caller gets back.
 
-With the policy in 8.3, a `cs_agent` calling `GET /v1/finance-db/tables/customers/1` gets `id`, `name`, and `nik` as `************8901`. A `compliance` caller using the same URL gets every column. Masking is applied in the SQL the service generates (all but the last four characters are starred), so a value the caller is not entitled to never leaves the database.
+With the [definitions above](#definitions), a `cs_agent` calling `GET /v1/finance-db/tables/customers/1` gets `id`, `name`, and `nik` as `************8901`. A `compliance` caller using the same URL gets every column. Masking is applied in the SQL the service generates (all but the last four characters are starred), so a value the caller is not entitled to never leaves the database.
 
 - The default is `hide`.
 - When a caller has several roles, the most permissive one applies.
@@ -111,10 +111,10 @@ With the policy in 8.3, a `cs_agent` calling `GET /v1/finance-db/tables/customer
 
 ## Installing it
 
-`examples/app-packages/finance-db` is a working package with demo data (`demo.sql`):
+`examples/app-packages/finance-db` is a working package with demo data (`demo.sql`). To try it from start to finish, database included, follow the [PostgreSQL recipe](https://github.com/dickyj-grc/Amoeba/tree/main/examples/recipes/postgres-masking). What the package sets up:
 
 - **Connection string:** a secret, `DATABASE_URL`, so only the database service's container receives it.
-- **Definitions:** shipped as the `DB_DEFINITIONS` env default. Override it at install to use your own.
+- **Definitions:** shipped in the package as `defs/definitions.json` and kept by Amoeba as an [app file](manifest.md#files). Edit it before you zip the package, or change it later without a reinstall: `PUT /admin/apps/finance-db/files/defs/definitions.json`.
 - **Gateway access rules:** `operation_rules` give each table and query its own operation name, and `permissions` map those names to roles:
 
 ```yaml
@@ -131,8 +131,8 @@ permissions:
 ```
 
 ```bash
-cd examples/app-packages/finance-db && zip -r /tmp/finance-db.zip amoeba.yaml && cd -
-curl -X POST http://localhost:8064/admin/apps \
+cd examples/app-packages/finance-db && zip -r /tmp/finance-db.zip amoeba.yaml defs && cd -
+curl -X POST http://localhost:8080/admin/apps \
   -H "Authorization: Bearer $ADMIN_JWT" \
   -F package=@/tmp/finance-db.zip \
   -F 'values={"secrets":{"DATABASE_URL":"postgres://reader:...@db-host:5432/finance"}}'

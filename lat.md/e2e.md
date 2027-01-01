@@ -36,6 +36,20 @@ The image comes from `docker-release.yml` (`ghcr.io/dickyj-grc/amoeba-skills:lat
 
 The demo data plus two rows for the e2e org are loaded over SSH. Checked through the gateway: `cs_agent` gets `nik` masked and no `balance`, `compliance` gets both; other orgs' rows never come back; roles without the table or query operation get 403 from the gateway; the named query masks `nik` for `analyst` and stays in the org; unknown params and filters on a masked column are 400; only `compliance` writes. An admin `PUT` of `definitions.json` takes effect without a reinstall and shows in the file history.
 
+## Recipes
+
+Each folder in `examples/recipes/` is one complete first job for a new user. Its README is also its test: [[scripts/e2e/recipe.py#main]] runs the README's commands in one shell and compares what they print with the output shown there.
+
+`recipes.yml` runs every recipe each night and on pull requests that touch one, with the published images, because that is what a reader gets; it does not test the gateway of the branch. The step that clones the repository is skipped, since the checkout is what is under test. The last step, the clean-up, also runs after a failure, and a container, volume or network left behind fails the run.
+
+A recipe checks that its steps work and show what they promise. The rules behind them stay with the tests of each part, such as [[e2e#Database service]].
+
+### PostgreSQL with masked columns
+
+`examples/recipes/postgres-masking` starts the quick start with a demo PostgreSQL, installs `finance-db` and calls it through `/mcp/hub` as two roles, then reads the audit record and the Activity page's list.
+
+It brings its own `config.toml`, because the [[ledger]] behind Activity is off without one, and `AMOEBA_CONFIG` keeps that file out of the data volume. The service connects with an account that can only read. Activity is per organisation, so the recipe adds an admin to the demo bank's.
+
 ## Skill imports from Git
 
 `scripts/e2e/test_skills_import.py` installs a second copy of the skill library, `skills-import`, with egress on, as the package suggests for imports, and imports `deploy-to-amoeba` from this repository on GitHub.

@@ -1,0 +1,40 @@
+name: Recipes
+
+# Runs each recipe in examples/recipes/ as its README says, and compares the
+# output with the README's. With the published images, as a reader gets them.
+# See scripts/e2e/recipe.py and lat.md/e2e.md.
+
+on:
+  schedule:
+    - cron: '37 5 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "examples/recipes/**"
+      - "examples/app-packages/finance-db/**"
+      - "docker-compose.quickstart.yml"
+      - "scripts/e2e/recipe.py"
+      - ".github/workflows/recipes.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recipes-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  recipe:
+    name: ${{ matrix.recipe }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        recipe: [ postgres-masking ]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run the recipe
+        env:
+          RECIPE: ${{ matrix.recipe }}
+        run: '"examples/recipes/$RECIPE/test.sh"'
