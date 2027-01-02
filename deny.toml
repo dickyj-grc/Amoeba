@@ -10,12 +10,6 @@ version = 2
 # Vulnerabilities and unsound crates from the RustSec database fail the check.
 # A yanked version was usually pulled for a reason: it fails too.
 yanked = "deny"
-ignore = [
-    # git2 < 0.22: DiffBinaryFile::data() can read freed memory. amoeba-skills
-    # never reads binary diffs; the upgrade to 0.22 is its own pull request.
-    # Remove this line once it merges.
-    { id = "RUSTSEC-2026-0706", reason = "DiffBinaryFile is not used; git2 0.22 upgrade pending" },
-]
 
 [licenses]
 version = 2
