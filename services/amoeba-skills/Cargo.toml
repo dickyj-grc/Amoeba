@@ -1,6 +1,6 @@
 [package]
 name = "amoeba-skills"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2024"
 description = "Skills service for Amoeba: a company's SKILL.md library in Git, with proposals, review and per-skill access through the gateway"
 license = "MIT"
