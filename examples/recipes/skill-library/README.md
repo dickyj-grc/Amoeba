@@ -182,7 +182,7 @@ Unknown resource: skill://refund-reply/SKILL.md
 
 Hadi gets the same error as for a skill that does not exist.
 
-**With Claude Code**, connect as Sari and ask "A customer wants their money back for an order from last week. Use our company skill to draft the reply":
+This Claude Code section is optional. **With Claude Code**, connect as Sari and ask "A customer wants their money back for an order from last week. Use our company skill to draft the reply":
 
 ```sh
 claude mcp add --transport http amoeba-sari "$URL/mcp/hub" --header "Authorization: Bearer $SARI"
@@ -196,7 +196,7 @@ Open <http://localhost:8080>, sign in as `admin` with the password that `docker 
 
 ![The Activity page with the proposal, the refused publish and the reads](activity.png)
 
-The same from the command line, newest first, for the two people:
+The same from the command line, newest first:
 
 ```bash
 curl -fsS "$URL/admin/activity/requests?app=amoeba-skills" -H "Authorization: Bearer $ADMIN" \
