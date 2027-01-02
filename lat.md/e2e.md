@@ -50,6 +50,12 @@ A recipe checks that its steps work and show what they promise. The rules behind
 
 It brings its own `config.toml`, because the [[ledger]] behind Activity is off without one, and `AMOEBA_CONFIG` keeps that file out of the data volume. The service connects with an account that can only read. Activity is per organisation, so the recipe adds an admin to the demo bank's.
 
+### Deploy with amoeba-mcp
+
+`examples/recipes/agent-deploy` scaffolds a Python HTTP app with `amoeba-admin new-app` and deploys it through `amoeba-mcp` using a `deployer` token, then checks role access and deployer limits.
+
+It brings its own `config.toml` with the [[ledger]] on, like the PostgreSQL recipe, and runs `ghcr.io/dickyj-grc/amoeba-mcp:0.2` over stdio on `amoeba-net`. Deeper checks of `amoeba-mcp` stay in [[e2e#Deploys with amoeba-mcp]].
+
 ### Skill library
 
 `examples/recipes/skill-library` installs `amoeba-skills`, lets a support user propose a skill, and has the admin review, publish, grant and approve it. Two roles then search, list and read it through `/mcp/hub`.

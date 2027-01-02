@@ -26,4 +26,5 @@ description: Amoeba is a gateway that exposes internal systems to AI agents with
 Complete first jobs, in 5 to 10 steps with the expected output. CI runs each one as written.
 
 - [An agent reads PostgreSQL, with columns masked per role](https://github.com/dickyj-grc/Amoeba/tree/main/examples/recipes/postgres-masking): approved queries, masked columns, an audit record and the Activity page.
+- [An agent deploys an app with amoeba-mcp](https://github.com/dickyj-grc/Amoeba/tree/main/examples/recipes/agent-deploy): a scoped Deploy token, `deploy_service` over stdio, per-role access and deployer limits.
 - [A company skill library, with review and access per role](https://github.com/dickyj-grc/Amoeba/tree/main/examples/recipes/skill-library): a proposed skill, an admin's review, a grant to one role and the Activity page.
