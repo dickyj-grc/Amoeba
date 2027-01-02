@@ -56,6 +56,7 @@ From the console, deploy an app from the **App library**, a Docker image, a Git 
 |---|---|
 | [Install and run](docs/install.md) | Public HTTPS, VMs and cloud-init, 1-click images, releases, private mode, Docker Compose with Caddy, health and backups, running from a checkout |
 | [Why Amoeba](docs/why-amoeba.md) | Highlights, how it compares, who it is for |
+| [Settings](docs/settings.md) | Every `AMOEBA_*` environment variable, its default and what it changes |
 | [Architecture](docs/architecture.md) | Request flow, `services.json`, workload types, capacity, routing, operation rules |
 | [Sign-in and users](docs/auth.md) | Local JWT and JWKS, OAuth for ChatGPT and Claude, users, tokens |
 | [App packages](docs/app-packages.md) | Package layout, install, encrypted secrets, lifecycle |

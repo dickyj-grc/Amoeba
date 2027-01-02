@@ -21,7 +21,7 @@
 #                 (the 1-Click images' first boot).
 #
 # Environment:
-#   AMOEBA_VERSION  image tag of ghcr.io/dickyj-grc/amoeba (default: 0.1, the
+#   AMOEBA_VERSION  image tag of ghcr.io/dickyj-grc/amoeba (default: 0.2, the
 #                   newest 0.2.x release; "latest" follows main)
 #   AMOEBA_DOMAIN   optional public DNS name pointing at this VM: serves HTTPS
 #                   for it with a Let's Encrypt certificate (ports 80 and 443)
