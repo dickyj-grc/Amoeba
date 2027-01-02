@@ -9,7 +9,7 @@
 
 use crate::auth::issued::now_secs;
 use crate::auth::users::{UsersFileLock, write_private};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
