@@ -6,6 +6,7 @@ pub mod compose;
 pub mod container;
 pub mod docker_container;
 pub mod driver;
+pub mod jobs;
 pub mod leaver;
 pub mod names;
 pub mod reaper;

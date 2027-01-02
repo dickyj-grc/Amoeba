@@ -146,6 +146,9 @@ pub struct AppState {
     pub package_sources: std::sync::OnceLock<crate::apps::by_name::PackageSources>,
     /// When each pinned MCP app's tool list was last read.
     tool_checks: std::sync::Mutex<HashMap<String, std::time::Instant>>,
+    /// Run-once containers for work of Amoeba's own
+    /// ([`crate::lifecycle::jobs`]).
+    pub jobs: Arc<crate::lifecycle::jobs::Jobs>,
     pub users_file: String,
     pub catalog_path: String,
     config_dir: PathBuf,
@@ -237,6 +240,11 @@ impl AppState {
             confirm: Default::default(),
             package_sources: Default::default(),
             tool_checks: Default::default(),
+            jobs: crate::lifecycle::jobs::Jobs::new(
+                docker.clone(),
+                &config_dir,
+                crate::lifecycle::jobs::Jobs::slots_from_env(),
+            ),
             users_file: users_file.to_string(),
             catalog_path: config_path.to_string(),
             config_dir,
