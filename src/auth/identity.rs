@@ -58,6 +58,11 @@ struct Keys {
     public: [u8; 32],
 }
 
+/// Where the signing key is kept: [`KEY_FILE_ENV`], else in `dir`.
+pub(crate) fn key_file(dir: &std::path::Path) -> std::path::PathBuf {
+    std::env::var_os(KEY_FILE_ENV).map_or_else(|| dir.join("identity_key"), Into::into)
+}
+
 fn keys() -> &'static Keys {
     static KEYS: OnceLock<Keys> = OnceLock::new();
     KEYS.get_or_init(|| {

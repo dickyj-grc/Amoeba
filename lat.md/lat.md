@@ -2,6 +2,7 @@ This directory defines the high-level concepts, business logic, and architecture
 
 - [[gateway]] — How the proxy names operations, forwards caller identity, and injects upstream credentials.
 - [[secrets]] — How app secrets are declared, stored, validated, and sent from the web console.
+- [[lockdown]] — After a break-in: ending every token, renewing every saved key, unlocking from the server, and the decoy key.
 - [[deploy]] — Console deploy flow and building images from a Git repo or Dockerfile on the Amoeba host.
 - [[install-by-name]] — Install any MCP server from an MCP Registry, npm or PyPI name as a pinned, sandboxed, scale-to-zero app.
 - [[release]] — Release pipeline: multi-arch signed images, static binaries on the GitHub release, and the install scripts.

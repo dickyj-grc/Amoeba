@@ -257,6 +257,15 @@ Every Compose file pulls `ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.2}`: the
   **Upgrading from 0.2.4 or earlier:** the new image alone changes nothing, and the log says that saved keys are not encrypted. To turn it on, back up, fetch the new Compose file and start with it; the keys you have are encrypted at that start. An older version cannot read them any more, so going back means restoring that backup. Outside Docker, set `AMOEBA_ENCRYPTION_KEY_FILE` to a file outside the state directory.
 
   This does not protect against someone with root on the server, who can read both places, or someone signed in as an admin.
+- **After a break-in.** Disconnect the server from the internet if the intruder may have root on it. Then lock Amoeba down, in the console (**Keys**, then **Break-in? Lock down**) or on the server:
+
+  ```bash
+  docker exec amoeba amoeba-admin lockdown --reason "stolen laptop"
+  ```
+
+  Every app stops, and every sign-in, token and AI app connection ends. Sign in again, revoke each key at its vendor and save the new one on the **Keys** page, then open Amoeba with `docker exec amoeba amoeba-admin unlock`. If the server itself was taken over, rebuild it instead of cleaning it.
+
+  To hear about a break-in early, set `AMOEBA_ALERT_WEBHOOK_URL` in your own Compose file. Amoeba posts there when someone uses the decoy key, `/etc/amoeba/admin-token`. That file looks like an admin's token and opens nothing, so never use it yourself.
 - **Doctor.** `docker exec amoeba amoeba-admin doctor` checks the config, signing secret, file permissions, whether saved keys are encrypted and open, Docker access (it warns when the raw Docker socket is mounted), Docker version and the certificate cache, and exits 1 on a failure.
 
 ### Project Layout
