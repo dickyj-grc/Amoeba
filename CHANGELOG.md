@@ -24,6 +24,7 @@
 ### Dependencies
 
 - **Major upgrades:** git2 0.22 in `amoeba-skills` (a failed write to a skill's Git tree is now an error instead of being ignored), rcgen 0.14, hmac 0.13 with sha2 0.11 in the gateway, and vite 8, @vitejs/plugin-react 6 and TypeScript 7 in the console. Completes Dependabot's #128, #134, #136, #137, #138 and #140.
+- **More upgrades:** ed25519-dalek 3 (the gateway and `amoeba-skills`), notify 9, sha2 0.11 and base64 0.23 in `amoeba-skills`, vitest 5 and @types/node 26 in the console, and tokio 1.55.1 and hyper-util 0.1.23 everywhere. No code changes were needed. Completes Dependabot's #125, #126, #127, #129, #131, #132, #133, #135, #139 and #151.
 
 ## 0.2.4 — 2026-12-31
 
