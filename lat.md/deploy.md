@@ -155,6 +155,12 @@ Each runs under the default sandbox ([[gateway#Sandbox]]) and relaxes only what 
 
 A test walks every bundled manifest against the schema ([[src/apps/check.rs#schema_problems]], shared with the checker) and fails when a manifest uses a key the schema lacks, so new fields cannot ship undocumented. `docs/index.md` makes `docs/` ready to serve with GitHub Pages.
 
+### Settings reference
+
+`docs/settings.md` lists every `AMOEBA_*` variable with its default and effect, grouped by topic, with the security ones marked, linked from the README and listed in `llms.txt`.
+
+`tests/settings_reference.rs` collects what Amoeba reads: string literals in `src/`, `${AMOEBA_…}` in the Compose files (not the nightly test's) and `${AMOEBA_…:-default}` in the install scripts. It fails when one is not on the page, or the page lists one nothing reads. The backup marker `AMOEBA_BACKUP` and names with `_TEST_` are not settings.
+
 ### Checking a library app
 
 `amoeba-admin check-app library/<id>` (or `--all`) checks a package before review, with errors that exit 1 and warnings that only print. `docs/library-apps.md` is the contributor guide.

@@ -11,6 +11,7 @@
 
 ### Added
 
+- **Settings reference.** `docs/settings.md` lists every `AMOEBA_*` environment variable with its default and what it changes; 18 were documented nowhere before. A test keeps the page complete.
 - **Saved keys and lockdown.** The console's Keys page lists every saved key, without its value, and renews one in place. After a break-in, **Lock down** there, or `amoeba-admin lockdown` on the server, stops all apps and ends every sign-in, token and AI app connection, and the page becomes a checklist of keys to renew. Only `amoeba-admin unlock` on the server opens it again.
 - **A decoy key.** `admin-token` in the state directory looks like an admin's token and opens nothing. When someone uses it, Amoeba logs an error and posts to `AMOEBA_ALERT_WEBHOOK_URL`; `AMOEBA_DECOY_LOCKDOWN=1` also locks down.
 - **Recipe: an agent reads PostgreSQL, with columns masked per role.** `examples/recipes/postgres-masking` goes from nothing to masked answers, an audit record and the Activity page in nine steps, with made-up data. CI runs the README as written (`recipes.yml`).

@@ -8,6 +8,7 @@
 - [Adding a library app](https://github.com/dickyj-grc/Amoeba/blob/main/docs/library-apps.md): add a ready-made app to the App library and check it with `amoeba-admin check-app`.
 - [amoeba.yaml JSON Schema](https://raw.githubusercontent.com/dickyj-grc/Amoeba/main/docs/amoeba.schema.json): the same rules, machine-readable.
 - [Install and run](https://github.com/dickyj-grc/Amoeba/blob/main/docs/install.md): every way to run Amoeba, from the quick start to Docker Compose with Caddy.
+- [Settings reference](https://github.com/dickyj-grc/Amoeba/blob/main/docs/settings.md): every AMOEBA_* environment variable, its default and what it changes.
 - [Architecture](https://github.com/dickyj-grc/Amoeba/blob/main/docs/architecture.md): request flow, services.json, workload types, routing and operation rules.
 - [Sign-in and users](https://github.com/dickyj-grc/Amoeba/blob/main/docs/auth.md): local JWT, JWKS, the built-in OAuth server, users and tokens.
 - [Skill library](https://github.com/dickyj-grc/Amoeba/blob/main/docs/skills.md): hosting reviewed skills per role, and importing them from Git.

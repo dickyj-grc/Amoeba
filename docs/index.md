@@ -14,6 +14,7 @@ description: Amoeba is a gateway that exposes internal systems to AI agents with
 - [Why Amoeba](why-amoeba.md): highlights, how it compares, who it is for.
 - [Skill library](skills.md): hosting skills safely for the whole company, and importing them from Git.
 - [Database service](database.md): approved queries and per-role column masking for PostgreSQL.
+- [Settings reference](settings.md): every `AMOEBA_*` environment variable, its default and what it changes.
 - [Architecture](architecture.md): request flow, routing, workload types, capacity, operation rules.
 - [Sign-in and users](auth.md): local JWT and JWKS, the built-in OAuth server, users and tokens.
 - [App packages](app-packages.md): package layout, install, encrypted secrets, lifecycle.
