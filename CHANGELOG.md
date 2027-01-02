@@ -5,6 +5,9 @@
 ### Security
 
 - **Saved keys are encrypted on disk.** With the new Compose files, apps' secrets and sign-in provider tokens are encrypted with a key kept in a volume of its own, `amoeba-key`, so a stolen backup or state volume holds no usable key. **Save a recovery copy** (`docker exec amoeba amoeba-admin encryption-key`): a restored backup needs it. With the old Compose file nothing changes, and the log and `doctor` say so. To turn it on, back up first: an older version cannot read encrypted keys. See "Encryption of saved keys" in `docs/install.md`.
+- **The gateway no longer starts with a weak signing secret.** In `local_jwt` mode it refuses the value from older `.env.example` files, which anyone could use to sign in as an admin, and anything under 32 bytes. **If yours is one of these, set a new one before upgrading** (`openssl rand -hex 32`); everyone signs in again. `amoeba-admin upgrade` stops before changing anything. The quick start and `install.sh` generate a random one and are not affected.
+- **A new password or other roles set in the console end the user's sign-ins at once.** Before, a console session lasted until it expired, an hour by default. Changing your own password signs you out too. New roles still keep connected AI apps.
+- **A replaced app no longer keeps the secrets of the version before.** An install with `replace: true` deletes the secrets it does not give, and is refused with 400 when `upstream_auth` has no value for its secret. Give an app its secrets again when you upgrade it.
 
 ### Added
 

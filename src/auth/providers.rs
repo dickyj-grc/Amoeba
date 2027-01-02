@@ -480,6 +480,7 @@ pub async fn provision(
                     }),
                     disabled: None,
                     tokens_valid_after: None,
+                    sign_ins_valid_after: None,
                 },
             );
             info!(user = %wanted, provider = %provider.id(), "created a user on first sign-in");

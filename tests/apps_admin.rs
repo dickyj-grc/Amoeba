@@ -64,15 +64,15 @@ fn token_of_kind(sub: &str, roles: &[&str], kind: Option<&str>) -> String {
     .unwrap()
 }
 
+/// A catalog in a folder of its own: installs write `secrets/` and more next
+/// to it, and tests run at the same time.
 fn temp_catalog_path(label: &str) -> String {
-    std::env::temp_dir()
-        .join(format!(
-            "amoeba-apps-admin-api-test-{}-{label}.json",
-            std::process::id()
-        ))
-        .to_str()
-        .unwrap()
-        .to_string()
+    let dir = std::env::temp_dir().join(format!(
+        "amoeba-apps-admin-api-test-{}-{label}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("services.json").to_str().unwrap().to_string()
 }
 
 fn build_app(catalog_path: &str) -> Router {

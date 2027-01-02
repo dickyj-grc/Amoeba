@@ -78,6 +78,8 @@ pub async fn login(
             return Err(StatusCode::FORBIDDEN);
         }
 
+        // Right after a password change, which ended every token so far.
+        state.wait_past_cutoff(&payload.username).await;
         let ttl = token_ttl();
         let token = state
             .jwt_engine

@@ -285,20 +285,9 @@ impl AppManager {
             }
         }
 
-        // Materialize secrets.
-        fs::create_dir_all(&app_secrets_dir)?;
-        for (key, value) in &values.secrets {
-            let secret_path = app_secrets_dir.join(key);
-            let stored = crate::sealed::seal(&format!("{app_name}/{key}"), value);
-            fs::write(&secret_path, stored)?;
-            let mut perms = fs::metadata(&secret_path)?.permissions();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                perms.set_mode(0o600);
-            }
-            fs::set_permissions(&secret_path, perms)?;
-        }
+        // Kept aside until the install has passed every check, so a refused
+        // one leaves the running app its keys.
+        let staged_secrets = self.stage_secrets(&app_name, &values.secrets)?;
 
         // Update catalog under the mutex.
         let _guard = catalog_lock().lock().await;
@@ -351,10 +340,37 @@ impl AppManager {
         // keep serving the old one and the app would never appear.
         crate::config::watcher::validate_catalog(&catalog).map_err(AppManagerError::Validation)?;
         self.materialize_files(&app_name, &seeds, keep_files)?;
-        save_catalog(&self.catalog_path, &catalog)?;
+        replace_secrets(staged_secrets, &app_secrets_dir, || {
+            save_catalog(&self.catalog_path, &catalog)
+        })?;
 
         info!(app = %app_name, "installed/updated Amoeba app package");
         Ok(manifest)
+    }
+
+    /// Writes the secrets of an install to a new folder next to the apps'
+    /// own. It is removed when dropped, unless [`replace_secrets`] moves it.
+    fn stage_secrets(
+        &self,
+        app_name: &str,
+        secrets: &HashMap<String, String>,
+    ) -> Result<tempfile::TempDir, AppManagerError> {
+        let root = self.secrets_dir();
+        fs::create_dir_all(&root)?;
+        // A leading dot: never an app's name.
+        let staged = tempfile::Builder::new().prefix(".new-").tempdir_in(&root)?;
+        for (key, value) in secrets {
+            use std::io::Write;
+            let stored = crate::sealed::seal(&format!("{app_name}/{key}"), value);
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options
+                .open(staged.path().join(key))?
+                .write_all(stored.as_bytes())?;
+        }
+        Ok(staged)
     }
 
     /// Refuses a stack whose volumes or networks Docker would name like those
@@ -933,6 +949,38 @@ impl AppManager {
     }
 }
 
+/// Puts the staged secrets in the place of the app's old ones and runs
+/// `save`, which writes the catalog. Every old secret goes, also those not
+/// given again: the new version may be another image, and must not receive a
+/// key that was entered for the old one. When `save` fails, the old ones
+/// come back.
+// @lat: [[secrets#Replacing an app]]
+fn replace_secrets(
+    staged: tempfile::TempDir,
+    target: &Path,
+    save: impl FnOnce() -> Result<(), AppManagerError>,
+) -> Result<(), AppManagerError> {
+    let root = target.parent().unwrap_or(Path::new("."));
+    let old = tempfile::Builder::new().prefix(".old-").tempdir_in(root)?;
+    let kept = old.path().join("secrets");
+    let had_old = target.exists();
+    if had_old {
+        fs::rename(target, &kept)?;
+    }
+    let result = fs::rename(staged.path(), target)
+        .map_err(AppManagerError::from)
+        .and_then(|()| save());
+    if result.is_err() {
+        if target.exists() {
+            fs::remove_dir_all(target)?;
+        }
+        if had_old {
+            fs::rename(&kept, target)?;
+        }
+    }
+    result
+}
+
 /// Refuses to install onto a name another service holds, unless replacing.
 fn check_name_free(
     app_name: &str,
@@ -1292,6 +1340,20 @@ fn validate_values(manifest: &AppManifest, values: &InstallValues) -> Result<(),
                 "unexpected secret value: {key}"
             )));
         }
+    }
+
+    // The gateway sends this one upstream: without a value there is nothing
+    // to send, and a leftover of an earlier app must never be sent instead.
+    if let Some(auth) = &manifest.upstream_auth
+        && !values
+            .secrets
+            .get(&auth.secret)
+            .is_some_and(|v| !v.is_empty())
+    {
+        return Err(AppManagerError::Validation(format!(
+            "missing secret {}: upstream_auth sends it to the app",
+            auth.secret
+        )));
     }
 
     // Ensure provided env values correspond to declared fields.
@@ -2807,6 +2869,121 @@ permissions:
                 "{bad}: {result:?}"
             );
         }
+    }
+
+    /// The files in an app's secrets folder, by name and content.
+    fn saved_secrets(dir: &Path, app: &str) -> Vec<(String, String)> {
+        let mut files: Vec<_> = fs::read_dir(dir.join("secrets").join(app))
+            .map(|entries| {
+                entries
+                    .map(|e| e.unwrap())
+                    .map(|e| {
+                        (
+                            e.file_name().into_string().unwrap(),
+                            fs::read_to_string(e.path()).unwrap(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        files
+    }
+
+    // @lat: [[secrets#Replacing an app#Old keys are never reused]]
+    #[tokio::test]
+    async fn a_replacement_never_gets_the_old_apps_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = manager_in(dir.path());
+        let with_key = || InstallValues {
+            secrets: HashMap::from([("TOKEN".to_string(), "old-key".to_string())]),
+            replace: true,
+            ..Default::default()
+        };
+        let optional = image_manifest().replace("required: true", "required: false");
+        assert_ne!(
+            optional,
+            image_manifest(),
+            "the fixture's secret is required"
+        );
+        manager
+            .install(&package_zip_with_manifest(image_manifest()), with_key())
+            .await
+            .unwrap();
+        let no_key = || InstallValues {
+            replace: true,
+            ..Default::default()
+        };
+
+        // Another image that wants the key sent to it, without giving one.
+        let wants_it = format!(
+            "{}upstream_auth:\n  type: custom_header\n  header_name: x-key\n  secret: TOKEN\n",
+            optional.replace("hello-world:latest", "example/other:1")
+        );
+        let refused = manager
+            .install(&package_zip_with_manifest(&wants_it), no_key())
+            .await;
+        assert!(
+            matches!(&refused, Err(AppManagerError::Validation(m)) if m.contains("TOKEN")),
+            "{refused:?}"
+        );
+        let old = vec![("TOKEN".to_string(), "old-key".to_string())];
+        assert_eq!(saved_secrets(dir.path(), "test-image"), old);
+
+        // Without upstream_auth it installs, and the old key is gone.
+        manager
+            .install(&package_zip_with_manifest(&optional), no_key())
+            .await
+            .unwrap();
+        assert!(saved_secrets(dir.path(), "test-image").is_empty());
+    }
+
+    // @lat: [[secrets#Replacing an app#A refused install keeps the keys]]
+    #[tokio::test]
+    async fn a_late_refusal_keeps_the_running_apps_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = manager_in(dir.path());
+        let key = |value: &str| InstallValues {
+            secrets: HashMap::from([("TOKEN".to_string(), value.to_string())]),
+            replace: true,
+            ..Default::default()
+        };
+        manager
+            .install(&package_zip_with_manifest(image_manifest()), key("old-key"))
+            .await
+            .unwrap();
+        // Refused by the check of the finished service, after the early ones.
+        let mut late = key("new-key");
+        late.overrides = Some(AppOverrides {
+            catalog_rules: vec![crate::config::schema::OperationRule {
+                operation: "read".into(),
+                match_type: "path".into(),
+                values: Vec::new(),
+                path: Some("x".into()),
+            }],
+            ..Default::default()
+        });
+        assert!(
+            manager
+                .install(&package_zip_with_manifest(image_manifest()), late)
+                .await
+                .is_err()
+        );
+        let old = vec![("TOKEN".to_string(), "old-key".to_string())];
+        assert_eq!(saved_secrets(dir.path(), "test-image"), old);
+        // Nothing is left beside the app's folder either.
+        assert_eq!(fs::read_dir(dir.path().join("secrets")).unwrap().count(), 1);
+
+        // And when the catalog cannot be written.
+        let staged = manager
+            .stage_secrets("test-image", &key("new-key").secrets)
+            .unwrap();
+        let target = dir.path().join("secrets/test-image");
+        let failed = replace_secrets(staged, &target, || {
+            Err(AppManagerError::Conflict("disk full".into()))
+        });
+        assert!(failed.is_err());
+        assert_eq!(saved_secrets(dir.path(), "test-image"), old);
     }
 
     fn compose_manifest(name: &str, more: &str) -> String {

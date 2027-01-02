@@ -36,6 +36,16 @@ Doctor warns when the Docker CLI's API version is newer than the engine's, since
 
 With a domain, doctor reads the cached certificate's expiry: missing or under 14 days is a warning, expired is a failure.
 
+## Signing secret
+
+In local JWT mode the gateway starts only with a signing secret nobody else can know or guess, since whoever has it can sign in as any user with any role.
+
+[[src/config/settings.rs#check_signing_secret]] is used at start, by `amoeba --check-config` and by `amoeba-admin doctor`. An upgrade with a weak secret therefore stops at the config check, before anything is switched. `.env.example` leaves the value empty, which `docker-compose.yml` refuses too.
+
+### Weak secrets are refused
+
+The placeholders of old example files and anything under 32 bytes are refused with the way to make a good one; the error never repeats the secret.
+
 ## Upgrade
 
 `amoeba-admin upgrade` checks the config against the new version, backs up, switches, and waits for `/readyz`; if the new gateway is not ready in time it puts the old version and state back on its own.
@@ -58,7 +68,7 @@ Two installs exist and both are supported: Docker Compose from `scripts/install.
 
 `amoeba --check-config` loads the config and the state it names the way a start would, prints one line per check and exits 0, or prints `config error` and exits 1; it opens no ports and writes nothing.
 
-[[src/ops/check_config.rs#check_loaded]] resolves the signing secret, and parses the users file and service catalog when they exist. With bootstrap on and no secret yet, a stand-in is used, so a read-only state volume works. Unknown arguments to `amoeba` exit 2, so an old binary that would just start serving is caught by the upgrade's 30–60 s timeout instead.
+[[src/ops/check_config.rs#check_loaded]] checks the signing secret ([[ops#Signing secret]]), and parses the users file and service catalog when they exist. With bootstrap on and no secret yet, a stand-in is used, so a read-only state volume works. Unknown arguments to `amoeba` exit 2, so an old binary that would just start serving is caught by the upgrade's 30–60 s timeout instead.
 
 ### Config check
 

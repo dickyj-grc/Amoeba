@@ -298,6 +298,12 @@ impl Change {
                             json!({ "username": "ana", "password": PASSWORD,
                                 "roles": ["analyst"], "org_id": "o" }),
                         ),
+                        "password" => (
+                            "PATCH",
+                            "/admin/users/ana",
+                            json!({ "password": "another-password" }),
+                        ),
+                        "demote" => ("PATCH", "/admin/users/ana", json!({ "roles": ["analyst"] })),
                         other => panic!("{other}"),
                     };
                     let (status, body) = gw.call(method, uri, &boss, body).await;
@@ -311,6 +317,11 @@ impl Change {
 /// Makes `change` twice, on gateways of their own: what `ana` held is tried on
 /// the running one, and on one started after. Nobody else is touched.
 async fn nothing_is_left_after(label: &str, change: Change) {
+    only_left_after(label, change, &[]).await;
+}
+
+/// The same, for a change that lets `ana` keep `kept`.
+async fn only_left_after(label: &str, change: Change, kept: &[&str]) {
     let mut failed = Vec::new();
     for restart in [false, true] {
         let dir = home();
@@ -338,10 +349,11 @@ async fn nothing_is_left_after(label: &str, change: Change) {
             gw = start(dir.path());
             patience = Duration::ZERO;
         }
+        // What should stay is tried once; waiting for it to end is pointless.
         let left = ana.left(&gw, patience).await;
         let when = if restart { "restarted" } else { "running" };
         println!("LEFT | {label} | {when} | {}", left.join(", "));
-        if !left.is_empty() {
+        if left != kept {
             failed.push(format!("{when}: {left:?}"));
         }
         assert!(gw.accepts(&ben).await, "{label}: someone else's session");
@@ -377,6 +389,50 @@ async fn new_roles_on_the_server_leave_nothing() {
     let _alone = ALONE.lock().await;
     let change = Change::Server(&[&["update-user", "ana", "--roles", "analyst"]]);
     nothing_is_left_after("CLI demote", change).await;
+}
+
+// @lat: [[users#Safety rules#Changes end sign-ins]]
+#[tokio::test]
+async fn a_new_password_in_the_console_leaves_nothing() {
+    let _alone = ALONE.lock().await;
+    nothing_is_left_after("console password", Change::Console(&["password"])).await;
+}
+
+#[tokio::test]
+async fn new_roles_in_the_console_leave_only_the_connections() {
+    let _alone = ALONE.lock().await;
+    let change = Change::Console(&["demote"]);
+    only_left_after("console demote", change, &["oauth refresh"]).await;
+}
+
+/// The admin who changes their own password signs in again, and a copy of
+/// their old session can make neither a token nor another admin.
+#[tokio::test]
+async fn a_stolen_session_ends_with_the_old_password() {
+    let _alone = ALONE.lock().await;
+    let dir = home();
+    let gw = start(dir.path());
+    let (stolen, own) = (
+        gw.sign_in("ana", PASSWORD).await,
+        gw.sign_in("ana", PASSWORD).await,
+    );
+    next_second().await;
+    let new = json!({ "password": "another-password" });
+    let (changed, _) = gw.call("PATCH", "/admin/users/ana", &own, new).await;
+    assert_eq!(changed, StatusCode::OK);
+    let eve = json!({ "username": "eve", "password": PASSWORD, "roles": ["admin"], "org_id": "o" });
+    let token = json!({ "kind": "admin", "label": "t", "ttl_seconds": 86_400 });
+    for (method, uri, body) in [
+        ("GET", "/admin/users", json!({})),
+        ("POST", "/admin/users", eve),
+        ("POST", "/auth/mcp-token", token),
+    ] {
+        let (status, _) = gw.call(method, uri, &stolen, body).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+    }
+    // At once, without waiting for the next second.
+    let again = gw.sign_in("ana", "another-password").await;
+    assert!(gw.accepts(&again).await, "the new sign-in works");
 }
 
 // @lat: [[users#Deleting a user#A new user of the same name]]

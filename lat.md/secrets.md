@@ -50,6 +50,20 @@ The gateway does not start when a saved key does not open, says to put the recov
 
 Every value names the key it was made with. A new key on the first line of the key file takes over at the next start; the old line can go after that.
 
+## Replacing an app
+
+A replaced app starts with only the secrets of that install. The old ones are deleted, because the new version may be another image.
+
+[[src/apps/manager.rs#replace_secrets]] runs for every install with `replace: true`, an upgrade of the same app and one that takes an external service's name included. An upgrade therefore gives its secrets again.
+
+### Old keys are never reused
+
+A secret the new install does not give is removed from disk, and an `upstream_auth` whose secret has no value is refused, so a key entered for one image is never sent to another.
+
+### A refused install keeps the keys
+
+New values wait in a folder of their own until every check has passed and the catalog is written. An install refused before that leaves the running app's secrets as they were.
+
 ## Install-time validation
 
 Install rejects a secret it cannot place safely, before anything is written to disk.

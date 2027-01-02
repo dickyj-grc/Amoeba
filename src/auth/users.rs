@@ -28,6 +28,11 @@ pub struct User {
     /// their tokens count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens_valid_after: Option<u64>,
+    /// Like `tokens_valid_after`, but keeps the user's AI app connections:
+    /// set when an admin changes their roles in the console. Each connection
+    /// gets the new roles at its next refresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_ins_valid_after: Option<u64>,
 }
 
 impl User {
@@ -38,6 +43,12 @@ impl User {
     /// Refuses every token issued up to `now`, once the gateway reads this.
     pub fn end_tokens(&mut self, now: u64) {
         self.tokens_valid_after = Some(self.tokens_valid_after.unwrap_or(0).max(now));
+    }
+
+    /// Refuses every token issued up to `now`, but leaves the refresh tokens
+    /// of AI app connections alone ([`Self::sign_ins_valid_after`]).
+    pub fn end_sign_ins(&mut self, now: u64) {
+        self.sign_ins_valid_after = Some(self.sign_ins_valid_after.unwrap_or(0).max(now));
     }
 
     /// Disabled because their identity provider refused them: signing in
@@ -247,6 +258,7 @@ impl UserStore {
         self.deleted.clear();
         for user in self.users.values_mut().filter(|u| !u.is_disabled()) {
             user.tokens_valid_after = None;
+            user.sign_ins_valid_after = None;
         }
     }
 
@@ -271,6 +283,7 @@ impl UserStore {
                 idp: None,
                 disabled: None,
                 tokens_valid_after: None,
+                sign_ins_valid_after: None,
             },
         );
         Ok(())

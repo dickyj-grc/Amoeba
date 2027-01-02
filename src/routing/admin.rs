@@ -234,11 +234,25 @@ pub async fn update_user(
     store
         .update_user(&username, payload.password.as_deref(), roles, org)
         .map_err(to_http_error)?;
+    // Whoever knew the old password may be signed in, and tokens carry the
+    // roles they were made with. Also the caller's own: they sign in again.
+    let now = crate::auth::issued::now_secs();
+    if let Some(user) = store.users.get_mut(&username) {
+        if password_changed {
+            user.end_tokens(now);
+        } else if roles_changed {
+            user.end_sign_ins(now);
+        }
+    }
     store.save(&state.users_file).map_err(to_http_error)?;
+    // In memory before the lock is free, as `follow_users_file` expects.
+    if password_changed || roles_changed {
+        state.refuse_tokens_before(&username, now);
+    }
     drop((_file_lock, _guard));
 
-    // A new password ends every connected AI app; new roles end their
-    // current access tokens, so the next refresh carries the new roles.
+    // A new password ends every connected AI app; new roles keep them, and
+    // the next refresh carries the new roles.
     if password_changed {
         state.revoke_oauth_for_user(&username).await;
     } else if roles_changed {

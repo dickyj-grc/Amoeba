@@ -293,7 +293,7 @@ git clone https://github.com/dickyj-grc/Amoeba.git && cd Amoeba
 
 # 2. Set your own JWT signing secret
 cp .env.example .env
-# edit .env and replace the placeholder with a long random string
+sed -i.bak "s/^AMOEBA_LOCAL_JWT_SECRET=$/&$(openssl rand -hex 32)/" .env && rm .env.bak
 
 # 3. Provide a service catalog (container-name based, see 5.3 below)
 cp config/services.docker.example.json config/services.json

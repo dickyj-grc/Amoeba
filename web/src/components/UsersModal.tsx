@@ -377,7 +377,7 @@ const UserForm: React.FC<{
         </p>
       )}
       {editing.mode === 'password' && (
-        <p className="text-xs text-muted-foreground">This also disconnects their AI apps; they sign in again with the new password.</p>
+        <p className="text-xs text-muted-foreground">This signs them out everywhere and disconnects their AI apps; they sign in again with the new password.</p>
       )}
       {editing.mode === 'edit' && existing && existing.connected_apps > 0 && (
         <p className="text-xs text-muted-foreground">Connected AI apps pick up new roles at their next token refresh.</p>

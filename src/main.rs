@@ -134,7 +134,7 @@ async fn serve() {
     // Configure Authentication Mode
     let jwt_engine = match config.auth.mode.as_str() {
         AUTH_MODE_LOCAL_JWT => {
-            let secret = match config.auth.resolve_jwt_secret() {
+            let secret = match config.auth.signing_secret() {
                 Ok(secret) => lockdown.signing_secret(secret),
                 Err(e) => {
                     error!("configuration error: {e}");
@@ -417,7 +417,7 @@ async fn serve() {
     if config.oauth.enabled {
         let secret = config
             .auth
-            .resolve_jwt_secret()
+            .signing_secret()
             .map(|s| lockdown.signing_secret(s))
             .expect("checked when the engine was built");
         match amoeba::oauth::OAuthServer::new(&config.oauth, &secret, Some(app_state.config_dir()))
@@ -784,7 +784,7 @@ fn load_settings(check_only: bool) -> Result<AmoebaConfig, String> {
                 .expect("an absolute path");
             if check_only {
                 bootstrap::existing_jwt_secret(dir)?
-                    .unwrap_or_else(|| "created on first start".to_string())
+                    .unwrap_or_else(|| "created by the gateway on its first start".to_string())
             } else {
                 bootstrap::jwt_secret(dir)?
             }

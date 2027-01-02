@@ -2,7 +2,9 @@
 //! without starting it: config, signing secret, file permissions, Docker
 //! access and version, and the HTTPS certificate cache.
 
-use crate::config::settings::{AUTH_MODE_LOCAL_JWT, AmoebaConfig, TlsSettings};
+use crate::config::settings::{
+    AUTH_MODE_LOCAL_JWT, AmoebaConfig, TlsSettings, check_signing_secret,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -110,8 +112,7 @@ fn config_check(setup: &Setup, out: &mut Vec<Finding>) -> Option<AmoebaConfig> {
     }
 }
 
-/// HMAC secrets shorter than 32 bytes can be brute-forced offline from any
-/// token a user holds.
+/// The gateway does not start with a secret others can know or guess.
 fn secret_check(setup: &Setup, config: Option<&AmoebaConfig>, out: &mut Vec<Finding>) {
     let secret = match config {
         Some(c) if c.auth.mode != AUTH_MODE_LOCAL_JWT => return,
@@ -129,15 +130,10 @@ fn secret_check(setup: &Setup, config: Option<&AmoebaConfig>, out: &mut Vec<Find
     };
     out.push(match secret {
         Err(e) => finding(Level::Fail, "signing secret", e),
-        Ok(s) if s.len() < 32 => finding(
-            Level::Warn,
-            "signing secret",
-            format!(
-                "only {} bytes; use at least 32 (openssl rand -hex 32)",
-                s.len()
-            ),
-        ),
-        Ok(s) => finding(Level::Ok, "signing secret", format!("{} bytes", s.len())),
+        Ok(s) => match check_signing_secret(&s) {
+            Err(e) => finding(Level::Fail, "signing secret", e),
+            Ok(()) => finding(Level::Ok, "signing secret", format!("{} bytes", s.len())),
+        },
     });
 }
 
@@ -461,7 +457,7 @@ mod tests {
             &setup(dir.path(), &[("AMOEBA_LOCAL_JWT_SECRET", "short")]),
             false,
         );
-        assert_eq!(level_of(&short, "signing secret"), Level::Warn);
+        assert_eq!(level_of(&short, "signing secret"), Level::Fail);
         let missing = run(&setup(dir.path(), &[]), false);
         assert_eq!(level_of(&missing, "signing secret"), Level::Fail);
         std::fs::write(dir.path().join("jwt_secret"), "a".repeat(64)).unwrap();

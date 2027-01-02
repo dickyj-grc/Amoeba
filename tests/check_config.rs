@@ -44,6 +44,22 @@ fn check_config_accepts_good_and_refuses_broken_configs() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("config error"));
 }
 
+/// An upgrade runs this check first, so a weak secret stops it there.
+#[test]
+fn check_config_refuses_the_example_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "[auth]\nmode = \"local_jwt\"\njwt_secret = \"change_this_to_a_long_random_string\"\n",
+    )
+    .unwrap();
+    let out = amoeba(&config);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("openssl rand -hex 32"), "{err}");
+}
+
 #[test]
 fn unknown_arguments_are_refused() {
     let out = Command::new(env!("CARGO_BIN_EXE_amoeba"))

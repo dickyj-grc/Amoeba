@@ -696,7 +696,46 @@ impl AmoebaConfig {
     }
 }
 
+/// The shortest signing secret the gateway starts with. Anyone who holds a
+/// token can try shorter ones offline until one fits.
+pub const MIN_JWT_SECRET_BYTES: usize = 32;
+
+/// Starts of the placeholders in examples, this repository's old
+/// `.env.example` included. They are public, so whoever knows them can sign a
+/// token with any user and role.
+const PLACEHOLDER_SECRETS: [&str; 2] = ["change_this", "change-me"];
+
+/// Refuses a signing secret that others can know or guess. The error never
+/// repeats the secret.
+pub fn check_signing_secret(secret: &[u8]) -> Result<(), String> {
+    const FIX: &str = "set a random one (openssl rand -hex 32); everyone signs in again after that";
+    if PLACEHOLDER_SECRETS
+        .iter()
+        .any(|p| secret.to_ascii_lowercase().starts_with(p.as_bytes()))
+    {
+        return Err(format!(
+            "the signing secret is the example value, which anyone can use to sign in as an admin; {FIX}"
+        ));
+    }
+    if secret.len() < MIN_JWT_SECRET_BYTES {
+        return Err(format!(
+            "the signing secret has only {} bytes and needs at least {MIN_JWT_SECRET_BYTES}; {FIX}",
+            secret.len()
+        ));
+    }
+    Ok(())
+}
+
 impl AuthSettings {
+    /// The HMAC signing secret, if it is one the gateway may use
+    /// ([`check_signing_secret`]).
+    // @lat: [[ops#Signing secret]]
+    pub fn signing_secret(&self) -> Result<Vec<u8>, String> {
+        let secret = self.resolve_jwt_secret()?;
+        check_signing_secret(&secret)?;
+        Ok(secret)
+    }
+
     /// Resolves the HMAC signing secret, supporting "env:VAR_NAME" indirection.
     /// Fails when the referenced environment variable is unset — a missing
     /// secret must never silently degrade to a known default.
@@ -751,6 +790,25 @@ mod tests {
             {extra}
             "#
         )
+    }
+
+    // @lat: [[ops#Signing secret#Weak secrets are refused]]
+    #[test]
+    fn example_and_short_signing_secrets_are_refused() {
+        let check = |s: &str| check_signing_secret(s.as_bytes());
+        for public in [
+            "change_this_to_a_long_random_string",
+            "CHANGE_THIS_to_a_long_random_string",
+            "change-me-in-production-please-do-it-now",
+        ] {
+            let err = check(public).unwrap_err();
+            assert!(err.contains("example value"), "{err}");
+            assert!(!err.contains(public), "{err}");
+        }
+        let err = check(&"k".repeat(31)).unwrap_err();
+        assert!(err.contains("31 bytes"), "{err}");
+        assert!(check("").is_err());
+        assert!(check(&"k".repeat(32)).is_ok());
     }
 
     #[test]

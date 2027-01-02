@@ -30,7 +30,7 @@ revocation_file = "/etc/amoeba/revoked_tokens.json"
 
 ```
 
-The server reads this file from `$AMOEBA_CONFIG` (default `/etc/amoeba/config.toml`) once at startup. Startup fails closed: if `auth.jwt_secret = "env:VAR_NAME"` references an unset variable (or the config file is absent and `AMOEBA_LOCAL_JWT_SECRET` is unset), the process exits with an error rather than falling back to a known default secret. If no config file exists at all, Amoeba falls back to legacy environment-based configuration (`local_jwt` mode, fixed paths, `0.0.0.0:8080`).
+The server reads this file from `$AMOEBA_CONFIG` (default `/etc/amoeba/config.toml`) once at startup. Startup fails closed: if `auth.jwt_secret = "env:VAR_NAME"` references an unset variable (or the config file is absent and `AMOEBA_LOCAL_JWT_SECRET` is unset), the process exits with an error rather than falling back to a known default secret. It also refuses a secret under 32 bytes and the placeholder of older `.env.example` files; make one with `openssl rand -hex 32`. If no config file exists at all, Amoeba falls back to legacy environment-based configuration (`local_jwt` mode, fixed paths, `0.0.0.0:8080`).
 
 ---
 
@@ -252,7 +252,7 @@ Once at least one admin exists, everyone else can be managed over HTTP instead o
 | `POST` | `/admin/users/:username/disable` | — | `200` with what was revoked: no sign-in, and every token they hold is refused. `404` if unknown, `409` for yourself or the last admin, `500` with `"saved": false` if it holds only until a restart: retry |
 | `POST` | `/admin/users/:username/enable` | — | `200`: they can sign in again, but no token from before works. `404` if unknown |
 
-The web console's **Users** page uses these routes. A new password ends the user's connected AI apps (OAuth); new roles end their current access tokens so the next refresh carries the new roles. With `auth.mode = "jwks"` users are managed in your identity provider and these routes answer `409`.
+The web console's **Users** page uses these routes. A new password ends the user's sign-ins, personal tokens and connected AI apps (OAuth). New roles end their sign-ins and personal tokens; connected AI apps stay and get the new roles at their next refresh. Changing your own password signs you out too. With `auth.mode = "jwks"` users are managed in your identity provider and these routes answer `409`.
 
 People who sign in with an `[[auth.providers]]` entry are disabled by Amoeba when that provider refuses them; it asks every `[auth] leaver_check_minutes` (15). Such a disable ends when they sign in with it again, an admin's only with `/enable`. The page does not show who is disabled yet; `GET /admin/users` does. Before going back to a version without these routes, see "Before a rollback" in `lat.md/users.md`.
 

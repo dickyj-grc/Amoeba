@@ -14,11 +14,8 @@ use std::path::Path;
 pub fn check_loaded(config: &AmoebaConfig, services_file: &str) -> Result<Vec<String>, String> {
     let mut lines = vec![format!("auth mode {}", config.auth.mode)];
     if config.auth.mode == AUTH_MODE_LOCAL_JWT {
-        let secret = config.auth.resolve_jwt_secret()?;
-        if secret.is_empty() {
-            return Err("auth.jwt_secret is empty".into());
-        }
-        lines.push("signing secret resolves".into());
+        config.auth.signing_secret()?;
+        lines.push("signing secret is usable".into());
     }
     let users = &config.auth.users_file;
     if Path::new(users).is_file() {

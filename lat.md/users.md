@@ -44,7 +44,13 @@ Passwords need at least 8 characters; usernames are 1–64 letters, digits, `.`,
 
 A new password ends the user's OAuth connections at once; new roles end their current access tokens but keep the connections, so the next refresh carries the new roles.
 
-[[src/state.rs#AppState#revoke_oauth_for_user]] and [[src/state.rs#AppState#revoke_oauth_access_tokens_for_user]]. Console sign-in tokens keep their old roles until they expire (one hour by default); personal tokens end at once ([[gateway#Personal tokens#List and revoke]]).
+[[src/state.rs#AppState#revoke_oauth_for_user]] and [[src/state.rs#AppState#revoke_oauth_access_tokens_for_user]]. Personal tokens end at once ([[gateway#Personal tokens#List and revoke]]).
+
+### Changes end sign-ins
+
+A new password or other roles set in the console end the user's sign-ins at once and after a restart, the changing admin's own included, so a stolen session cannot outlive them.
+
+A password writes `tokens_valid_after`, as on the server. Roles write `sign_ins_valid_after` ([[src/auth/users.rs#User#end_sign_ins]]), which refuses the same tokens but keeps the AI app connections. Signing in again right after waits for the next second ([[src/state.rs#AppState#wait_past_cutoff]]), since a token from the change's own second is refused. A new organization alone ends nothing.
 
 ## Disabling a user
 
@@ -142,7 +148,7 @@ After `amoeba-admin delete-user`, all of the user's tokens are refused within se
 
 A new password or other roles set with `amoeba-admin update-user` end the user's sign-ins, personal tokens and connections: it writes `tokens_valid_after` ([[src/auth/users.rs#User#end_tokens]]). A new organization alone ends nothing.
 
-This is stricter than the console, where new roles keep the connections and a sign-in lasts until it expires ([[users#Safety rules#Changes reach connected apps]]).
+New roles are stricter here than in the console, which keeps the connections ([[users#Safety rules#Changes end sign-ins]]).
 
 ### A new user of the same name
 

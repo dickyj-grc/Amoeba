@@ -660,8 +660,15 @@ impl AppState {
     /// now is newer than the cutoff.
     pub async fn restore_returned(&self, user: &str) -> Result<(), AccessChangeError> {
         self.enable(user, "their own sign-in", true).await?;
-        // A token from the cutoff's own second is refused. Asked of the
-        // cutoff, since another sign-in may have enabled them just now.
+        // Asked of the cutoff, since another sign-in may have enabled them
+        // just now.
+        self.wait_past_cutoff(user).await;
+        Ok(())
+    }
+
+    /// Returns once a token issued now for `user` is accepted: one from the
+    /// second of the cutoff itself is refused.
+    pub async fn wait_past_cutoff(&self, user: &str) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
@@ -673,7 +680,6 @@ impl AppState {
             let past = Duration::from_nanos(now.subsec_nanos().into());
             tokio::time::sleep(Duration::from_secs(1) - past).await;
         }
-        Ok(())
     }
 
     /// In JWKS mode the identity provider has the users, and its tokens are not

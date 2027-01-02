@@ -97,6 +97,7 @@ impl RevocationStore {
                                 .is_some_and(|d| d.reason == DisableReason::Admin),
                             valid_after: u
                                 .tokens_valid_after
+                                .max(u.sign_ins_valid_after)
                                 .or(u.disabled.as_ref().map(|d| d.at))?,
                         };
                         Some((name.clone(), cutoff))
