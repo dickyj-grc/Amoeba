@@ -12,6 +12,7 @@ import {
   LibraryEntry,
   LoginResponse,
   OAuthConnectionsResponse,
+  SavedKeysResponse,
   UserInput,
   UsersResponse,
   ServiceItem,
@@ -376,6 +377,32 @@ class AmoebaApiClient {
   public async listConnections(user?: string): Promise<OAuthConnectionsResponse> {
     const query = user ? `?user=${encodeURIComponent(user)}` : '';
     return this.request<OAuthConnectionsResponse>(`/admin/oauth/connections${query}`);
+  }
+
+  public async listKeys(): Promise<SavedKeysResponse> {
+    return this.request<SavedKeysResponse>('/admin/keys');
+  }
+
+  public async renewKey(app: string, key: string, value: string): Promise<void> {
+    await this.request<null>(`/admin/keys/${encodeURIComponent(app)}/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ value }),
+    });
+  }
+
+  public async markKeyRevoked(app: string, key: string): Promise<void> {
+    await this.request<null>(
+      `/admin/keys/${encodeURIComponent(app)}/${encodeURIComponent(key)}/revoked`,
+      { method: 'POST' },
+    );
+  }
+
+  /** Stops all traffic and ends every token, this sign-in included. */
+  public async startLockdown(reason: string): Promise<void> {
+    await this.request<null>('/admin/lockdown', {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
   }
 
   public async revokeConnection(id: string): Promise<void> {

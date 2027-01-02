@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { api } from './api/client';
+import { api, ApiError } from './api/client';
 import { CliInfoModal } from './components/CliInfoModal';
 import { ConnectCard } from './components/ConnectCard';
 import { ConnectionsModal } from './components/ConnectionsModal';
+import { KeysModal } from './components/KeysModal';
 import { UsersModal } from './components/UsersModal';
 import { ActivityModal } from './components/ActivityModal';
 import { ExternalCatalogModal } from './components/ExternalCatalogModal';
@@ -28,6 +29,7 @@ export const App: React.FC = () => {
   const [isExternalOpen, setIsExternalOpen] = useState(false);
   const [isCliOpen, setIsCliOpen] = useState<boolean>(false);
   const [isConnectionsOpen, setIsConnectionsOpen] = useState<boolean>(false);
+  const [isKeysOpen, setIsKeysOpen] = useState<boolean>(false);
   const [isUsersOpen, setIsUsersOpen] = useState<boolean>(false);
   const [isActivityOpen, setIsActivityOpen] = useState<boolean>(false);
   const [selectedTestService, setSelectedTestService] = useState<ServiceItem | null>(null);
@@ -53,6 +55,10 @@ export const App: React.FC = () => {
       // If unauthorized, token is cleared by client
       if (!api.getToken()) {
         setIsAuthenticated(false);
+      }
+      // Locked down: only the keys can be worked on, so go there.
+      if (!options.silent && err instanceof ApiError && err.status === 503) {
+        setIsKeysOpen(true);
       }
     } finally {
       inFlight.current = false;
@@ -99,6 +105,7 @@ export const App: React.FC = () => {
         onLogout={handleLogout}
         onOpenCli={() => setIsCliOpen(true)}
         onOpenConnections={() => setIsConnectionsOpen(true)}
+        onOpenKeys={() => setIsKeysOpen(true)}
         onOpenUsers={() => setIsUsersOpen(true)}
         onOpenActivity={() => setIsActivityOpen(true)}
         isAuthenticated={isAuthenticated}
@@ -158,6 +165,8 @@ export const App: React.FC = () => {
         onClose={() => setSettingsService(null)}
         onSaved={() => fetchServices()}
       />
+
+      <KeysModal isOpen={isKeysOpen} onClose={() => setIsKeysOpen(false)} />
 
       <UsersModal isOpen={isUsersOpen} onClose={() => setIsUsersOpen(false)} />
 

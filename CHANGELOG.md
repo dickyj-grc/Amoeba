@@ -8,6 +8,8 @@
 
 ### Added
 
+- **Saved keys and lockdown.** The console's Keys page lists every saved key, without its value, and renews one in place. After a break-in, **Lock down** there, or `amoeba-admin lockdown` on the server, stops all apps and ends every sign-in, token and AI app connection, and the page becomes a checklist of keys to renew. Only `amoeba-admin unlock` on the server opens it again.
+- **A decoy key.** `admin-token` in the state directory looks like an admin's token and opens nothing. When someone uses it, Amoeba logs an error and posts to `AMOEBA_ALERT_WEBHOOK_URL`; `AMOEBA_DECOY_LOCKDOWN=1` also locks down.
 - **Recipe: an agent reads PostgreSQL, with columns masked per role.** `examples/recipes/postgres-masking` goes from nothing to masked answers, an audit record and the Activity page in nine steps, with made-up data. CI runs the README as written (`recipes.yml`).
 - **Recipe: an agent deploys an app with `amoeba-mcp`.** `examples/recipes/agent-deploy` scaffolds a small HTTP app, deploys it through `amoeba-mcp` with a scoped Deploy token, checks per-role access and deployer limits, and cleans up in eight steps. CI runs the README as written (`recipes.yml`).
 - **Recipe: a company skill library, with review and access per role.** `examples/recipes/skill-library` takes one skill from a proposal to an agent of the granted role in ten steps, and shows that other roles do not see it.
@@ -19,6 +21,7 @@
 
 ### Fixed
 
+- **`amoeba-admin` backup, restore and doctor no longer skip the option after one with a value.** `restore backup.age --dir /x --force` ignored `--force`.
 - **`docs/database.md` installs `finance-db` as written again.** The command used the development port (8064 instead of 8080) and left the `defs` folder out of the package, which the gateway refused.
 
 ### Dependencies

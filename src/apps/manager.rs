@@ -708,6 +708,39 @@ impl AppManager {
         Ok(())
     }
 
+    /// Saves a new value over a secret that exists. The old value is refused:
+    /// pasting it again would look like a renewal.
+    pub async fn renew_secret(
+        &self,
+        app: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<(), AppManagerError> {
+        // Shared with installs, which write the same files.
+        let _guard = catalog_lock().lock().await;
+        let name = format!("{app}/{key}");
+        if !is_safe_secret_key(app) || !is_safe_secret_key(key) {
+            return Err(AppManagerError::NotFound(format!("no saved key '{name}'")));
+        }
+        let path = self.secrets_dir().join(app).join(key);
+        let stored = match fs::read_to_string(&path) {
+            Ok(stored) => stored,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(AppManagerError::NotFound(format!("no saved key '{name}'")));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if crate::sealed::open(&name, &stored).is_ok_and(|old| old.trim_end() == value) {
+            return Err(AppManagerError::Validation(
+                "this is the key that is saved already; make a new one at the vendor first".into(),
+            ));
+        }
+        let tmp = path.with_file_name(format!(".{key}.new"));
+        crate::auth::users::write_private(&tmp, &crate::sealed::seal(&name, value))?;
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
     /// Updates access policy and writes the catalog so the watcher hot-reloads it.
     pub async fn update_policy(
         &self,
