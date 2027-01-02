@@ -1,0 +1,42 @@
+name: Dependencies
+
+# cargo-deny on the gateway and each service crate: RustSec advisories
+# (vulnerable, unsound or yanked crates), licenses, and crates from anywhere
+# but crates.io. Runs on pull requests that change a lockfile, on main, and
+# daily, since a new advisory can name a crate that was fine yesterday.
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    paths:
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "deny.toml"
+      - ".github/workflows/deny.yml"
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deny-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  cargo-deny:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [ ".", "services/amoeba-db", "services/amoeba-skills" ]
+    steps:
+    - uses: actions/checkout@v7
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-deny
+    - name: cargo deny check (${{ matrix.dir }})
+      working-directory: ${{ matrix.dir }}
+      run: cargo deny --locked --config "$GITHUB_WORKSPACE/deny.toml" check

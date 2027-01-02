@@ -12,6 +12,11 @@
 - **Recipe: an agent deploys an app with `amoeba-mcp`.** `examples/recipes/agent-deploy` scaffolds a small HTTP app, deploys it through `amoeba-mcp` with a scoped Deploy token, checks per-role access and deployer limits, and cleans up in eight steps. CI runs the README as written (`recipes.yml`).
 - **Recipe: a company skill library, with review and access per role.** `examples/recipes/skill-library` takes one skill from a proposal to an agent of the granted role in ten steps, and shows that other roles do not see it.
 
+### Supply chain
+
+- **`cargo-deny` in CI** (`deny.toml`, `.github/workflows/deny.yml`) checks the gateway's and both services' crates for RustSec advisories, yanked versions, licenses outside a permissive list, and sources other than crates.io, on pull requests, on `main` and daily. Its first run found curve25519-dalek 4.1.3 (RUSTSEC-2026-0620, a wrong result in the AVX-512 backend) and three yanked crates (chacha20 0.10.1, ecdsa 0.17.0, pin-project-lite 0.2.17); all four are updated here.
+- **Dependabot waits 7 days** before proposing a new release (`cooldown`), so a malicious or broken release is usually yanked before it is proposed. Security updates are not delayed.
+
 ### Fixed
 
 - **`docs/database.md` installs `finance-db` as written again.** The command used the development port (8064 instead of 8080) and left the `defs` folder out of the package, which the gateway refused.
