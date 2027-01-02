@@ -12,6 +12,7 @@ on:
     paths:
       - "examples/recipes/**"
       - "examples/app-packages/finance-db/**"
+      - "examples/app-packages/amoeba-skills/**"
       - "docker-compose.quickstart.yml"
       - "scripts/e2e/recipe.py"
       - ".github/workflows/recipes.yml"
@@ -31,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        recipe: [ postgres-masking, agent-deploy ]
+        recipe: [ postgres-masking, agent-deploy, skill-library ]
     steps:
       - uses: actions/checkout@v7
       - name: Run the recipe

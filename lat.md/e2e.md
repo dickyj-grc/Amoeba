@@ -56,6 +56,12 @@ It brings its own `config.toml`, because the [[ledger]] behind Activity is off w
 
 It brings its own `config.toml` with the [[ledger]] on, like the PostgreSQL recipe, and runs `ghcr.io/dickyj-grc/amoeba-mcp:0.2` over stdio on `amoeba-net`. Deeper checks of `amoeba-mcp` stay in [[e2e#Deploys with amoeba-mcp]].
 
+### Skill library
+
+`examples/recipes/skill-library` installs `amoeba-skills`, lets a support user propose a skill, and has the admin review, publish, grant and approve it. Two roles then search, list and read it through `/mcp/hub`.
+
+Only the granted role finds it; the other gets the error of a skill that does not exist. The recipe has its own `config.toml` for Activity, like the PostgreSQL one. Hiding an edited skill until it is approved again is described there but tested in [[e2e#E2E#Skill library]].
+
 ## Skill imports from Git
 
 `scripts/e2e/test_skills_import.py` installs a second copy of the skill library, `skills-import`, with egress on, as the package suggests for imports, and imports `deploy-to-amoeba` from this repository on GitHub.
