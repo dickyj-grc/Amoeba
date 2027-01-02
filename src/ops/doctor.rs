@@ -538,7 +538,7 @@ mod tests {
         );
 
         let cert = rcgen::generate_simple_self_signed(vec!["mcp.example.com".into()]).unwrap();
-        let pem = format!("{}{}", cert.key_pair.serialize_pem(), cert.cert.pem());
+        let pem = format!("{}{}", cert.signing_key.serialize_pem(), cert.cert.pem());
         std::fs::write(dir.path().join("cached_cert_abc"), pem).unwrap();
         let not_after = cert_not_after(
             std::fs::read(dir.path().join("cached_cert_abc"))

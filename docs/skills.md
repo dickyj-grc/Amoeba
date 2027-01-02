@@ -33,6 +33,8 @@ POST   /v1/amoeba-skills/skills/<name>/archive | /rollback   {"version"}        
 GET    /v1/amoeba-skills/export                              the whole repository, as tar    admin
 ```
 
+To try it from start to finish, follow the [skill library recipe](https://github.com/dickyj-grc/Amoeba/tree/main/examples/recipes/skill-library).
+
 Install `examples/app-packages/amoeba-skills`, then add `{source: endpoint, path: /access-catalog}` as its access catalog in Settings and grant each skill to the roles that should see it. A new skill has no grant, so it is invisible until you choose roles. See [`lat.md/skills.md`](https://github.com/dickyj-grc/Amoeba/blob/main/lat.md/skills.md) for the design.
 
 ## Importing skills from Git

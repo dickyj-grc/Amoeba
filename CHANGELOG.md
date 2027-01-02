@@ -9,10 +9,16 @@
 ### Added
 
 - **Recipe: an agent reads PostgreSQL, with columns masked per role.** `examples/recipes/postgres-masking` goes from nothing to masked answers, an audit record and the Activity page in nine steps, with made-up data. CI runs the README as written (`recipes.yml`).
+- **Recipe: an agent deploys an app with `amoeba-mcp`.** `examples/recipes/agent-deploy` scaffolds a small HTTP app, deploys it through `amoeba-mcp` with a scoped Deploy token, checks per-role access and deployer limits, and cleans up in eight steps. CI runs the README as written (`recipes.yml`).
+- **Recipe: a company skill library, with review and access per role.** `examples/recipes/skill-library` takes one skill from a proposal to an agent of the granted role in ten steps, and shows that other roles do not see it.
 
 ### Fixed
 
 - **`docs/database.md` installs `finance-db` as written again.** The command used the development port (8064 instead of 8080) and left the `defs` folder out of the package, which the gateway refused.
+
+### Dependencies
+
+- **Major upgrades:** git2 0.22 in `amoeba-skills` (a failed write to a skill's Git tree is now an error instead of being ignored), rcgen 0.14, hmac 0.13 with sha2 0.11 in the gateway, and vite 8, @vitejs/plugin-react 6 and TypeScript 7 in the console. Completes Dependabot's #128, #134, #136, #137, #138 and #140.
 
 ## 0.2.4 — 2026-12-31
 

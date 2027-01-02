@@ -1,0 +1,16 @@
+# The gateway's settings for this recipe: the quick start's defaults, plus the
+# ledger, which the console's Activity page reads. With a config file the
+# signing secret must be given; compose.override.yml passes it in.
+[server]
+bind_addr = "0.0.0.0:8080"
+
+[auth]
+mode = "local_jwt"
+jwt_secret = "env:AMOEBA_LOCAL_JWT_SECRET"
+users_file = "/etc/amoeba/users.json"
+revocation_file = "/etc/amoeba/revoked_tokens.json"
+
+[ledger]
+path = "/etc/amoeba/ledger.sqlite"
+environment = "recipe"
+data_class = "synthetic"
