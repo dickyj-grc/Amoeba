@@ -1,8 +1,9 @@
 name: Security E2E
 
-# Tries the security fixes of 0.2.4 on a gateway built from this commit, with
-# real Docker: one check per advisory. The nightly runs the same script on its
-# droplet. See scripts/e2e/security_fixes.py and lat.md/e2e.md.
+# Tries the security fixes and protections on a gateway built from this
+# commit, with real Docker: one check per advisory or protection. The nightly
+# runs the same script on its droplet. See scripts/e2e/security_fixes.py and
+# lat.md/e2e.md.
 
 on:
   push:

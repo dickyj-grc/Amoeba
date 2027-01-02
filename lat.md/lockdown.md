@@ -14,7 +14,7 @@ Nothing is deleted that cannot be made again: apps, files and saved keys stay, s
 
 A lockdown changes the key that signs tokens, refuses every token issued up to then, and removes stored AI app connections, personal tokens and identity provider sessions.
 
-The configured secret stays as it is: a random value in `lockdown.json` is mixed into it ([[src/lockdown.rs#Record#signing_secret]]), so a stolen `AMOEBA_LOCAL_JWT_SECRET` signs nothing afterwards, also once unlocked. Tokens of an identity provider (JWKS mode) are refused by their issue time. The gateway restarts to apply this, with exit code 75, which also closes open streams and WebSockets; Compose starts it again. At that start it stops every app.
+The configured secret stays as it is: a random value in `lockdown.json` is mixed into it ([[src/lockdown.rs#Record#signing_secret]]), so a stolen `AMOEBA_LOCAL_JWT_SECRET` signs nothing afterwards, also once unlocked. Tokens of an identity provider (JWKS mode) are refused by their issue time. The gateway restarts to apply this, with exit code 75, which also closes open streams and WebSockets; Compose starts it again. At that start it stops every app; the start-up readiness probes wait for the unlock before starting them again ([[src/apps/manager.rs#spawn_readiness_probe]]).
 
 ## What stays open
 
