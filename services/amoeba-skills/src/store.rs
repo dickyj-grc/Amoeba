@@ -294,7 +294,7 @@ impl GitStore {
             let mut update = TreeUpdateBuilder::new();
             for (path, content) in &files {
                 let blob = repo.blob(content.as_bytes())?;
-                update.upsert(path, blob, FileMode::Blob);
+                update.upsert(path, blob, FileMode::Blob)?;
             }
             let tree = repo.find_tree(update.create_updated(&repo, &empty)?)?;
             let sig = signature("amoeba")?;
@@ -421,16 +421,16 @@ impl GitStore {
         for old in Self::files_at(repo, base, name)? {
             let path = format!("{prefix}{}", old.path);
             if !new.contains(&path) {
-                update.remove(&path);
+                update.remove(&path)?;
             }
         }
         for f in files {
             let blob = repo.blob(f.content.as_bytes())?;
-            update.upsert(format!("{prefix}{}", f.path), blob, FileMode::Blob);
+            update.upsert(format!("{prefix}{}", f.path), blob, FileMode::Blob)?;
         }
         if let Some(settings) = settings {
             let blob = repo.blob(settings_yaml(settings)?.as_bytes())?;
-            update.upsert(SETTINGS_PATH, blob, FileMode::Blob);
+            update.upsert(SETTINGS_PATH, blob, FileMode::Blob)?;
         }
         Ok(update.create_updated(repo, base)?)
     }
@@ -944,7 +944,7 @@ impl SkillStore for GitStore {
         }
         let mut update = TreeUpdateBuilder::new();
         let blob = repo.blob(settings_yaml(&settings)?.as_bytes())?;
-        update.upsert(SETTINGS_PATH, blob, FileMode::Blob);
+        update.upsert(SETTINGS_PATH, blob, FileMode::Blob)?;
         let new_tree = update.create_updated(&repo, &tree)?;
         let sig = signature(admin)?;
         let message = format!(

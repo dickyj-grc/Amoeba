@@ -765,7 +765,7 @@ impl GitStore {
         let root = copy_root(&owner, &repo_name);
         let mut update = TreeUpdateBuilder::new();
         for (path, blob) in &upstream_paths {
-            update.upsert(format!("{root}/{path}"), *blob, FileMode::Blob);
+            update.upsert(format!("{root}/{path}"), *blob, FileMode::Blob)?;
         }
         let yaml =
             serde_yaml::to_string(&settings).map_err(|e| StoreError::Internal(e.to_string()))?;
@@ -773,7 +773,7 @@ impl GitStore {
             settings_path(&owner, &repo_name),
             repo.blob(yaml.as_bytes())?,
             FileMode::Blob,
-        );
+        )?;
         let new_tree = update.create_updated(&repo, &tree)?;
         let sig = signature(admin)?;
         let message = format!(
@@ -1114,12 +1114,12 @@ impl GitStore {
             for old in GitStore::files_in(&repo, &tree, &live_dir)? {
                 let path = join(&live_dir, &old.path);
                 if !incoming.contains(&path) {
-                    update.remove(path);
+                    update.remove(path)?;
                 }
             }
             for f in new_files {
                 let blob = repo.blob(f.content.as_bytes())?;
-                update.upsert(join(&dir, &f.path), blob, FileMode::Blob);
+                update.upsert(join(&dir, &f.path), blob, FileMode::Blob)?;
             }
             entry.path = c.path.clone();
             entry.enabled = true;
@@ -1139,7 +1139,7 @@ impl GitStore {
                 .iter()
                 .any(|d| d.is_empty() || path.starts_with(&format!("{d}/")))
             {
-                update.upsert(format!("{root}/{path}"), *blob, FileMode::Blob);
+                update.upsert(format!("{root}/{path}"), *blob, FileMode::Blob)?;
             }
         }
         if choices.len()
@@ -1157,7 +1157,7 @@ impl GitStore {
             settings_path(&owner, &repo_name),
             repo.blob(yaml.as_bytes())?,
             FileMode::Blob,
-        );
+        )?;
         let new_tree = update.create_updated(&repo, &tree)?;
         let sig = signature(admin)?;
         let names: Vec<&str> = choices.keys().map(String::as_str).collect();
@@ -1206,7 +1206,7 @@ impl GitStore {
         let keep: BTreeSet<&str> = old.iter().map(|f| f.path.as_str()).collect();
         for f in GitStore::files_in(&repo, &tree, &dir)? {
             if !keep.contains(f.path.as_str()) {
-                update.remove(join(&dir, &f.path));
+                update.remove(join(&dir, &f.path))?;
             }
         }
         for f in &old {
@@ -1214,7 +1214,7 @@ impl GitStore {
                 join(&dir, &f.path),
                 repo.blob(f.content.as_bytes())?,
                 FileMode::Blob,
-            );
+            )?;
         }
         skill.held = true;
         let yaml =
@@ -1223,7 +1223,7 @@ impl GitStore {
             settings_path(&owner, &repo_name),
             repo.blob(yaml.as_bytes())?,
             FileMode::Blob,
-        );
+        )?;
         let new_tree = update.create_updated(&repo, &tree)?;
         let sig = signature(admin)?;
         let message = format!(
