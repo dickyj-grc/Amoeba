@@ -23,6 +23,7 @@ use amoeba::routing::apps_admin::{
 };
 use amoeba::routing::auth::{issue_mcp_token, list_mcp_tokens, login, revoke, revoke_mcp_token};
 use amoeba::routing::installed_mcp::{mcp_delete, mcp_get, mcp_handler};
+use amoeba::routing::lockdown as lockdown_routes;
 use amoeba::routing::proxy::{proxy_handler, proxy_handler_root};
 use amoeba::routing::{health, hub, oauth, resource_metadata, sign_in};
 use amoeba::state::AppState;
@@ -111,6 +112,17 @@ async fn serve() {
 
     let revocation_store = RevocationStore::persistent(&config.auth.revocation_file);
 
+    // A lockdown changes the signing secret, and one that cannot be read must
+    // not open the gateway.
+    let state_dir = amoeba::state::config_dir_of(&services_file());
+    let lockdown = match amoeba::lockdown::Record::load(&state_dir) {
+        Ok(record) => record,
+        Err(e) => {
+            error!("cannot tell whether the gateway is locked down: {e}");
+            std::process::exit(1);
+        }
+    };
+
     let mut validation = Validation::default();
     if let Some(issuer) = &config.auth.issuer {
         validation.set_issuer(std::slice::from_ref(issuer));
@@ -123,7 +135,7 @@ async fn serve() {
     let jwt_engine = match config.auth.mode.as_str() {
         AUTH_MODE_LOCAL_JWT => {
             let secret = match config.auth.resolve_jwt_secret() {
-                Ok(secret) => secret,
+                Ok(secret) => lockdown.signing_secret(secret),
                 Err(e) => {
                     error!("configuration error: {e}");
                     std::process::exit(1);
@@ -348,6 +360,16 @@ async fn serve() {
             "/activity/summary",
             get(amoeba::routing::ledger_routes::activity_summary),
         )
+        .route("/keys", get(lockdown_routes::list_keys))
+        .route(
+            "/keys/:app/:key",
+            axum::routing::put(lockdown_routes::renew_key),
+        )
+        .route(
+            "/keys/:app/:key/revoked",
+            post(lockdown_routes::mark_revoked),
+        )
+        .route("/lockdown", post(lockdown_routes::start_lockdown))
         .route("/oauth/connections", get(oauth::list_connections))
         .route(
             "/oauth/connections/:id",
@@ -396,6 +418,7 @@ async fn serve() {
         let secret = config
             .auth
             .resolve_jwt_secret()
+            .map(|s| lockdown.signing_secret(s))
             .expect("checked when the engine was built");
         match amoeba::oauth::OAuthServer::new(&config.oauth, &secret, Some(app_state.config_dir()))
         {
@@ -459,6 +482,20 @@ async fn serve() {
     let app_state_for_metrics = app_state.clone();
     let ledger_auth_state = app_state.clone();
     let record_state = app_state.clone();
+    let guard_state = app_state.clone();
+    tokio::spawn({
+        let state = app_state.clone();
+        async move {
+            if let Some(locked) = state.lockdown.locked() {
+                warn!(
+                    by = %locked.by,
+                    "🔒 locked down: renew the saved keys in the console, then run `amoeba-admin unlock` on the server"
+                );
+                state.stop_all_apps().await;
+            }
+            state.lockdown.follow().await;
+        }
+    });
     // One MCP for every installed service. The handler checks the bearer
     // token itself, the same way the proxy does, because a service-scoped
     // token may list only the services it is allowed to call.
@@ -505,6 +542,11 @@ async fn serve() {
     } else {
         app
     };
+    // Before any route, the console's files and the proxy included.
+    let app = app.layer(middleware::from_fn_with_state(
+        guard_state,
+        lockdown_routes::guard,
+    ));
     // Outermost: every response, the console's included, gets an
     // `x-request-id`, and every API request one record (request_log).
     let app = app.layer(middleware::from_fn_with_state(
@@ -586,8 +628,12 @@ async fn serve() {
         }
     });
 
-    shutdown_signal().await;
-    let drain = drain_seconds();
+    let locking_down = tokio::select! {
+        () = shutdown_signal() => false,
+        () = shutdown_state.lockdown.restart.notified() => true,
+    };
+    // Open requests may be the intruder's; the admin's answer needs a moment.
+    let drain = if locking_down { 1 } else { drain_seconds() };
     info!("shutting down: no new connections; waiting up to {drain}s for open requests");
     let _ = stop_tx.send(true);
     let drained = tokio::time::timeout(std::time::Duration::from_secs(drain), async {
@@ -605,6 +651,10 @@ async fn serve() {
         let _ = tokio::task::spawn_blocking(move || ledger.shutdown()).await;
     }
     info!("stopped");
+    if locking_down {
+        // Not 0: a service manager that restarts on failure does too.
+        std::process::exit(75);
+    }
 }
 
 /// Binds `addr` or exits: a gateway that cannot listen is useless.

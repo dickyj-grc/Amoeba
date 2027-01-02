@@ -29,6 +29,8 @@ fn main() -> ExitCode {
         Some("update-user") => run_update_user(&args[1..]),
         Some("backup") => run_backup(&args[1..]),
         Some("restore") => run_restore(&args[1..]),
+        Some("lockdown") => run_lockdown(&args[1..]),
+        Some("unlock") => run_unlock(&args[1..]),
         Some("encryption-key") => run_encryption_key(&args[1..]),
         Some("doctor") => return run_doctor(&args[1..]),
         Some("check-app") => return run_check_app(&args[1..]),
@@ -57,6 +59,8 @@ fn print_usage() {
          \x20 amoeba-admin update-user <username> [--password <new>] [--roles r1,r2] [--org <org_id>] [--users-file <path>]\n\
          \x20 amoeba-admin backup <file|-> [--dir /etc/amoeba] [--passphrase-file <f> | --recipient <age1...>]\n\
          \x20 amoeba-admin restore <file|-> [--dir /etc/amoeba] [--passphrase-file <f> | --identity <keyfile>] [--force]\n\
+         \x20 amoeba-admin lockdown [--reason <text>] [--dir /etc/amoeba]\n\
+         \x20 amoeba-admin unlock [--force] [--dir /etc/amoeba]\n\
          \x20 amoeba-admin encryption-key [--set <file|->]\n\
          \x20 amoeba-admin doctor [--dir /etc/amoeba] [--no-docker]\n\
          \x20 amoeba-admin check-app <package-dir>... | --all [--root <repo>]\n\
@@ -204,6 +208,14 @@ mod tests {
     }
 
     #[test]
+    fn a_flag_after_one_with_a_value_counts() {
+        let flags = parse_ops_flags(&args(&["--dir", "/x", "--force", "a.age"])).unwrap();
+        assert_eq!(flags.dir.as_deref(), Some("/x"));
+        assert!(flags.force);
+        assert_eq!(flags.positional, ["a.age"]);
+    }
+
+    #[test]
     fn parses_add_user_flags() {
         let flags = parse_flags(&args(&[
             "dicky",
@@ -290,6 +302,8 @@ fn parse_ops_flags(args: &[String]) -> Result<OpsFlags, String> {
     let mut flags = OpsFlags::default();
     let mut i = 0;
     while i < args.len() {
+        // `next_value` moves past a flag and its value, so only the others
+        // move on by one here.
         match args[i].as_str() {
             "--dir" => flags.dir = Some(next_value(args, &mut i, "--dir")?),
             "--passphrase-file" => {
@@ -297,12 +311,20 @@ fn parse_ops_flags(args: &[String]) -> Result<OpsFlags, String> {
             }
             "--recipient" => flags.recipient = Some(next_value(args, &mut i, "--recipient")?),
             "--identity" => flags.identity = Some(next_value(args, &mut i, "--identity")?),
-            "--force" => flags.force = true,
-            "--no-docker" => flags.no_docker = true,
+            "--force" => {
+                flags.force = true;
+                i += 1;
+            }
+            "--no-docker" => {
+                flags.no_docker = true;
+                i += 1;
+            }
             other if other.starts_with("--") => return Err(format!("unknown flag {other}")),
-            other => flags.positional.push(other.to_string()),
+            other => {
+                flags.positional.push(other.to_string());
+                i += 1;
+            }
         }
-        i += 1;
     }
     Ok(flags)
 }
@@ -432,6 +454,48 @@ fn run_restore(args: &[String]) -> Result<(), String> {
             census.closed.len()
         );
     }
+    Ok(())
+}
+
+/// Locks the gateway down from the server; a running one notices within
+/// seconds, a stopped one at its next start.
+fn run_lockdown(args: &[String]) -> Result<(), String> {
+    let mut reason = String::new();
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--reason" {
+            reason = next_value(args, &mut i, "--reason")?;
+        } else {
+            rest.push(args[i].clone());
+            i += 1;
+        }
+    }
+    let flags = parse_ops_flags(&rest)?;
+    if !flags.positional.is_empty() {
+        return Err("usage: amoeba-admin lockdown [--reason <text>] [--dir D]".into());
+    }
+    let dir = state_dir(&flags);
+    amoeba::lockdown::lock(&dir, "amoeba-admin", &reason)?;
+    eprintln!(
+        "locked down. The gateway restarts within seconds: every sign-in, token and AI app \
+         connection ends, and no app can be called.\n\
+         Next:\n\
+         1. If someone may have root on this server, disconnect it: they can undo this.\n\
+         2. Set a new admin password (amoeba-admin update-user) and sign in to the console.\n\
+         3. Revoke each saved key at its vendor and save the new one there.\n\
+         4. amoeba-admin unlock"
+    );
+    Ok(())
+}
+
+fn run_unlock(args: &[String]) -> Result<(), String> {
+    let flags = parse_ops_flags(args)?;
+    if !flags.positional.is_empty() {
+        return Err("usage: amoeba-admin unlock [--force] [--dir D]".into());
+    }
+    amoeba::lockdown::unlock(&state_dir(&flags), flags.force)?;
+    eprintln!("unlocked; the gateway opens within seconds, and everyone signs in again");
     Ok(())
 }
 

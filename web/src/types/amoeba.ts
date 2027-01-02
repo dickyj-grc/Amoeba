@@ -182,6 +182,22 @@ export interface OAuthConnectionsResponse {
   connections: OAuthConnection[];
 }
 
+/** One saved key. The gateway never sends its value. */
+export interface SavedKey {
+  app: string;
+  key: string;
+  used_as: ('app_environment' | 'request_header')[];
+  sent_to?: string;
+  changed_at?: number;
+  /** What was done since the lockdown. */
+  done?: { at: number; by: string; how: 'renewed' | 'revoked' };
+}
+
+export interface SavedKeysResponse {
+  locked: { at: number; by: string; reason: string } | null;
+  keys: SavedKey[];
+}
+
 /** What a user's roles unlock on one service. */
 export interface UserReach {
   service: string;

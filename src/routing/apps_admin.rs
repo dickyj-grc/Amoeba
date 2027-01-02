@@ -948,7 +948,7 @@ fn note_catalog_change(
 
 /// Stops the app's container, if running, so the next request starts it
 /// again (recreated, since its spec changed).
-async fn restart_on_next_request(state: &AppState, app_name: &str) {
+pub(crate) async fn restart_on_next_request(state: &AppState, app_name: &str) {
     let driver = state.drivers.load().get(app_name).cloned();
     let runtime = state.runtime_states.load().get(app_name).cloned();
     let (Some(driver), Some(runtime)) = (driver, runtime) else {
@@ -1397,11 +1397,11 @@ pub async fn app_file_history(
         .map_err(map_manager_error)
 }
 
-fn app_manager(state: &AppState) -> AppManager {
+pub(crate) fn app_manager(state: &AppState) -> AppManager {
     AppManager::new(&state.catalog_path)
 }
 
-fn map_manager_error(e: AppManagerError) -> (StatusCode, String) {
+pub(crate) fn map_manager_error(e: AppManagerError) -> (StatusCode, String) {
     match e {
         AppManagerError::Validation(msg) => (StatusCode::BAD_REQUEST, msg),
         AppManagerError::Quota(msg) | AppManagerError::Conflict(msg) => (StatusCode::CONFLICT, msg),

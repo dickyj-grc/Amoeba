@@ -46,6 +46,9 @@ struct UserCutoffs {
     /// Set when `users.json` could not be read at startup: who is disabled
     /// is unknown, so every user token is refused (service tokens still work).
     unknown: bool,
+    /// Every token issued up to this second is refused, service tokens
+    /// included: a lockdown ended them ([`crate::lockdown`]).
+    everyone: u64,
 }
 
 impl RevocationStore {
@@ -117,6 +120,11 @@ impl RevocationStore {
         }
     }
 
+    /// Refuses every token issued up to `valid_after`, whoever holds it.
+    pub fn refuse_everything_before(&self, valid_after: u64) {
+        self.user_cutoffs().everyone = valid_after;
+    }
+
     /// Records a disable or enable of `user` in memory. The cutoff only
     /// moves forward, so tokens refused once stay refused.
     pub fn set_user_cutoff(&self, user: &str, disabled: bool, valid_after: u64) {
@@ -171,10 +179,13 @@ impl RevocationStore {
     /// a user. The shape of `sub` proves nothing: older accounts may be named
     /// `mcp:<app>` too, so an unmarked token is held to the user of that name.
     pub fn check_user(&self, claims: &Claims) -> Result<(), String> {
+        let cutoffs = self.users.read().unwrap_or_else(|e| e.into_inner());
+        if cutoffs.everyone > 0 && claims.iat.is_none_or(|iat| iat <= cutoffs.everyone) {
+            return Err("a lockdown ended every token from then".to_string());
+        }
         if claims.kind.as_deref() == Some("service") {
             return Ok(());
         }
-        let cutoffs = self.users.read().unwrap_or_else(|e| e.into_inner());
         if cutoffs.unknown {
             // Service tokens from before the mark have no `iat` either; a
             // delegated token's caller already passed this check.

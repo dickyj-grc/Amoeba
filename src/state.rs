@@ -146,6 +146,9 @@ pub struct AppState {
     pub package_sources: std::sync::OnceLock<crate::apps::by_name::PackageSources>,
     /// When each pinned MCP app's tool list was last read.
     tool_checks: std::sync::Mutex<HashMap<String, std::time::Instant>>,
+    /// Whether an admin has locked the gateway down, and the decoy key
+    /// ([`crate::lockdown`]).
+    pub lockdown: Arc<crate::lockdown::Lockdown>,
     pub users_file: String,
     pub catalog_path: String,
     config_dir: PathBuf,
@@ -193,6 +196,11 @@ impl AppState {
             .ok();
 
         let config_dir = config_dir_of(config_path);
+        // First: it removes stored sign-ins that are read below.
+        let lockdown = crate::lockdown::Lockdown::open(&config_dir).unwrap_or_else(|e| {
+            tracing::error!("{e}; refusing all traffic");
+            crate::lockdown::Lockdown::closed(&config_dir)
+        });
         let initial_drivers = driver::build_all(&initial_catalog, &config_dir, docker.clone());
 
         // A bare `reqwest::Client::new()` has no timeout at all, so a backend that
@@ -237,6 +245,7 @@ impl AppState {
             confirm: Default::default(),
             package_sources: Default::default(),
             tool_checks: Default::default(),
+            lockdown: Arc::new(lockdown),
             users_file: users_file.to_string(),
             catalog_path: config_path.to_string(),
             config_dir,
@@ -253,6 +262,12 @@ impl AppState {
         }
         for store in state.user_cutoff_stores() {
             store.load_user_cutoffs(users.as_ref().map_err(Clone::clone));
+        }
+
+        if let Some(at) = state.lockdown.record().tokens_valid_after {
+            for store in state.user_cutoff_stores() {
+                store.refuse_everything_before(at);
+            }
         }
 
         Self::watch_config(state.clone(), config_path.to_string());
@@ -452,6 +467,22 @@ impl AppState {
         if let Some(store) = &self.revocation_store {
             for jti in jtis {
                 store.revoke(jti.clone()).await;
+            }
+        }
+    }
+
+    /// Stops every app, for a lockdown: a stolen way into one must not go on
+    /// working behind the gateway.
+    pub async fn stop_all_apps(&self) {
+        let drivers = self.drivers.load_full();
+        for (app, driver) in drivers.iter() {
+            match driver.stop().await {
+                Ok(()) => {
+                    if let Some(runtime) = self.runtime_states.load().get(app) {
+                        runtime.mark_stopped();
+                    }
+                }
+                Err(e) => warn!(app = %app, "could not stop the app for the lockdown: {e}"),
             }
         }
     }
