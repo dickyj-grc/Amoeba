@@ -29,6 +29,7 @@ fn main() -> ExitCode {
         Some("update-user") => run_update_user(&args[1..]),
         Some("backup") => run_backup(&args[1..]),
         Some("restore") => run_restore(&args[1..]),
+        Some("encryption-key") => run_encryption_key(&args[1..]),
         Some("doctor") => return run_doctor(&args[1..]),
         Some("check-app") => return run_check_app(&args[1..]),
         Some("new-app") => return run_new_app(&args[1..]),
@@ -56,6 +57,7 @@ fn print_usage() {
          \x20 amoeba-admin update-user <username> [--password <new>] [--roles r1,r2] [--org <org_id>] [--users-file <path>]\n\
          \x20 amoeba-admin backup <file|-> [--dir /etc/amoeba] [--passphrase-file <f> | --recipient <age1...>]\n\
          \x20 amoeba-admin restore <file|-> [--dir /etc/amoeba] [--passphrase-file <f> | --identity <keyfile>] [--force]\n\
+         \x20 amoeba-admin encryption-key [--set <file|->]\n\
          \x20 amoeba-admin doctor [--dir /etc/amoeba] [--no-docker]\n\
          \x20 amoeba-admin check-app <package-dir>... | --all [--root <repo>]\n\
          \x20 amoeba-admin new-app <name> --kind mcp|http --lang python|node|rust [--dir <path>] [--author <name>]\n\
@@ -368,6 +370,12 @@ fn run_backup(args: &[String]) -> Result<(), String> {
         dir.display(),
         bytes.len()
     );
+    if amoeba::sealed::census(&dir, None).is_ok_and(|c| c.sealed > 0) {
+        eprintln!(
+            "the apps' keys in it also need the encryption key, which is not in the backup: keep \
+             a copy of it elsewhere (amoeba-admin encryption-key)"
+        );
+    }
     Ok(())
 }
 
@@ -411,7 +419,64 @@ fn run_restore(args: &[String]) -> Result<(), String> {
         "restored {count} files into {}; start the gateway to use them",
         dir.display()
     );
+    let ring = match amoeba::sealed::key_file() {
+        Some(file) => amoeba::sealed::read_key_file(&file)?,
+        None => None,
+    };
+    let census = amoeba::sealed::census(&dir, ring.as_ref())?;
+    if !census.closed.is_empty() {
+        eprintln!(
+            "WARNING: {} saved keys in this backup need the encryption key they were made with. \
+             The gateway does not start until you put your recovery copy back: \
+             amoeba-admin encryption-key --set -",
+            census.closed.len()
+        );
+    }
     Ok(())
+}
+
+/// Prints the encryption key for the recovery copy, or puts one back.
+fn run_encryption_key(args: &[String]) -> Result<(), String> {
+    use amoeba::sealed;
+    let file = sealed::key_file().ok_or_else(|| {
+        format!(
+            "{} is not set here; run this inside the gateway's container",
+            sealed::KEY_FILE_ENV
+        )
+    })?;
+    match args {
+        [] => {
+            let text = std::fs::read_to_string(&file)
+                .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+            eprintln!(
+                "Save this in your password manager, not on this server. Without it, a backup's \
+                 saved keys cannot be opened; whoever has it and a copy of the state can read them."
+            );
+            print!("{text}");
+            Ok(())
+        }
+        [flag, from] if flag == "--set" => {
+            let mut text = String::new();
+            if from == "-" {
+                std::io::stdin()
+                    .read_to_string(&mut text)
+                    .map_err(|e| e.to_string())?;
+            } else {
+                text = std::fs::read_to_string(from)
+                    .map_err(|e| format!("cannot read {from}: {e}"))?;
+            }
+            if file.exists() {
+                return Err(format!(
+                    "{} is there already and is never replaced; remove it first if it is the wrong one",
+                    file.display()
+                ));
+            }
+            sealed::write_key_file(&file, &text)?;
+            eprintln!("wrote {}; start the gateway", file.display());
+            Ok(())
+        }
+        _ => Err("usage: amoeba-admin encryption-key [--set <file|->]".into()),
+    }
 }
 
 fn run_doctor(args: &[String]) -> ExitCode {

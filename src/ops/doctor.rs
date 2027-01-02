@@ -64,6 +64,7 @@ pub fn run(setup: &Setup, docker: bool) -> Vec<Finding> {
     let config = config_check(setup, &mut out);
     secret_check(setup, config.as_ref(), &mut out);
     out.push(permissions_check(&setup.state_dir));
+    out.push(saved_keys_check(setup));
     out.push(socket_check(setup));
     if docker {
         out.push(docker_version_check());
@@ -138,6 +139,39 @@ fn secret_check(setup: &Setup, config: Option<&AmoebaConfig>, out: &mut Vec<Find
         ),
         Ok(s) => finding(Level::Ok, "signing secret", format!("{} bytes", s.len())),
     });
+}
+
+/// Whether the apps' keys are encrypted, and the key at hand opens them.
+fn saved_keys_check(setup: &Setup) -> Finding {
+    const CHECK: &str = "saved keys";
+    let key_file = (setup.env)(crate::sealed::KEY_FILE_ENV).filter(|f| !f.is_empty());
+    let Some(key_file) = key_file else {
+        return match crate::sealed::census(&setup.state_dir, None) {
+            Err(e) => finding(Level::Fail, CHECK, e),
+            Ok(c) if c.sealed > 0 => finding(
+                Level::Fail,
+                CHECK,
+                format!("encrypted, but {} is not set", crate::sealed::KEY_FILE_ENV),
+            ),
+            Ok(_) => finding(
+                Level::Warn,
+                CHECK,
+                "not encrypted; use the current Compose file (docs/install.md)",
+            ),
+        };
+    };
+    match crate::sealed::check(&setup.state_dir, Path::new(&key_file)) {
+        Err(e) => finding(Level::Fail, CHECK, e),
+        Ok(None) => finding(Level::Ok, CHECK, "the first start makes the encryption key"),
+        Ok(Some(ring)) => finding(
+            Level::Ok,
+            CHECK,
+            format!(
+                "encrypted with key {}; keep a copy of it elsewhere",
+                ring.current()
+            ),
+        ),
+    }
 }
 
 /// Every file under the state directory holds credentials or keys, so none
@@ -391,6 +425,33 @@ mod tests {
         assert_eq!(socket_check(&by_name).level, Level::Warn);
         let none = tempfile::tempdir().unwrap();
         assert_eq!(socket_check(&setup(none.path(), &[])).level, Level::Ok);
+    }
+
+    #[test]
+    fn says_whether_saved_keys_are_encrypted_and_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = tempfile::tempdir().unwrap();
+        let file = keys.path().join("key");
+        std::fs::create_dir_all(dir.path().join("secrets/app")).unwrap();
+        std::fs::write(dir.path().join("secrets/app/KEY"), "v").unwrap();
+        let level = |key_file: Option<&Path>| {
+            let key_file = key_file.map(|f| f.to_string_lossy().into_owned());
+            let setup = Setup {
+                env: Box::new(move |k| {
+                    key_file
+                        .clone()
+                        .filter(|_| k == crate::sealed::KEY_FILE_ENV)
+                }),
+                ..setup(dir.path(), &[])
+            };
+            saved_keys_check(&setup).level
+        };
+        assert_eq!(level(None), Level::Warn);
+        crate::sealed::prepare(dir.path(), &file).unwrap();
+        assert_eq!(level(Some(&file)), Level::Ok);
+        assert_eq!(level(None), Level::Fail);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(level(Some(&file)), Level::Fail);
     }
 
     #[test]

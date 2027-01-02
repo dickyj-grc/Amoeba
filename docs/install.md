@@ -241,7 +241,23 @@ Every Compose file pulls `ghcr.io/dickyj-grc/amoeba:${AMOEBA_VERSION:-0.2}`: the
   ```
 
   `--recipient age1…` encrypts to an age public key instead (restore with `--identity key.txt`).
-- **Doctor.** `docker exec amoeba amoeba-admin doctor` checks the config, signing secret, file permissions, Docker access (it warns when the raw Docker socket is mounted), Docker version and the certificate cache, and exits 1 on a failure.
+- **Encryption of saved keys.** The Compose files encrypt your apps' keys on disk. The encryption key is made on the first start, in the `amoeba-key` volume, apart from everything else, so a stolen backup or copy of the state has no usable key in it. Save a recovery copy somewhere else, such as your password manager:
+
+  ```bash
+  docker exec amoeba amoeba-admin encryption-key
+  ```
+
+  A restored backup needs that copy. Put it back before the gateway starts:
+
+  ```bash
+  docker run --rm -i -e AMOEBA_ENCRYPTION_KEY_FILE=/etc/amoeba-key/key -v amoeba_amoeba-key:/etc/amoeba-key \
+    ghcr.io/dickyj-grc/amoeba:0.2 amoeba-admin encryption-key --set - < recovery-copy.txt
+  ```
+
+  **Upgrading from 0.2.4 or earlier:** the new image alone changes nothing, and the log says that saved keys are not encrypted. To turn it on, back up, fetch the new Compose file and start with it; the keys you have are encrypted at that start. An older version cannot read them any more, so going back means restoring that backup. Outside Docker, set `AMOEBA_ENCRYPTION_KEY_FILE` to a file outside the state directory.
+
+  This does not protect against someone with root on the server, who can read both places, or someone signed in as an admin.
+- **Doctor.** `docker exec amoeba amoeba-admin doctor` checks the config, signing secret, file permissions, whether saved keys are encrypted and open, Docker access (it warns when the raw Docker socket is mounted), Docker version and the certificate cache, and exits 1 on a failure.
 
 ### Project Layout
 

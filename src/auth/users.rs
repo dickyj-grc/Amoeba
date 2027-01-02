@@ -336,7 +336,7 @@ impl UserStore {
 
 /// Writes a new file only its owner can read, from the moment it exists. One left there by a
 /// save that was killed is replaced, not reused: someone may hold it open.
-pub(super) fn write_private(
+pub(crate) fn write_private(
     path: impl AsRef<std::path::Path>,
     content: &str,
 ) -> std::io::Result<()> {

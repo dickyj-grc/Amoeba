@@ -10,4 +10,5 @@ pub mod net;
 pub mod oauth;
 pub mod ops;
 pub mod routing;
+pub mod sealed;
 pub mod state;

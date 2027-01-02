@@ -859,7 +859,7 @@ impl AppState {
     }
 }
 
-fn config_dir_of(config_path: &str) -> PathBuf {
+pub fn config_dir_of(config_path: &str) -> PathBuf {
     Path::new(config_path)
         .parent()
         .map(Path::to_path_buf)

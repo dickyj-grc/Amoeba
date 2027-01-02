@@ -34,6 +34,10 @@ services:
       - AMOEBA_ACME_EMAIL=${AMOEBA_ACME_EMAIL:-}
       # 1 = Let's Encrypt staging (untrusted certificates) while testing DNS.
       - AMOEBA_ACME_STAGING=${AMOEBA_ACME_STAGING:-0}
+      # The key that encrypts the apps' keys, made on first start in a volume
+      # of its own, so a copy of the state volume holds no usable key. Keep a
+      # copy elsewhere: `docker exec amoeba amoeba-admin encryption-key`.
+      - AMOEBA_ENCRYPTION_KEY_FILE=/etc/amoeba-key/key
       - RUST_LOG=info
     ports:
       - "443:443"
@@ -50,6 +54,7 @@ services:
       # State and the certificate cache (/etc/amoeba/acme), kept across
       # restarts so a restart never asks Let's Encrypt again.
       - amoeba-data:/etc/amoeba
+      - amoeba-key:/etc/amoeba-key
       - /var/run/docker.sock:/var/run/docker.sock
     networks:
       - amoeba-net
@@ -60,3 +65,4 @@ networks:
 
 volumes:
   amoeba-data:
+  amoeba-key:

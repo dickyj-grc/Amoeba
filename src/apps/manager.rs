@@ -289,7 +289,8 @@ impl AppManager {
         fs::create_dir_all(&app_secrets_dir)?;
         for (key, value) in &values.secrets {
             let secret_path = app_secrets_dir.join(key);
-            fs::write(&secret_path, value)?;
+            let stored = crate::sealed::seal(&format!("{app_name}/{key}"), value);
+            fs::write(&secret_path, stored)?;
             let mut perms = fs::metadata(&secret_path)?.permissions();
             #[cfg(unix)]
             {
@@ -693,7 +694,7 @@ impl AppManager {
                 }
                 options
                     .open(directory.join(key))?
-                    .write_all(value.as_bytes())?;
+                    .write_all(crate::sealed::seal(&format!("{name}/{key}"), value).as_bytes())?;
             }
             save_catalog(&self.catalog_path, &catalog)
         };
