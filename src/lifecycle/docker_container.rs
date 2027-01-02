@@ -38,6 +38,40 @@ async fn used_subnets(docker: &Docker) -> Result<Vec<subnet::Ipv4Net>, DriverErr
     ))
 }
 
+/// Creates [`EGRESS_NETWORK`] when it is not there yet.
+pub(super) async fn ensure_egress_network(docker: &Docker) -> Result<(), DriverError> {
+    match docker
+        .inspect_network(EGRESS_NETWORK, None::<InspectNetworkOptions<String>>)
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(BollardError::DockerResponseServerError {
+            status_code: 404, ..
+        }) => {
+            let created = docker
+                .create_network(CreateNetworkOptions {
+                    name: EGRESS_NETWORK.to_string(),
+                    driver: "bridge".to_string(),
+                    options: HashMap::from([(
+                        NO_ICC_OPTION.0.to_string(),
+                        NO_ICC_OPTION.1.to_string(),
+                    )]),
+                    ..Default::default()
+                })
+                .await;
+            match created {
+                // Another app created it first.
+                Ok(_)
+                | Err(BollardError::DockerResponseServerError {
+                    status_code: 409, ..
+                }) => Ok(()),
+                Err(e) => Err(e.into()),
+            }
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub struct DockerContainerDriver {
     /// `None` when connecting to the local Docker Engine failed at startup
     /// (e.g. no socket present) — every call then fails closed instead of the
@@ -255,7 +289,7 @@ impl DockerContainerDriver {
         let docker = self.docker()?;
         let internal = true;
         if self.sandbox.as_ref().is_some_and(|s| s.egress) {
-            self.ensure_egress_network().await?;
+            ensure_egress_network(docker).await?;
         }
         let gateway = gateway_container().expect("app_network checked it");
         match docker
@@ -298,40 +332,6 @@ impl DockerContainerDriver {
                 status_code: 403 | 409,
                 ..
             }) => Ok(()),
-            Err(e) => Err(e.into()),
-        }
-    }
-
-    async fn ensure_egress_network(&self) -> Result<(), DriverError> {
-        let docker = self.docker()?;
-        match docker
-            .inspect_network(EGRESS_NETWORK, None::<InspectNetworkOptions<String>>)
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(BollardError::DockerResponseServerError {
-                status_code: 404, ..
-            }) => {
-                let created = docker
-                    .create_network(CreateNetworkOptions {
-                        name: EGRESS_NETWORK.to_string(),
-                        driver: "bridge".to_string(),
-                        options: HashMap::from([(
-                            NO_ICC_OPTION.0.to_string(),
-                            NO_ICC_OPTION.1.to_string(),
-                        )]),
-                        ..Default::default()
-                    })
-                    .await;
-                match created {
-                    // Another app created it first.
-                    Ok(_)
-                    | Err(BollardError::DockerResponseServerError {
-                        status_code: 409, ..
-                    }) => Ok(()),
-                    Err(e) => Err(e.into()),
-                }
-            }
             Err(e) => Err(e.into()),
         }
     }

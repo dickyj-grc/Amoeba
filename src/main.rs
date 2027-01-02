@@ -202,6 +202,15 @@ async fn serve() {
         Some(revocation_store),
     );
     app_state.spawn_users_file_follower();
+    // What a job left when the gateway stopped; the first job waits for it.
+    tokio::spawn({
+        let jobs = app_state.jobs.clone();
+        async move {
+            if let Err(e) = jobs.clean_up().await {
+                warn!("old jobs are not cleaned up yet: {e}");
+            }
+        }
+    });
     // The work ledger, only when `[ledger]` is configured.
     if let Some(settings) = config.ledger.clone() {
         match amoeba::ledger::Ledger::open(settings) {
