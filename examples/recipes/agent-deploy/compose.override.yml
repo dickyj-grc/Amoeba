@@ -1,0 +1,15 @@
+# The quick start with the recipe's own settings. Run from the repository
+# root, since Compose takes the paths below from the first file's folder:
+#
+#   docker compose -p amoeba-recipe -f docker-compose.quickstart.yml \
+#     -f examples/recipes/agent-deploy/compose.override.yml up -d --wait
+#
+# README.md makes the .env file with the secrets.
+services:
+  amoeba:
+    environment:
+      # Outside /etc/amoeba, so the data volume is the same as without a recipe.
+      - AMOEBA_CONFIG=/recipe/config.toml
+      - AMOEBA_LOCAL_JWT_SECRET=${AMOEBA_LOCAL_JWT_SECRET:?load the .env file of the recipe}
+    volumes:
+      - ./examples/recipes/agent-deploy/config.toml:/recipe/config.toml:ro

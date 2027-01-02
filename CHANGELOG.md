@@ -5,6 +5,7 @@
 ### Added
 
 - **Recipe: an agent reads PostgreSQL, with columns masked per role.** `examples/recipes/postgres-masking` goes from nothing to masked answers, an audit record and the Activity page in nine steps, with made-up data. CI runs the README as written (`recipes.yml`).
+- **Recipe: an agent deploys an app with `amoeba-mcp`.** `examples/recipes/agent-deploy` scaffolds a small HTTP app, deploys it through `amoeba-mcp` with a scoped Deploy token, checks per-role access and deployer limits, and cleans up in eight steps. CI runs the README as written (`recipes.yml`).
 
 ### Fixed
 
