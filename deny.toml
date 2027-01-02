@@ -1,0 +1,49 @@
+# cargo-deny: checks every crate in a Cargo.lock before it can merge.
+# One file for the gateway and both service crates; CI runs it in each
+# directory (.github/workflows/deny.yml). See lat.md/dev.md, "Dependency checks".
+
+[graph]
+all-features = false
+
+[advisories]
+version = 2
+# Vulnerabilities and unsound crates from the RustSec database fail the check.
+# A yanked version was usually pulled for a reason: it fails too.
+yanked = "deny"
+ignore = [
+    # git2 < 0.22: DiffBinaryFile::data() can read freed memory. amoeba-skills
+    # never reads binary diffs; the upgrade to 0.22 is its own pull request.
+    # Remove this line once it merges.
+    { id = "RUSTSEC-2026-0706", reason = "DiffBinaryFile is not used; git2 0.22 upgrade pending" },
+]
+
+[licenses]
+version = 2
+# Permissive licenses compatible with shipping Amoeba under MIT. A crate under
+# anything else (GPL, AGPL, SSPL, no license) fails until someone decides.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "0BSD",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "BSL-1.0",
+    "Unlicense",
+]
+# The list is shared by three lockfiles; not every crate uses every license.
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "allow"
+# `*` versions would take whatever is newest.
+wildcards = "deny"
+
+[sources]
+# Crates come from crates.io only: no other registry, no Git dependency.
+unknown-registry = "deny"
+unknown-git = "deny"

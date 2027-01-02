@@ -1,10 +1,15 @@
 version: 2
+# Every ecosystem waits 7 days after a release before proposing it: most
+# malicious or broken releases are found and yanked within days. Security
+# updates for a known vulnerability are not delayed by the cooldown.
 updates:
   # Base images in Dockerfile and Dockerfile.mcp (rust:<ver>-alpine3.22, alpine:3.22, node).
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: chore
     groups:
@@ -15,6 +20,8 @@ updates:
     directory: /services/amoeba-db
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: chore
 
@@ -24,6 +31,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: chore
     groups:
@@ -34,6 +43,8 @@ updates:
     directory: /services/amoeba-db
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: chore
     groups:
@@ -44,6 +55,8 @@ updates:
     directory: /services/amoeba-skills
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: chore
     groups:
@@ -55,6 +68,8 @@ updates:
     directory: /web
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: chore
     groups:
@@ -65,6 +80,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: chore
     groups:

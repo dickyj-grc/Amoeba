@@ -86,6 +86,16 @@ Dependabot (`.github/dependabot.yml`) opens weekly pull requests for base images
 
 Cargo and npm minor and patch updates come grouped, one pull request per directory; major versions come one by one, since they are the ones that break builds.
 
+Every ecosystem has a 7-day `cooldown`: a release is proposed only once it is a week old, since most malicious or broken releases are yanked within days. Security updates for a known vulnerability skip the wait.
+
+### Dependency checks
+
+`cargo-deny` checks every crate in the three `Cargo.lock` files against `deny.toml`: RustSec advisories, yanked versions, licenses and sources.
+
+`.github/workflows/deny.yml` runs it in each crate directory with the root `deny.toml`, on pull requests that change a manifest or lockfile, on `main`, and daily, because a new advisory can name a crate that passed yesterday.
+
+A vulnerable, unsound or yanked crate fails the check, and so does a crate from anywhere but crates.io or under a license outside the permissive list (MIT, Apache-2.0, BSD-3-Clause, ISC and similar). An advisory that does not apply is ignored in `deny.toml` with the reason, and removed once the crate is upgraded.
+
 ### Scorecard and docs site
 
 `scorecard.yml` runs the OpenSSF Scorecard weekly and on pushes to `main`, feeding the README badge; `docs.yml` builds `docs/` into the GitHub Pages site.
