@@ -1,4 +1,4 @@
-"""The five security fixes of 0.2.4, one test per advisory.
+"""Amoeba's security fixes and protections, one test per check.
 
 security_fixes.py does the work on the droplet, with a gateway of its own next
 to the one the other tests use. security-e2e.yml runs the same script on every

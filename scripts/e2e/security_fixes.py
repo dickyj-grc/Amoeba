@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""The five security fixes of 0.2.4, each tried on a real gateway with real
-Docker: what the advisory describes must be refused, and the ordinary use next
-to it must go on working.
+"""Amoeba's security fixes and protections, each tried on a real gateway with
+real Docker: what an advisory describes must be refused, a protection must
+hold, and the ordinary use next to it must go on working.
 
 security-e2e.yml runs this on a GitHub runner, and test_security_fixes.py on
 the nightly droplet over SSH. Standard library only.
 
-Usage: security_fixes.py --image <gateway image> [--compose-dir <dir>] [GHSA-id ...]
+Usage: security_fixes.py --image <gateway image> [--compose-dir <dir>] [check ...]
 
 Every check has a gateway of its own, made from docker-compose.quickstart.yml
 in --compose-dir (this checkout by default). An older release fails its checks:
@@ -46,6 +46,8 @@ PROXY_NAME = "socket-proxy"
 PROXY_PORT = 2375
 # The gateway looks every 2 seconds whether users.json changed.
 TOKENS_END_WITHIN = 10
+KEY_FILE = "/etc/amoeba-key/key"
+DECOY_FILE = "/etc/amoeba/admin-token"
 
 # Laid over the quick start: the image under test, a port of its own that only
 # this machine reaches, and the shared network, which another gateway may have made.
@@ -81,6 +83,23 @@ http.server.ThreadingHTTPServer(("", int(sys.argv[2])), Handler).serve_forever()
 """
 
 
+# Prints the body of every POST it gets as one line, for an alert webhook.
+# Argument: port.
+HOOK = """
+import http.server, sys
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        print("POST", body.decode(errors="replace"), flush=True)
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+http.server.ThreadingHTTPServer(("", int(sys.argv[1])), Handler).serve_forever()
+"""
+
+
 class Response(NamedTuple):
     status: int
     text: str
@@ -108,13 +127,17 @@ def check(ok: bool, what: str) -> bool:
 # Docker
 # --------------------------------------------------------------------------- #
 
-def docker(*args: str, may_fail: bool = False, env: dict | None = None, timeout: int = 180) -> str:
+def docker(
+    *args: str, may_fail: bool = False, env: dict | None = None, timeout: int = 180,
+    input: str | None = None,
+) -> str:
     res = subprocess.run(
         ["docker", *args],
         capture_output=True,
         text=True,
         timeout=timeout,
         env={**os.environ, **(env or {})},
+        input=input,
     )
     if res.returncode and not may_fail:
         raise Failed(f"docker {' '.join(args[:3])}: {res.stderr.strip()[-500:]}")
@@ -158,6 +181,9 @@ def remove_leftovers() -> None:
     for network in docker("network", "ls", "--format", "{{.Name}}").splitlines():
         if network.startswith((PREFIX, f"amoeba-app-{PREFIX}")):
             docker("network", "rm", network, may_fail=True)
+    for volume in docker("volume", "ls", "--format", "{{.Name}}").splitlines():
+        if volume.startswith(PREFIX):
+            docker("volume", "rm", volume, may_fail=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -167,16 +193,25 @@ def remove_leftovers() -> None:
 class Stack:
     """A gateway from the quick start's Compose file, as an admin sees it."""
 
-    def __init__(self, image: str, compose_dir: Path, hardened: bool = False, **env: str) -> None:
+    def __init__(
+        self, image: str, compose_dir: Path, hardened: bool = False,
+        gateway_env: dict[str, str] | None = None, **env: str,
+    ) -> None:
         self.files = [compose_dir / "docker-compose.quickstart.yml"]
         if hardened:
             self.files.append(compose_dir / "docker-compose.hardened.yml")
+        self.image = image
         self.env = {"E2E_SECURITY_IMAGE": image, **env}
+        # Variables the Compose file does not pass on, set on the gateway itself.
+        lines = "".join(f"      - {k}={v}\n" for k, v in (gateway_env or {}).items())
+        self.overlay = OVERLAY.replace(
+            "    ports: !override", f"    environment:\n{lines}    ports: !override"
+        ) if lines else OVERLAY
         self.admin = ""
 
     def compose(self, *args: str, may_fail: bool = False) -> None:
         with tempfile.NamedTemporaryFile("w", suffix=".yml") as overlay:
-            overlay.write(OVERLAY)
+            overlay.write(self.overlay)
             overlay.flush()
             files = [arg for f in [*self.files, overlay.name] for arg in ("-f", str(f))]
             docker(
@@ -260,7 +295,10 @@ class Stack:
             raise Failed(f"could not add {name}: {res.status} {res.text[:200]}")
         return password, self.sign_in(name, password)
 
-    def install(self, token: str, name: str, manifest: dict, compose: dict | None = None) -> Response:
+    def install(
+        self, token: str, name: str, manifest: dict, compose: dict | None = None,
+        values: dict | None = None,
+    ) -> Response:
         manifest = {
             "api_version": "v1",
             "name": name,
@@ -280,16 +318,25 @@ class Stack:
             f'--{boundary}\r\nContent-Disposition: form-data; name="package"; '
             'filename="app.zip"\r\nContent-Type: application/zip\r\n\r\n'
         )
-        data = head.encode() + package.getvalue() + f"\r\n--{boundary}--\r\n".encode()
+        data = head.encode() + package.getvalue()
+        if values is not None:
+            data += (
+                f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="values"\r\n\r\n'
+                + json.dumps(values)
+            ).encode()
+        data += f"\r\n--{boundary}--\r\n".encode()
         kind = f"multipart/form-data; boundary={boundary}"
         return self.send("POST", "/admin/apps", token, data=data, content_type=kind)
 
-    def install_image(self, token: str, name: str, **manifest: object) -> Response:
+    def install_image(self, token: str, name: str, values: dict | None = None, **manifest: object) -> Response:
         app = {"type": "image", "image": APP_IMAGE, "command": server(name)}
-        return self.install(token, name, {"app": app, **manifest})
+        return self.install(token, name, {"app": app, **manifest}, values=values)
 
-    def install_compose(self, token: str, name: str, service: str, **settings: object) -> Response:
-        """A stack of one service; `aliases` are its extra names on the network."""
+    def install_compose(
+        self, token: str, name: str, service: str, top: dict | None = None, **settings: object
+    ) -> Response:
+        """A stack of one service; `aliases` are its extra names on the network,
+        `top` more top-level keys of the compose file."""
         aliases = settings.pop("aliases", [])
         app = {"type": "compose", "compose_file": "compose.yaml", "primary_service": service}
         compose = {
@@ -300,6 +347,7 @@ class Stack:
                 **settings,
             }},
             "networks": {SHARED_NETWORK: {"external": True}},
+            **(top or {}),
         }
         return self.install(token, name, {"app": app}, compose)
 
@@ -314,6 +362,12 @@ class Stack:
         wait_for(lambda: state()["state"] in ("ready", "error"), 90)
         if state()["state"] != "ready":
             raise Failed(f"{name} did not become ready: {state()}")
+
+    def state_volume(self) -> str:
+        return f"{PROJECT}_amoeba-data"
+
+    def key_volume(self) -> str:
+        return f"{PROJECT}_amoeba-key"
 
     def who_answers(self, name: str) -> str:
         res = self.send("GET", f"/v1/{name}/", self.admin)
@@ -514,12 +568,223 @@ def deleted_and_changed_users_lose_their_tokens(start: Callable[..., Stack]) -> 
         check(working(colleague) == [*colleague], "a colleague's tokens survive the restart")
 
 
+def compose_apps_stay_off_the_host(start: Callable[..., Stack]) -> None:
+    """GHSA-44wr-g2jj-qf5j: a deployer's compose app could get root on the
+    Docker host, and read the gateway's own state."""
+    with start() as gw:
+        _, deployer = gw.new_user("dana", "deployer")
+        host_path = "mount only named volumes"
+        stolen_state = {"volumes": {"state": {"external": True, "name": gw.state_volume()}}}
+        ways = {
+            "privileged": ({"privileged": True}, None, "privileged is not allowed"),
+            "the host's disk": ({"volumes": ["/:/host"]}, None, host_path),
+            "the Docker socket": ({"volumes": ["/var/run/docker.sock:/var/run/docker.sock"]}, None, host_path),
+            "the gateway's state volume": ({"volumes": ["state:/state"]}, stolen_state, "compose volume 'state'"),
+            "a volume bound to a host path": (
+                {"volumes": ["data:/data"]},
+                {"volumes": {"data": {"driver_opts": {"type": "none", "o": "bind", "device": "/"}}}},
+                "driver_opts is not allowed",
+            ),
+            "the host's processes": ({"pid": "host"}, None, "pid is not allowed"),
+            "the host's network": ({"network_mode": "host"}, None, "network_mode is not allowed"),
+            "an extra capability": ({"cap_add": ["SYS_ADMIN"]}, None, "cap_add is not allowed"),
+            "a host device": ({"devices": ["/dev/mem:/dev/mem"]}, None, "devices is not allowed"),
+            "no seccomp profile": ({"security_opt": ["seccomp=unconfined"]}, None, "security_opt is not allowed"),
+            "another file": ({}, {"include": ["/etc/amoeba/config.toml"]}, "include is not allowed"),
+        }
+        for number, (what, (settings, top, reason)) in enumerate(ways.items()):
+            name = f"{PREFIX}root{number}"
+            refused(gw.install_compose(deployer, name, "web", top=top, **settings), reason, f"a compose app with {what}")
+        res = gw.install_compose(gw.admin, f"{PREFIX}admins", "web", privileged=True)
+        refused(res, "privileged is not allowed", "a privileged compose app from an admin")
+        made = docker("ps", "-a", "--filter", f"name={PREFIX}root", "--filter", f"name={PREFIX}admins", "--format", "{{.Names}}")
+        check(not made, f"no container of a refused app exists ({made.split()})")
+
+        # What a compose app may do: its own volume, default capabilities,
+        # no-new-privileges.
+        worker = f"{PREFIX}worker"
+        top = {"volumes": {"data": {}}}
+        settings = {"volumes": ["data:/data"], "cap_add": ["NET_BIND_SERVICE"], "security_opt": ["no-new-privileges:true"]}
+        gw.must_run(worker, gw.install_compose(deployer, worker, "web", top=top, **settings))
+        check(gw.who_answers(worker) == worker, "a deployer's compose app with its own volume works")
+
+
+def saved_keys_are_encrypted_at_rest(start: Callable[..., Stack]) -> None:
+    """AMOEBA-41: a copy of the state volume holds no usable saved key, and the
+    recovery copy of the encryption key opens it again."""
+    app = f"{PREFIX}billing"
+    value = f"sk-e2e-{secrets.token_hex(16)}"
+    schema = {"secrets": {"API_KEY": {"required": True, "inject": "env"}}}
+    stored_file = f"/etc/amoeba/secrets/{app}/API_KEY"
+    with start() as gw:
+        gw.must_run(app, gw.install_image(gw.admin, app, values={"secrets": {"API_KEY": value}}, schema=schema))
+        check(docker("exec", app, "printenv", "API_KEY", may_fail=True) == value, "the app gets its key in its environment")
+        stored = docker("exec", GATEWAY, "cat", stored_file)
+        check(bool(stored) and value not in stored, "the state volume holds the key encrypted")
+        key = docker("exec", GATEWAY, "amoeba-admin", "encryption-key")
+        if not key:
+            raise Failed("amoeba-admin printed no encryption key")
+        found = docker("exec", GATEWAY, "grep", "-rlF", key, "/etc/amoeba", may_fail=True)
+        check(not found, f"the state volume does not hold the encryption key ({found.split()})")
+        inspect = docker("inspect", GATEWAY)
+        check(key not in inspect and value not in inspect, "docker inspect shows neither the encryption key nor the saved key")
+
+        # Someone with a copy of the state volume and no key: the gateway
+        # must not start, open or replace anything.
+        docker("stop", "-t", "5", GATEWAY)
+        empty = f"{PREFIX}stolen-key"
+        docker("volume", "create", empty)
+        state = ["-v", f"{gw.state_volume()}:/etc/amoeba", "-v", f"{empty}:/etc/amoeba-key"]
+        key_env = ["-e", f"AMOEBA_ENCRYPTION_KEY_FILE={KEY_FILE}"]
+        thief = f"{PREFIX}thief"
+        try:
+            res = subprocess.run(
+                ["docker", "run", "--name", thief, *state, *key_env, "-e", "AMOEBA_BOOTSTRAP=1", gw.image],
+                capture_output=True, text=True, timeout=90,
+            )
+            said = res.stdout + res.stderr
+            check(res.returncode != 0 and "recovery copy" in said, f"without the key the gateway does not start ({said.strip()[-200:]})")
+        except subprocess.TimeoutExpired:
+            check(False, "without the key the gateway does not start (it ran for 90 s)")
+        finally:
+            docker("rm", "-f", thief, may_fail=True)
+        made = docker("run", "--rm", "-v", f"{empty}:/etc/amoeba-key", gw.image, "ls", "-A", "/etc/amoeba-key")
+        check(not made, f"it made no new key beside the encrypted files ({made.split()})")
+        after = docker("run", "--rm", "-v", f"{gw.state_volume()}:/etc/amoeba", gw.image, "cat", stored_file)
+        check(after == stored, "and left the saved key as it was")
+
+        # The recovery copy puts it back.
+        docker("run", "--rm", "-i", "-v", f"{empty}:/etc/amoeba-key", *key_env, gw.image,
+               "amoeba-admin", "encryption-key", "--set", "-", input=key + "\n")
+        res = subprocess.run(
+            ["docker", "run", "--rm", *state, *key_env, "-e", "AMOEBA_BOOTSTRAP=1", gw.image, "amoeba", "--check-config"],
+            capture_output=True, text=True, timeout=90,
+        )
+        check(res.returncode == 0, f"with the recovery copy the state opens ({(res.stdout + res.stderr).strip()[-200:]})")
+
+        docker("start", GATEWAY)
+        gw.wait_until_ready()
+        # An app answers 503 "still being prepared" for a few seconds after a restart.
+        answers = wait_for(lambda: gw.who_answers(app) == app, 30)
+        check(answers, "the gateway starts again with its own key, and the app answers")
+        check(docker("exec", app, "printenv", "API_KEY", may_fail=True) == value, "with the same key")
+
+
+def lockdown_ends_every_token(start: Callable[..., Stack]) -> None:
+    """AMOEBA-48: after a break-in, one action ends every token and closes the
+    gateway until the server opens it; the decoy key raises the alarm."""
+    hook, app = f"{PREFIX}hook", f"{PREFIX}billing"
+    url = f"http://{hook}:{APP_PORT}/alert"
+    schema = {"secrets": {"API_KEY": {"required": True, "inject": "env"}}}
+    old_value, new_value = f"sk-old-{secrets.token_hex(8)}", f"sk-new-{secrets.token_hex(8)}"
+
+    def restarts() -> int:
+        return int(docker("inspect", "-f", "{{.RestartCount}}", GATEWAY) or 0)
+
+    def restarted_from(count: int, gw: Stack) -> bool:
+        ok = wait_for(lambda: restarts() > count, 60)
+        return ok and wait_for(gw.is_ready, 90)
+
+    def amoeba_admin(*args: str) -> bool:
+        res = subprocess.run(["docker", "exec", GATEWAY, "amoeba-admin", *args], capture_output=True, timeout=60)
+        return res.returncode == 0
+
+    with start(gateway_env={"AMOEBA_ALERT_WEBHOOK_URL": url}) as gw:
+        docker("run", "-d", "--name", hook, "--network", SHARED_NETWORK, APP_IMAGE, "python", "-c", HOOK, str(APP_PORT))
+        gw.must_run(app, gw.install_image(gw.admin, app, values={"secrets": {"API_KEY": old_value}}, schema=schema))
+        _, session = gw.new_user("dana", "admin")
+        res = gw.send("POST", "/auth/mcp-token", session, {"kind": "use", "ttl_seconds": 86400, "label": "e2e"})
+        if res.status != 200:
+            raise Failed(f"no personal token: {res.status} {res.text[:200]}")
+        before = {"the admin's sign-in": gw.admin, "dana's sign-in": session, "dana's personal token": res.json()["token"]}
+
+        # The decoy: 401, an alert, and the gateway goes on.
+        decoy = docker("exec", GATEWAY, "cat", DECOY_FILE)
+        status = gw.send("GET", "/admin/users", decoy).status
+        check(status == 401, f"the decoy key opens nothing ({status})")
+
+        def alerts() -> list[str]:
+            return [line[5:] for line in docker("logs", hook).splitlines() if line.startswith("POST ")]
+
+        wait_for(lambda: bool(alerts()), 20)
+        got = alerts()
+        check(len(got) == 1 and '"decoy_key_used"' in got[0], f"one alert reaches the webhook ({got[:2]})")
+        check(all(decoy not in alert for alert in got), "without the decoy key in it")
+        check(gw.send("GET", "/admin/users", gw.admin).status == 200, "and the gateway goes on working")
+
+        # The lockdown: the gateway restarts with every token ended.
+        count = restarts()
+        status = gw.send("POST", "/admin/lockdown", gw.admin, {"reason": "e2e"}).status
+        check(status == 202, f"an admin locks the gateway down ({status})")
+        if not check(restarted_from(count, gw), "the gateway restarts and comes back"):
+            return
+        # A token from the second of the lockdown is refused too: sign in
+        # until one is accepted.
+        fresh: list[str] = []
+
+        def signed_in() -> bool:
+            fresh[:] = [gw.sign_in("admin", gw.password)]
+            return gw.send("GET", "/admin/keys", fresh[0]).status == 200
+
+        check(wait_for(signed_in, 10), "the admin signs in again")
+        now = fresh[0]
+        for what, token in before.items():
+            status = gw.send("GET", "/admin/keys", token).status
+            check(status == 401, f"{what} from before is refused ({status})")
+        for path in ("/admin/users", f"/v1/{app}/"):
+            res = gw.send("GET", path, now)
+            check(res.status == 503 and "locked_down" in res.text, f"{path} is closed ({res.status})")
+        def stopped() -> bool:
+            return docker("inspect", "-f", "{{.State.Running}}", app, may_fail=True) != "true"
+
+        # And stay stopped: a start-up probe once started them again.
+        check(wait_for(stopped, 20) and not wait_for(lambda: not stopped(), 10), "the apps are stopped, and stay stopped")
+        keys = gw.send("GET", "/admin/keys", now)
+        listed = keys.status == 200 and any(k["app"] == app and k["key"] == "API_KEY" for k in keys.json()["keys"])
+        check(listed, f"the saved key is on the checklist ({keys.status})")
+
+        check(not amoeba_admin("unlock"), "the server refuses to unlock while the key is not renewed")
+        path = f"/admin/keys/{app}/API_KEY"
+        status = gw.send("PUT", path, now, {"value": new_value}).status
+        check(status == 204, f"the admin renews the key ({status})")
+        status = gw.send("PUT", path, now, {"value": new_value}).status
+        check(status == 400, f"the same value again is refused ({status})")
+        check(amoeba_admin("unlock"), "then the server unlocks")
+
+        def opened() -> bool:
+            try:
+                gw.admin = gw.sign_in("admin", gw.password)
+            except Failed:
+                return False
+            return gw.send("GET", "/admin/users", gw.admin).status == 200
+
+        check(wait_for(opened, 30), "the gateway opens again")
+        wait_for(lambda: gw.who_answers(app) == app, 60)
+        answer = gw.who_answers(app)
+        check(answer == app, f"the app answers again ({answer[:160]})")
+        check(docker("exec", app, "printenv", "API_KEY", may_fail=True) == new_value, "with the renewed key")
+        left = [what for what, token in before.items() if gw.send("GET", "/auth/me", token).status == 200]
+        check(not left, f"tokens from before the lockdown stay ended ({left})")
+
+    # Asked for, the decoy also locks the gateway down.
+    with start(gateway_env={"AMOEBA_DECOY_LOCKDOWN": "1"}) as gw:
+        count = restarts()
+        decoy = docker("exec", GATEWAY, "cat", DECOY_FILE)
+        check(gw.send("GET", "/admin/users", decoy).status == 401, "the decoy key opens nothing")
+        if check(restarted_from(count, gw), "with AMOEBA_DECOY_LOCKDOWN=1 the gateway restarts locked down"):
+            res = gw.send("GET", "/admin/users", gw.sign_in("admin", gw.password))
+            check(res.status == 503 and "locked_down" in res.text, f"and stays closed ({res.status})")
+
+
 CHECKS = {
     "GHSA-mfgq-4mff-7v5c": apps_join_only_registered_networks,
     "GHSA-6f2p-4r77-mmjp": docker_calls_stay_with_the_proxy,
     "GHSA-9m98-rfmp-2527": each_app_answers_its_own_requests,
     "GHSA-mp72-fqwq-j7v9": caller_tokens_do_not_open_the_admin_api,
     "GHSA-mr7j-fvx8-rjmv": deleted_and_changed_users_lose_their_tokens,
+    "GHSA-44wr-g2jj-qf5j": compose_apps_stay_off_the_host,
+    "keys-encrypted-at-rest": saved_keys_are_encrypted_at_rest,
+    "lockdown": lockdown_ends_every_token,
 }
 
 
@@ -530,7 +795,7 @@ def main() -> None:
         "--compose-dir", type=Path, default=Path(__file__).resolve().parents[2],
         help="where the Compose files of that version are",
     )
-    parser.add_argument("advisories", nargs="*", metavar="GHSA-id", help=f"default: {', '.join(CHECKS)}")
+    parser.add_argument("advisories", nargs="*", metavar="check", help=f"default: {', '.join(CHECKS)}")
     args = parser.parse_args()
     if unknown := set(args.advisories) - set(CHECKS):
         parser.error(f"no check for {', '.join(sorted(unknown))}")

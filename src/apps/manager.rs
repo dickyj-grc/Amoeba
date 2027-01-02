@@ -1745,6 +1745,11 @@ async fn stop_service_containers(
 /// `gateway_start` or `retry`).
 pub fn spawn_readiness_probe(state: Arc<AppState>, app_name: String, cause: &'static str) {
     tokio::spawn(async move {
+        // A lockdown stops every app at start; this probe, which the same
+        // start spawns for each app, starts it only once the server unlocks.
+        while state.lockdown.locked().is_some() {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
         let Some(app_state) = state.app_state(&app_name) else {
             return;
         };

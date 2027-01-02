@@ -92,7 +92,7 @@ It starts the `keycloak` service of `docker-compose.e2e.yml` and runs [[scripts/
 
 ## Security fixes
 
-`scripts/e2e/security_fixes.py` tries the five advisories fixed in 0.2.4 on a real gateway with real Docker: the old behaviour must be refused, and the ordinary use next to it must go on working.
+`scripts/e2e/security_fixes.py` tries six advisories and two protections on a real gateway with real Docker: the old behaviour must be refused, and the ordinary use next to it must go on working.
 
 One script runs in two places, so the checks exist once. `security-e2e.yml` runs it on a GitHub runner for every pull request and push to `main`, against an image built from that commit, with no secrets and `contents: read` only. `test_security_fixes.py` runs it on the nightly droplet over SSH, one test per advisory, against the image under test.
 
@@ -105,8 +105,16 @@ Each check starts a gateway of its own from `docker-compose.quickstart.yml`, on 
 | GHSA-9m98-rfmp-2527 | an app with another's service name or alias gets its requests ([[gateway#Gateway is the only way in#Apps are reached by address]]) | every app answers its own |
 | GHSA-mp72-fqwq-j7v9 | an app uses its caller's token on the admin and deploy routes ([[gateway#Calls for the caller]]) | the token on the services in `calls`; the admin and deployer themselves |
 | GHSA-mr7j-fvx8-rjmv | tokens of someone deleted or given a new password with `amoeba-admin`, within 10 seconds and after a restart ([[users#Deleting a user]]) | a colleague's tokens; signing in with the new password |
+| GHSA-44wr-g2jj-qf5j (0.2.3) | compose apps, from a deployer or an admin, that are privileged or mount the host's disk, the Docker socket, the gateway's state volume or a volume bound to a host path, use the host's processes or network, add a capability or a device, drop seccomp, or `include` another file; none leaves a container | a deployer's compose app with its own volume, a default capability and no-new-privileges |
 
-A check that cannot fail proves nothing, so a new or changed one is also run against the release before the fix, with that release's Compose files: `security_fixes.py --image ghcr.io/dickyj-grc/amoeba:0.2.3 --compose-dir <checkout of v0.2.3>` must fail for every advisory. WebSockets, MCP tool lists and OAuth connections are left to the Rust tests.
+Two protections that are not advisories are checked the same way:
+
+| Check | Must hold | Goes on working |
+|---|---|---|
+| `keys-encrypted-at-rest` ([[secrets#Encryption at rest]]) | a saved key is encrypted in the state volume, which holds no encryption key, nor does `docker inspect`; the state volume with an empty key volume does not start the gateway, makes no key and changes no file | the app gets the plain value; the recovery copy from `amoeba-admin encryption-key` opens the state again |
+| `lockdown` ([[lockdown]]) | the decoy key gets 401 and one webhook alert without the key; a lockdown restarts the gateway, refuses every earlier sign-in and personal token, closes the admin API and apps, stops the apps, and `amoeba-admin unlock` is refused until the key is renewed; with `AMOEBA_DECOY_LOCKDOWN=1` the decoy locks the gateway | without that setting the decoy changes nothing; the renewed key reaches the app after unlocking |
+
+A check that cannot fail proves nothing, so a new or changed one is also run against the release before the fix, with that release's Compose files: `security_fixes.py --image ghcr.io/dickyj-grc/amoeba:0.2.3 --compose-dir <checkout of v0.2.3>` must fail for every 0.2.4 advisory, 0.2.2 for GHSA-44wr, and 0.2.4 for the two protections. WebSockets, MCP tool lists and OAuth connections are left to the Rust tests.
 
 ## Not covered
 
