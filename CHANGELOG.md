@@ -2,12 +2,23 @@
 
 ## Unreleased
 
+## 0.2.5 — 2027-01-02
+
+A security release. Three fixes for 0.2.4 and earlier ([GHSA-cvvr-mp6q-2hrh](https://github.com/dickyj-grc/Amoeba/security/advisories/GHSA-cvvr-mp6q-2hrh)): a replaced app could receive the key saved for the app before it, a new password or roles set in the console left the user's sign-ins working, and the gateway started with the example signing secret, with which anyone can sign in as an admin. It also brings saved keys encrypted on disk, a lockdown after a break-in, and a decoy key. Read "Before upgrading", then upgrade.
+
+### Before upgrading
+
+- **Back up first**, for example with `amoeba-admin backup`. An older version cannot read keys once they are encrypted.
+- **Check your signing secret.** If `AMOEBA_LOCAL_JWT_SECRET` (or `auth.jwt_secret`) starts with `change_this` or `change-me`, or is shorter than 32 bytes, 0.2.5 does not start: set a new one first (`openssl rand -hex 32`). Everyone signs in again. `amoeba-admin upgrade` checks this and stops before changing anything. The quick start and `install.sh` made a random one and are not affected.
+- **Enter apps' secrets again when you replace an app.** A reinstall with `replace: true` keeps only the secrets it is given.
+- **To encrypt saved keys, use the new Compose files** and save the recovery copy (`docker exec amoeba amoeba-admin encryption-key`). See "Encryption of saved keys" in `docs/install.md`.
+
 ### Security
 
 - **Saved keys are encrypted on disk.** With the new Compose files, apps' secrets and sign-in provider tokens are encrypted with a key kept in a volume of its own, `amoeba-key`, so a stolen backup or state volume holds no usable key. **Save a recovery copy** (`docker exec amoeba amoeba-admin encryption-key`): a restored backup needs it. With the old Compose file nothing changes, and the log and `doctor` say so. To turn it on, back up first: an older version cannot read encrypted keys. See "Encryption of saved keys" in `docs/install.md`.
-- **The gateway no longer starts with a weak signing secret.** In `local_jwt` mode it refuses the value from older `.env.example` files, which anyone could use to sign in as an admin, and anything under 32 bytes. **If yours is one of these, set a new one before upgrading** (`openssl rand -hex 32`); everyone signs in again. `amoeba-admin upgrade` stops before changing anything. The quick start and `install.sh` generate a random one and are not affected.
-- **A new password or other roles set in the console end the user's sign-ins at once.** Before, a console session lasted until it expired, an hour by default. Changing your own password signs you out too. New roles still keep connected AI apps.
-- **A replaced app no longer keeps the secrets of the version before.** An install with `replace: true` deletes the secrets it does not give, and is refused with 400 when `upstream_auth` has no value for its secret. Give an app its secrets again when you upgrade it.
+- **The gateway no longer starts with a weak signing secret.** In `local_jwt` mode it refuses the value from older `.env.example` files, which anyone could use to sign in as an admin, and anything under 32 bytes. **If yours is one of these, set a new one before upgrading** (`openssl rand -hex 32`); everyone signs in again. `amoeba-admin upgrade` stops before changing anything. The quick start and `install.sh` generate a random one and are not affected. (GHSA-cvvr-mp6q-2hrh)
+- **A new password or other roles set in the console end the user's sign-ins at once.** Before, a console session lasted until it expired, an hour by default. Changing your own password signs you out too. New roles still keep connected AI apps. (GHSA-cvvr-mp6q-2hrh)
+- **A replaced app no longer keeps the secrets of the version before.** An install with `replace: true` deletes the secrets it does not give, and is refused with 400 when `upstream_auth` has no value for its secret. Give an app its secrets again when you upgrade it. (GHSA-cvvr-mp6q-2hrh)
 
 ### Added
 
