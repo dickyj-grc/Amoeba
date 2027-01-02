@@ -22,6 +22,7 @@ services:
     # Replaces the base file's volumes: the Docker socket is not mounted.
     volumes: !override
       - amoeba-data:/etc/amoeba
+      - amoeba-key:/etc/amoeba-key
     depends_on:
       - socket-proxy
     networks:
@@ -71,3 +72,6 @@ networks:
     ipam:
       config:
         - subnet: ${AMOEBA_SOCKET_PROXY_PREFIX:-10.214.213}.0/29
+
+volumes:
+  amoeba-key:

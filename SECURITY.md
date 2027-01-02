@@ -55,6 +55,7 @@ This is a summary. `lat.md/` has the design notes and the tests that cover each 
 - **Fails closed.** A missing signing secret, a missing upstream credential, or a service without permissions means refusal, never a default.
 - **Short-lived, scoped tokens.** Console tokens last an hour by default and can be revoked by `jti`; the list survives restarts. OAuth access tokens work on one service only, use PKCE `S256`, and come with rotating refresh tokens. Reusing a refresh token revokes the whole connection.
 - **Backend credentials stay at the gateway.** They're injected per request and never reach callers or AI-built code.
+- **Saved keys are encrypted on disk** with a key kept in another volume, so a stolen backup or state volume holds no usable key. Root on the host can still read both.
 - **Apps can't impersonate callers.** Each app has its own network, and the gateway signs the caller's identity (`x-amoeba-identity`, EdDSA) for apps to verify.
 - **AI-built apps are sandboxed** by default: read-only root, no capabilities, non-root, no outbound network, and process and memory limits.
 - **Compose apps stay in their own containers.** An install is refused when the compose file asks for the host (privileged, host paths, the Docker socket, host namespaces, devices), another app's volumes or networks, or files and variables of the gateway. Unlike single-image apps they do not get the sandbox's read-only root or non-root user.

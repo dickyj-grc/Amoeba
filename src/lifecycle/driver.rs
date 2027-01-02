@@ -94,6 +94,8 @@ fn resolve_secret_map(
                 path.display()
             )
         })?;
+        let value = crate::sealed::open(&crate::sealed::secret_name(secret_ref), &value)
+            .map_err(|e| format!("failed to resolve secret for '{key}': {e}"))?;
         resolved.push((key.clone(), value.trim_end().to_string()));
     }
     Ok(resolved)

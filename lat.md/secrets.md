@@ -22,9 +22,33 @@ The manifest's `upstream_auth: {type, secret, header_name?}` names a key in `sch
 
 ## Storage
 
-Each value is written to `<config dir>/secrets/<app>/<key>` with mode `0600`. The catalog stores only the `"<app>/<key>"` reference, never the value.
+Each value is written to `<config dir>/secrets/<app>/<key>` with mode `0600`. The catalog stores only the `"<app>/<key>"` reference, never the value. With an encryption key, the file holds the value encrypted ([[secrets#Encryption at rest]]).
 
 Uninstall removes the app's secrets directory. The driver reads the files when it starts the container; the proxy reads them on each request.
+
+## Encryption at rest
+
+With `AMOEBA_ENCRYPTION_KEY_FILE` set, as in every Compose file, apps' secrets and the identity providers' refresh tokens are encrypted on disk with a key kept outside the state directory.
+
+[[src/sealed.rs#prepare]] runs before the gateway reads any of them. On a first start it makes the key in the `amoeba-key` volume, which is not in a backup or in `docker inspect`. In a container it refuses a folder that is not a mount, since the key would be lost with the container. Each value is sealed with XChaCha20-Poly1305 for its own name ([[src/sealed.rs#KeyRing#seal]]), so a file copied to another app does not open there.
+
+It protects a stolen backup, disk image or state volume. It does not stop root on the host or a stolen admin sign-in. Tokens Amoeba issues are not stored at all, or as a hash. The signing secret of the quick start, `config.toml` and files of compose apps are not encrypted. An older gateway cannot read encrypted keys: go back by restoring the backup from before the upgrade.
+
+Without the variable nothing changes, and the gateway and doctor warn. That is what an install keeps that upgrades the image but not its Compose file.
+
+### Existing installs
+
+Plain files are encrypted at the first start with a key. Each new file is read back and opened before it replaces the old one; the next start changes nothing.
+
+### A missing or wrong key
+
+The gateway does not start when a saved key does not open, says to put the recovery copy back, and changes nothing. It never makes a new key beside encrypted files. `--check-config` and doctor check the same.
+
+`amoeba-admin encryption-key` prints the key for the recovery copy and `--set` writes one back where there is none. Backup and restore say when a backup needs it.
+
+### Replacing the encryption key
+
+Every value names the key it was made with. A new key on the first line of the key file takes over at the next start; the old line can go after that.
 
 ## Install-time validation
 

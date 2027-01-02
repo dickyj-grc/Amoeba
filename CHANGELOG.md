@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Security
+
+- **Saved keys are encrypted on disk.** With the new Compose files, apps' secrets and sign-in provider tokens are encrypted with a key kept in a volume of its own, `amoeba-key`, so a stolen backup or state volume holds no usable key. **Save a recovery copy** (`docker exec amoeba amoeba-admin encryption-key`): a restored backup needs it. With the old Compose file nothing changes, and the log and `doctor` say so. To turn it on, back up first: an older version cannot read encrypted keys. See "Encryption of saved keys" in `docs/install.md`.
+
 ### Added
 
 - **Recipe: an agent reads PostgreSQL, with columns masked per role.** `examples/recipes/postgres-masking` goes from nothing to masked answers, an audit record and the Activity page in nine steps, with made-up data. CI runs the README as written (`recipes.yml`).

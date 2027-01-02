@@ -36,6 +36,10 @@ services:
       # Docker networks apps may join (`sandbox.networks`), such as a database's:
       # names, comma separated. Empty: none.
       - AMOEBA_APP_NETWORKS=${AMOEBA_APP_NETWORKS:-}
+      # The key that encrypts the apps' keys, made on first start in a volume
+      # of its own, so a copy of the state volume holds no usable key. Keep a
+      # copy elsewhere: `docker exec amoeba amoeba-admin encryption-key`.
+      - AMOEBA_ENCRYPTION_KEY_FILE=/etc/amoeba-key/key
       - RUST_LOG=info
       # Requests per caller per app per minute (default 600; 0 turns it off).
       - AMOEBA_RATE_LIMIT_PER_MINUTE=${AMOEBA_RATE_LIMIT_PER_MINUTE:-}
@@ -43,6 +47,7 @@ services:
       - "8080:8080"
     volumes:
       - amoeba-data:/etc/amoeba
+      - amoeba-key:/etc/amoeba-key
       # Amoeba starts and stops your apps as sibling containers.
       - /var/run/docker.sock:/var/run/docker.sock
     networks:
@@ -55,3 +60,4 @@ networks:
 
 volumes:
   amoeba-data:
+  amoeba-key:

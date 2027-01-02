@@ -42,6 +42,8 @@ impl IdpSessions {
         let path = path.into();
         let sessions = std::fs::read_to_string(&path)
             .ok()
+            // The start checked that it opens ([`crate::sealed::check`]).
+            .and_then(|c| crate::sealed::open(crate::sealed::IDP_SESSIONS, &c).ok())
             .and_then(|c| serde_json::from_str(&c).ok())
             .unwrap_or_default();
         Self {
@@ -95,7 +97,7 @@ impl IdpSessions {
             return;
         };
         let content = match serde_json::to_string_pretty(sessions) {
-            Ok(c) => c,
+            Ok(c) => crate::sealed::seal(crate::sealed::IDP_SESSIONS, &c),
             Err(e) => {
                 tracing::error!("cannot serialize IdP sessions: {e}");
                 return;

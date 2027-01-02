@@ -46,10 +46,15 @@ services:
       # Docker networks apps may join (`sandbox.networks`), such as a database's:
       # names, comma separated. Empty: none.
       - AMOEBA_APP_NETWORKS=${AMOEBA_APP_NETWORKS:-}
+      # The key that encrypts the apps' keys, made on first start in a volume
+      # of its own, so a copy of the state volume holds no usable key. Keep a
+      # copy elsewhere (amoeba-admin encryption-key).
+      - AMOEBA_ENCRYPTION_KEY_FILE=/etc/amoeba-key/key
       - RUST_LOG=info
     volumes:
       # Mount configuration files (relative to this file, wherever the repo is cloned)
       - ./config:/etc/amoeba:rw
+      - amoeba-key:/etc/amoeba-key
       # Mount host Docker socket so the orchestrator can start/stop worker containers
       - /var/run/docker.sock:/var/run/docker.sock
     networks:
@@ -77,3 +82,4 @@ networks:
 volumes:
   caddy_data:
   caddy_config:
+  amoeba-key:

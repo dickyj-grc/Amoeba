@@ -195,6 +195,19 @@ async fn serve() {
     if bootstrap::enabled() {
         first_run(&config, &services_file);
     }
+    // Before anything reads a saved key.
+    match amoeba::sealed::start(&amoeba::state::config_dir_of(&services_file)) {
+        Ok(None) => warn!(
+            "saved keys are not encrypted: {} is not set (see docs/install.md)",
+            amoeba::sealed::KEY_FILE_ENV
+        ),
+        Ok(Some(0)) => {}
+        Ok(Some(changed)) => info!("🔐 encrypted {changed} saved key file(s)"),
+        Err(e) => {
+            error!("cannot use the encryption key: {e}");
+            std::process::exit(1);
+        }
+    }
     let app_state = AppState::new(
         &services_file,
         &config.auth.users_file,

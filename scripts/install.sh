@@ -163,4 +163,8 @@ else
   log "Amoeba is up on http://<this-host>:8080"
 fi
 log "sign in as 'admin'; password: sudo docker exec amoeba cat /etc/amoeba/admin-password"
+# An older image has no such command, and nothing to save.
+if docker exec amoeba test -s /etc/amoeba-key/key 2> /dev/null; then
+  log "save the encryption key in your password manager (a backup's keys need it): sudo docker exec amoeba amoeba-admin encryption-key"
+fi
 log "manage with: cd $AMOEBA_DIR && docker compose -p amoeba ps|logs|pull|up -d"

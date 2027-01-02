@@ -36,6 +36,13 @@ pub fn check_loaded(config: &AmoebaConfig, services_file: &str) -> Result<Vec<St
     } else {
         lines.push(format!("{services_file}: not there yet"));
     }
+    if let Some(key_file) = crate::sealed::key_file() {
+        let state_dir = crate::state::config_dir_of(services_file);
+        lines.push(match crate::sealed::check(&state_dir, &key_file)? {
+            Some(ring) => format!("encryption key {} opens the saved keys", ring.current()),
+            None => "encryption key: made on the first start".into(),
+        });
+    }
     Ok(lines)
 }
 
