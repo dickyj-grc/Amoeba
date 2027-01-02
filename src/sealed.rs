@@ -220,6 +220,30 @@ fn places(state_dir: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     Ok(out)
 }
 
+/// The names of apps' saved secrets, `<app>/<key>`.
+pub fn secret_names(state_dir: &Path) -> Result<Vec<String>, String> {
+    Ok(secrets_with_times(state_dir)?
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect())
+}
+
+/// The same, with when each was last written (Unix seconds).
+pub fn secrets_with_times(state_dir: &Path) -> Result<Vec<(String, Option<u64>)>, String> {
+    Ok(places(state_dir)?
+        .into_iter()
+        .filter(|(_, name)| name != IDP_SESSIONS)
+        .map(|(path, name)| {
+            let changed = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs());
+            (name, changed)
+        })
+        .collect())
+}
+
 /// What a state directory holds.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Census {

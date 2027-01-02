@@ -5,6 +5,7 @@ pub mod capacity;
 pub mod config;
 pub mod ledger;
 pub mod lifecycle;
+pub mod lockdown;
 pub mod metering;
 pub mod net;
 pub mod oauth;

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Activity, History, Link2, LogOut, Plus, ShieldCheck, Terminal, Users } from 'lucide-react';
+import { Activity, History, KeyRound, Link2, LogOut, Plus, ShieldCheck, Terminal, Users } from 'lucide-react';
 import { api } from '../api/client';
 import { usernameFromToken } from '../lib/users';
 
@@ -9,6 +9,7 @@ interface NavbarProps {
   onLogout: () => void;
   onOpenCli: () => void;
   onOpenConnections: () => void;
+  onOpenKeys: () => void;
   onOpenUsers: () => void;
   onOpenActivity: () => void;
   isAuthenticated: boolean;
@@ -20,6 +21,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onLogout,
   onOpenCli,
   onOpenConnections,
+  onOpenKeys,
   onOpenUsers,
   onOpenActivity,
   isAuthenticated,
@@ -52,6 +54,15 @@ export const Navbar: React.FC<NavbarProps> = ({
               >
                 <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
                 <span>CLI & MCP</span>
+              </button>
+
+              <button
+                onClick={onOpenKeys}
+                className="inline-flex items-center gap-1.5 rounded-md bg-secondary/80 hover:bg-secondary px-3 py-1.5 text-xs font-medium text-secondary-foreground transition-colors border border-border"
+                title="Saved keys, renewing them, and the lockdown"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>Keys</span>
               </button>
 
               <button
